@@ -288,6 +288,49 @@ static void test_back_to_back(void)
           (unsigned)g_res.num_frames);
 }
 
+/* An overload frame (ISO 11898-1): 6 dominant flag bits, 8 recessive delimiter bits. */
+#define OVL_FLAG_BITS 6
+#define OVL_DELIM_BITS 8
+#define IFS_BITS 3
+
+static void test_eof_overload(void)
+{
+    printf("Dominant last EOF bit: the frame is taken, an overload frame follows\n");
+    static int16_t s[4096];
+    static uint8_t bits[200];
+    gframe_t a = { .id = 0x1B0, .dlc = 2, .data = {0x12, 0x34}, .ack = 1 };
+    gframe_t b = { .id = 0x4B0, .dlc = 2, .data = {0x56, 0x78}, .ack = 1 };
+    uint32_t na = frame_bits(&a, bits);
+    uint32_t last_eof = na - IFS_BITS - 1;
+    na -= IFS_BITS;                                     /* the overload flag starts at the last EOF bit */
+    bits[last_eof] = 0;
+    for (int i = 1; i < OVL_FLAG_BITS; i++) bits[na++] = 0;
+    for (int i = 0; i < OVL_DELIM_BITS + IFS_BITS; i++) bits[na++] = 1;
+    uint32_t n = render(bits, na, 5.0f, 60, 100, -100, s, 4096, 0);
+    uint32_t nb = frame_bits(&b, bits);
+    n = render(bits, nb, 5.0f, 0, 100, -100, s, 4096, n);
+    fill(s, n, n + 100, 100);
+    n += 100;
+    can_config_t cfg = { .bit_rate = 500000, .threshold = 0 };
+    decode_can(s, n, 2500000.0f, &cfg, &g_res);
+    const decode_frame_t *fa = find_id(&g_res, 0x1B0), *fb = find_id(&g_res, 0x4B0);
+    CHECK(fa && !(fa->flags & (DECODE_FLAG_ERROR | DECODE_FLAG_CRC)) && fa->data[1] == 0x34,
+          "frame before the overload taken (flags 0x%02X)", fa ? fa->flags : 0xFF);
+    CHECK(fb && !(fb->flags & (DECODE_FLAG_ERROR | DECODE_FLAG_CRC)) && fb->data[1] == 0x78,
+          "frame after the overload decoded");
+    CHECK(g_res.num_frames == 2, "no frame read out of the overload flag (%u)", (unsigned)g_res.num_frames);
+
+    /* a dominant bit earlier in the EOF is a form error */
+    na = frame_bits(&a, bits);
+    bits[na - IFS_BITS - 2] = 0;
+    n = render(bits, na, 5.0f, 60, 100, -100, s, 4096, 0);
+    fill(s, n, n + 100, 100);
+    n += 100;
+    decode_can(s, n, 2500000.0f, &cfg, &g_res);
+    fa = find_id(&g_res, 0x1B0);
+    CHECK(fa && (fa->flags & DECODE_FLAG_ERROR), "dominant 6th EOF bit: form error");
+}
+
 static void test_spb_and_analyse(void)
 {
     printf("Bit width measured from the record; two-channel analyse; stats and summary\n");
@@ -367,6 +410,7 @@ int main(void)
     test_truncated();
     test_glitch();
     test_back_to_back();
+    test_eof_overload();
     test_spb_and_analyse();
     test_rotation();
     printf("=== Results: %d/%d passed ===\n", g_pass, g_pass + g_fail);

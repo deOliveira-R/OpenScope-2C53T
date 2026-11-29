@@ -21,6 +21,7 @@ static const char hex_chars[] = "0123456789ABCDEF";
 
 #define DOM 0
 #define REC 1
+#define CAN_EOF_BITS 7          /* end of frame: ISO 11898-1 */
 
 typedef struct {
     const int16_t *s;
@@ -268,12 +269,19 @@ void decode_can(const int16_t *samples, uint32_t num_samples,
             else if (adel != REC) f->flags |= DECODE_FLAG_ERROR;
         }
         int eof_clean = 0;
-        if (r >= 0) {                                    /* EOF: 7 recessive */
+        if (r >= 0) {                                    /* EOF: CAN_EOF_BITS recessive */
             eof_clean = 1;
-            for (int e = 0; e < 7; e++) {
+            for (int e = 0; e < CAN_EOF_BITS; e++) {
                 int eb = raw_bit(&c);
                 if (eb < 0) break;                       /* record ended in EOF: fine */
-                if (eb != REC) { f->flags |= DECODE_FLAG_ERROR; eof_clean = 0; break; }
+                if (eb == REC) continue;
+                /* ISO 11898-1: a receiver takes the frame when the last EOF
+                 * bit is dominant; that bit starts an overload frame. Any
+                 * earlier dominant EOF bit is a form error. Either way the bus
+                 * is not idle: wait for idle again before the next SOF. */
+                if (e != CAN_EOF_BITS - 1) f->flags |= DECODE_FLAG_ERROR;
+                eof_clean = 0;
+                break;
             }
         }
 
