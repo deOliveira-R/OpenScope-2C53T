@@ -83,7 +83,10 @@ read), asks for its identity (E2) and puts the timebase back (op 01); none of th
 (10-14, E0, E2: the others change nothing here and read zeros). It acquires only from a capture core, so after that
 it sends this core nothing (checked: the acquisition and PC0 counters stand still with this core loaded). `fpga reload builtin` (or a power cycle, with the slot's boot flag off) returns to the
 capture core. Checked on 2026-11-30: E2 and E0 as specified, both converters in the waveform, and the UART decoder on
-a 1 kHz square at 2 bits a period (`edge`: a square never gives an idle frame): 204 and 203 bytes of 0x55, no flags.
+a 1 kHz square at 2 bits a period (`edge`: a square never gives an idle frame): 204 and 203 bytes of 0x55, no flags;
+and the default start mode on a counting UART at 9600 baud with idle gaps (`uart A 9600 160 176 count 0.3`): 253
+bytes, each one more than the one before, no flags (with `inv`: none, as an idle-low line gives). A higher voltage
+reads a higher code (idle high ~210, 0 V ~126). With the scope's interleave on and CH2 off, both converters sample CH1.
 
 ## Open
 
