@@ -605,7 +605,7 @@ const char *prop_last_deferred(void);
  * cost 1 s each): false, the rest not sent; the state stays. */
 bool        model_scope_reapply(void (*between)(void));
 /* Bus entry: the bus.* values into the bus core just loaded (the op
- * bus_apply, then the match: bus_match). Executor only. */
+ * the match first, bus_match, then bus_apply). Executor only. */
 bool        model_bus_apply(void);
 
 /* Bind the ops (NULL entries are allowed: the call is skipped and the setter

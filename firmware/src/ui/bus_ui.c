@@ -158,7 +158,7 @@ static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const cha
     const bool have = fpga_bus_catalog_head(&h);
     unsigned i = 0;
     snprintf(v, sizeof v, "%s   IDs %lu   frames %lu", decoder, have ? (unsigned long)h.n : 0ul,
-             (unsigned long)st->records);
+             have ? (unsigned long)h.frames : 0ul);   /* the catalog's own count: the rows add up to it */
     line(i++, v, th->text_primary, th);
 
     if (!s->match) {

@@ -8,9 +8,11 @@
  * shortest and longest: their spread is the jitter), the data length (and whether it varied), the newest data and
  * the bits that have changed since the ID was first seen.
  *
- * A frame that broke before its ID was complete has no ID to go under: it is counted as malformed, per error kind,
- * not filed under the partial ID it carries. A gap in the records (the core dropped some, the decoder was restarted)
- * is told with can_catalog_gap(): the next gap of every ID is then not counted as a period.
+ * Only a frame whose CRC came and was right (the ID is the sender's) adds an ID. A frame with an error is filed
+ * under its ID when that ID is already there; one that broke before its ID was whole, or whose ID no checked frame
+ * has carried (a bit flipped in the ID shows only as a CRC error at the end), is counted as malformed, per error
+ * kind, under no ID. A gap in the records (the core dropped some, the decoder was restarted, a record's source had
+ * another one waiting: ovr) is told with can_catalog_gap(): the next gap of every ID is then not counted as a period.
  *
  * Fed by the acquisition task as records arrive (drivers/fpga_bus.c), so it counts whatever page is on the screen;
  * readers copy under the driver's sequence count. Pure, host tested (tests/test_can_catalog.c).
@@ -40,6 +42,7 @@ typedef struct {
     uint8_t  errs;                /* bit k: error kind k (F_CAN_STUFF .. F_CAN_ACK) */
     bool     matched;             /* F_CAN_MATCH */
     bool     id_whole;            /* the ID (and IDE) were received in full */
+    bool     id_sure;             /* ... and the CRC that covers them came and was right */
 } can_frame_t;
 
 /* False for a record that is not a CAN frame. */
@@ -71,7 +74,7 @@ typedef struct {
     uint32_t n;                                 /* entries */
     uint32_t frames;                            /* CAN frames fed */
     uint32_t full;                              /* frames of a new ID that found the catalog full */
-    uint32_t malformed;                         /* frames that broke before the ID was whole */
+    uint32_t malformed;                         /* frames with an error and no ID to trust (see above) */
     uint32_t malformed_err[CAN_ERR_KINDS];
     uint32_t gaps;
     uint32_t epoch;                             /* moves at every gap */

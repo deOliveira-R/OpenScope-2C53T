@@ -1115,7 +1115,7 @@ static void test_bus_props(void)
           prop_default(P(BUS_RUN)) == (int32_t)d.run && prop_default(P(BUS_CH1)) == d.line[0]);
 
     /* the match goes alone (op bus_match: the decoder is not restarted); a standard ID past 11 bits is refused;
-     * entry applies the set, then the match */
+     * entry sends the match, then the set */
     log_clear();
     CHECK(prop_set_local(P(BUS_MID), 0x123, ORIGIN_KEY, &n) == PS_OK && bus_setup.mid == 0x123u);
     CHECK(prop_set_local(P(BUS_MATCH), 1, ORIGIN_KEY, &n) == PS_OK && bus_setup.match);
@@ -1128,7 +1128,7 @@ static void test_bus_props(void)
     CHECK(strcmp(fmtv(P(BUS_MERR), BUS_MERR_CLEAN), "clean") == 0);
     log_clear();
     CHECK(model_bus_apply());
-    CHECK(strcmp(g_log, "bus_apply;bus_match;") == 0);
+    CHECK(strcmp(g_log, "bus_match;bus_apply;") == 0);              /* the match in before the decoder starts */
     CHECK(prop_default(P(BUS_MATCH)) == (int32_t)d.match && prop_default(P(BUS_MID)) == (int32_t)d.mid &&
           prop_default(P(BUS_MERR)) == d.merr);
 }

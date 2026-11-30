@@ -1715,8 +1715,8 @@ test-bus-setup: $(BUILD_DIR)/test_bus_setup
 
 # The CAN catalog (dsp/can_catalog.c: every ID as it comes, the trigger's steps) and the CAN match the bus.* values
 # ask for (dsp/bus_setup.c, dsp/bus_cfg.c).
-$(BUILD_DIR)/test_can_catalog: tests/test_can_catalog.c src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_setup.c src/dsp/bus_setup.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/can_catalog.c src/dsp/bus_setup.c src/dsp/bus_cfg.c -o $@
+$(BUILD_DIR)/test_can_catalog: tests/test_can_catalog.c tests/bus_rec_fixture.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_setup.c src/dsp/bus_setup.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_catalog.c src/dsp/bus_setup.c src/dsp/bus_cfg.c -o $@
 
 .PHONY: test-can-catalog
 test-can-catalog: $(BUILD_DIR)/test_can_catalog

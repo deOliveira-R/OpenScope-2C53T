@@ -97,8 +97,8 @@ _ezw_pixel = .;
     */fpga_boot.o(.text.fpga_core_kind)
     */fpga_bus.o(.text .text*)
     */bus_rec.o(.text .text*)
-    */can_catalog.o(.text.can_frame_from_rec .text.can_catalog_feed .text.can_catalog_find .text.can_catalog_gap
-                    .text.can_catalog_clear)
+    */can_catalog.o(.text.can_frame_from_rec .text.can_catalog_feed .text.file_frame .text.entry_for
+                    .text.can_catalog_find .text.can_catalog_gap .text.can_catalog_clear)
     */bus_level.o(.text .text*)
     */queue.o(.text.prvCopyDataToQueue .text.xQueueGenericSendFromISR)
     */usb_cdc.o(.text.USBFS_L_CAN1_RX0_IRQHandler .text.usb_trace_add)

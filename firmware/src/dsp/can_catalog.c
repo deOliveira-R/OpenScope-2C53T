@@ -34,6 +34,8 @@ bool can_frame_from_rec(const bus_rec_t *r, can_frame_t *f)
     /* the IDE bit and the whole ID are in once the frame is past them: ID_B for an extended frame, IDE for a
      * standard one (whose RTR came before IDE, as SRR's place) */
     f->id_whole = f->field > (f->ide ? FPGA_BUS_CF_ID_B : FPGA_BUS_CF_IDE);
+    /* the CRC checked: past the CRC field without a CRC error (an ACK or a form error after it leaves the ID good) */
+    f->id_sure = f->id_whole && f->field > FPGA_BUS_CF_CRC && !(f->errs & (1u << FPGA_BUS_F_CAN_CRC));
     unsigned nd = f->rtr ? 0u : (f->dlc > FPGA_BUS_CAN_DATA_MAX ? FPGA_BUS_CAN_DATA_MAX : f->dlc);
     const unsigned carried = 2u * (unsigned)(r->npay - PAY_DATA);
     if (carried < nd) nd = carried;                        /* broke in the data field */
@@ -76,10 +78,12 @@ int can_catalog_find(const can_catalog_t *c, uint32_t key)
     return -1;
 }
 
-static can_cat_entry_t *entry_for(can_catalog_t *c, uint32_t key, int64_t ts)
+/* The ID's entry; a new one only for an ID the CRC vouches for (sure); NULL: none (not sure, or the catalog full). */
+static can_cat_entry_t *entry_for(can_catalog_t *c, uint32_t key, bool sure, int64_t ts)
 {
     const int i = can_catalog_find(c, key);
     if (i >= 0) return &c->e[i];
+    if (!sure) return NULL;
     if (c->h.n >= CAN_CATALOG_IDS) { c->h.full++; return NULL; }
     can_cat_entry_t *e = &c->e[c->h.n++];
     memset(e, 0, sizeof *e);
@@ -89,18 +93,16 @@ static can_cat_entry_t *entry_for(can_catalog_t *c, uint32_t key, int64_t ts)
     return e;
 }
 
-void can_catalog_feed(can_catalog_t *c, const bus_rec_t *r)
+static void file_frame(can_catalog_t *c, const bus_rec_t *r, const can_frame_t *fp)
 {
-    can_frame_t f;
-    if (!can_frame_from_rec(r, &f)) return;
-    c->h.frames++;
-    if (!f.id_whole) {
+    const can_frame_t f = *fp;
+    can_cat_entry_t *e = f.id_whole ? entry_for(c, f.key, f.id_sure, r->ts_ext) : NULL;
+    if (!e) {
+        if (f.id_sure) return;                 /* the catalog is full (counted) */
         c->h.malformed++;
         for (unsigned k = 0; k < CAN_ERR_KINDS; k++) if (f.errs & (1u << k)) c->h.malformed_err[k]++;
         return;
     }
-    can_cat_entry_t *e = entry_for(c, f.key, r->ts_ext);
-    if (!e) return;
     if (e->frames > 0u) {
         const int64_t gap = r->ts_ext - e->last_ts;
         /* a gap over a lost stretch is not a period; nor one a 32-bit count cannot hold (34 s) */
@@ -129,6 +131,15 @@ void can_catalog_feed(can_catalog_t *c, const bus_rec_t *r)
     e->dlc = f.dlc;
     e->ndata = f.ndata;
     memcpy(e->data, f.data, sizeof e->data);
+}
+
+void can_catalog_feed(can_catalog_t *c, const bus_rec_t *r)
+{
+    can_frame_t f;
+    if (!can_frame_from_rec(r, &f)) return;
+    c->h.frames++;
+    file_frame(c, r, &f);
+    if (r->ovr) can_catalog_gap(c);            /* the source had another record waiting: no period across it */
 }
 
 uint32_t can_cat_period(const can_cat_entry_t *e)

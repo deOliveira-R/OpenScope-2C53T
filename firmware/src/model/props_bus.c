@@ -135,7 +135,9 @@ prop_status_t bus_merr_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop
     return match_applied(p, old, origin, note);
 }
 
+/* The match first: the core just loaded has its decoders off, so the match is taken at once and the decoder starts
+ * with it (a fresh load's registers take every frame; a reload's would hold the last filter). */
 bool model_bus_apply(void)
 {
-    return (!HW->bus_apply || HW->bus_apply()) && (!HW->bus_match || HW->bus_match());
+    return (!HW->bus_match || HW->bus_match()) && (!HW->bus_apply || HW->bus_apply());
 }

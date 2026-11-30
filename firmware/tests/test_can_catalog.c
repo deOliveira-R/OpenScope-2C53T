@@ -5,6 +5,11 @@
 #include "can_catalog.h"
 #include "bus_setup.h"
 
+typedef struct { uint8_t type, flags, ovr; uint32_t ts; uint8_t npay; uint16_t pay[FPGA_BUS_REC_PAY_MAX]; } fx_rec_t;
+typedef struct { const char *name; const uint16_t *w; uint32_t nw; const uint32_t *cut; uint32_t ncut;
+                 const fx_rec_t *r; uint32_t nr; } fx_case_t;
+#include "bus_rec_fixture.h"     /* the records the bus core wrote on its bench (fpga/bus/bench/c_fixture.py) */
+
 static unsigned checks, fails;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
 
@@ -92,10 +97,18 @@ static void catalog(void)
     r = whole(0x200u, c4, 4, 50 * MS);                 can_catalog_feed(&cat, &r);
     CHECK(e->dlc_varied && e->dlc == 4 && e->ndata == 4 && e->changed[0] == 0x01);
 
+    /* errors on an ID not seen: an ACK error comes after a good CRC (a new ID); a CRC error or a break before the CRC
+     * does not vouch for the ID (malformed) */
+    r = can_rec(0x555u, false, 2, b, 2, FPGA_BUS_CF_EOF, 1u << FPGA_BUS_F_CAN_CRC, 52 * MS);   can_catalog_feed(&cat, &r);
+    r = can_rec(0x556u, false, 2, b, 1, FPGA_BUS_CF_DATA, 1u << FPGA_BUS_F_CAN_STUFF, 53 * MS); can_catalog_feed(&cat, &r);
+    CHECK(cat.h.n == 2 && cat.h.malformed == 2 && can_catalog_find(&cat, 0x555u) < 0);
+    r = can_rec(0x557u, false, 2, b, 2, FPGA_BUS_CF_ACK, 1u << FPGA_BUS_F_CAN_ACK, 54 * MS);    can_catalog_feed(&cat, &r);
+    CHECK(cat.h.n == 3 && cat.e[2].key == 0x557u && cat.e[2].err[FPGA_BUS_F_CAN_ACK] == 1 && !cat.e[2].has_data);
+
     /* broken before the ID was whole: malformed, under no ID */
     r = can_rec(0x7FFu, false, 0, NULL, 0, FPGA_BUS_CF_ID_A, 1u << FPGA_BUS_F_CAN_STUFF, 55 * MS);
     can_catalog_feed(&cat, &r);
-    CHECK(cat.h.malformed == 1 && cat.h.malformed_err[FPGA_BUS_F_CAN_STUFF] == 1 && cat.h.n == 2);
+    CHECK(cat.h.malformed == 3 && cat.h.malformed_err[FPGA_BUS_F_CAN_STUFF] == 2 && cat.h.n == 3);
 
     /* a gap: the period across it is not counted */
     const uint32_t periods = e->periods;
@@ -108,12 +121,56 @@ static void catalog(void)
     /* other records are not CAN frames */
     bus_rec_t u; memset(&u, 0, sizeof u); u.type = FPGA_BUS_REC_UART_A; u.npay = 1;
     can_catalog_feed(&cat, &u);
-    CHECK(cat.h.frames == 10);                                            /* 7 under 0x200, 1 under 0x100, 1 malformed, 1 more */
+    CHECK(cat.h.frames == 13);                    /* 7 under 0x200, 1 under 0x100, 1 under 0x557, 3 malformed, 1 more */
+
+    /* a record whose source had another one waiting: no period across it */
+    const uint32_t p2 = e->periods;
+    r = whole(0x200u, c4, 4, 520 * MS); r.ovr = true; can_catalog_feed(&cat, &r);
+    CHECK(e->periods == p2 + 1);
+    r = whole(0x200u, c4, 4, 530 * MS);           can_catalog_feed(&cat, &r);
+    CHECK(e->periods == p2 + 1);
 
     /* full */
     can_catalog_clear(&cat);
     for (uint32_t i = 0; i <= CAN_CATALOG_IDS; i++) { r = whole(CAN_KEY_IDE | i, a, 2, i); can_catalog_feed(&cat, &r); }
     CHECK(cat.h.n == CAN_CATALOG_IDS && cat.h.full == 1);
+}
+
+/* The bus core's own CAN records (its bench): every one reads as a CAN frame; a clean one ends at EOF with its ID
+ * whole and vouched for; one with an error is vouched for only past a good CRC; filing them all, each lands under
+ * an ID or as malformed. The bench's error cases (NAK, stuff, CRC, form) are among them. */
+static void bench_records(void)
+{
+    unsigned n = 0, errs = 0, crc = 0, stuff = 0, ack = 0, ide = 0, rtr = 0;
+    can_catalog_clear(&cat);
+    for (unsigned k = 0; k < sizeof fx_cases / sizeof fx_cases[0]; k++) {
+        const fx_case_t *fc = &fx_cases[k];
+        if (strncmp(fc->name, "can_", 4) != 0) continue;
+        for (uint32_t i = 0; i < fc->nr; i++) {
+            const fx_rec_t *x = &fc->r[i];
+            if (x->type != FPGA_BUS_REC_CAN) continue;
+            bus_rec_t r;
+            memset(&r, 0, sizeof r);
+            r.type = x->type; r.flags = x->flags; r.ovr = x->ovr != 0u; r.ts = x->ts; r.ts_ext = (int64_t)x->ts + k;
+            r.npay = x->npay; memcpy(r.pay, x->pay, sizeof r.pay);
+            can_frame_t f;
+            CHECK(can_frame_from_rec(&r, &f));
+            n++;
+            if (!f.errs) CHECK(f.field == FPGA_BUS_CF_EOF && f.id_whole && f.id_sure);
+            else         CHECK(f.id_sure == (f.id_whole && f.field > FPGA_BUS_CF_CRC && !(f.errs & (1u << FPGA_BUS_F_CAN_CRC))));
+            if (f.errs & (1u << FPGA_BUS_F_CAN_CRC)) CHECK(!f.id_sure);
+            CHECK(f.ndata <= FPGA_BUS_CAN_DATA_MAX && (!f.rtr || f.ndata == 0));
+            errs += f.errs != 0; crc += (f.errs >> FPGA_BUS_F_CAN_CRC) & 1u; stuff += (f.errs >> FPGA_BUS_F_CAN_STUFF) & 1u;
+            ack += (f.errs >> FPGA_BUS_F_CAN_ACK) & 1u; ide += f.ide; rtr += f.rtr;
+            can_catalog_feed(&cat, &r);
+        }
+    }
+    uint32_t filed = 0;
+    for (uint32_t i = 0; i < cat.h.n; i++) filed += cat.e[i].frames;
+    CHECK(n > 0 && cat.h.frames == n && filed + cat.h.malformed + cat.h.full == n);
+    CHECK(crc > 0 && stuff > 0 && ack > 0 && ide > 0 && rtr > 0);       /* the error cases and frame kinds are there */
+    printf("bench CAN records: %u (%u with errors: crc %u, stuff %u, ack %u), %u IDs, %u malformed\n", n, errs, crc,
+           stuff, ack, (unsigned)cat.h.n, (unsigned)cat.h.malformed);
 }
 
 static void stepping(void)
@@ -175,6 +232,7 @@ int main(void)
 {
     frames();
     catalog();
+    bench_records();
     stepping();
     match();
     printf("test_can_catalog: %u checks, %u failed\n", checks, fails);

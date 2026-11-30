@@ -19,7 +19,7 @@
 #define BUS_POOL_RING_RECORDS  1024u
 
 typedef struct {
-    bus_rec_t     ring[BUS_POOL_RING_RECORDS];    /* records for one consumer: `bus read`, the stream (step 5) */
+    bus_rec_t     ring[BUS_POOL_RING_RECORDS];    /* records for one consumer: `bus read` (the stream to the computer next) */
     can_catalog_t catalog;                        /* every CAN ID as it comes, fed as records arrive */
 } bus_pool_t;
 
