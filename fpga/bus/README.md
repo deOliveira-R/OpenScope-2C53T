@@ -78,8 +78,10 @@ bit-identical. The build fails if either clock is missed.
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py wave
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py uart A 2000 160 176 edge
 
-The firmware asks a loaded design for its identity and acquires only from a capture core, so with this core in the
-FPGA it sends it nothing. `fpga reload builtin` (or a power cycle, with the slot's boot flag off) returns to the
+After a load the firmware sends any design its arm sequence (the capture core's ops 01, 02, 06, 07, 08 and an op 03
+read), asks for its identity (E2) and puts the timebase back (op 01); none of those is one of this core's ops
+(10-14, E0, E2: the others change nothing here and read zeros). It acquires only from a capture core, so after that
+it sends this core nothing (checked: the acquisition and PC0 counters stand still with this core loaded). `fpga reload builtin` (or a power cycle, with the slot's boot flag off) returns to the
 capture core. Checked on 2026-11-30: E2 and E0 as specified, both converters in the waveform, and the UART decoder on
 a 1 kHz square at 2 bits a period (`edge`: a square never gives an idle frame): 204 and 203 bytes of 0x55, no flags.
 
