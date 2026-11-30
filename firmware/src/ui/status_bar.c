@@ -29,6 +29,7 @@
 #include "at32f403a_407.h"
 #include "fpga.h"
 #include "units.h"              /* rec_clipped */
+#include "bus_screen.h"         /* the Bus page's softkey bar */
 #include <stdio.h>
 #include <string.h>
 
@@ -545,6 +546,10 @@ void draw_info_bar(void)
     /* The meter's bottom edge is its softkey bar (softkey UI P1). */
     if (current_mode == MODE_MULTIMETER) {
         meter_softkeys_draw();
+        return;
+    }
+    if (current_mode == MODE_BUS) {           /* the Bus page's too */
+        bus_softkeys_draw();
         return;
     }
     /* G1: the generator page shows its own settings; no placeholder here. */

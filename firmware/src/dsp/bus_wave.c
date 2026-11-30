@@ -20,6 +20,26 @@ int32_t bus_wave_index(const bus_wave_t *w, int64_t ts)
     return (int32_t)k;
 }
 
+int32_t bus_wave_bit_estimate(const uint8_t lv[BUS_WAVE_N])
+{
+    uint32_t shortest = BUS_WAVE_N, last = BUS_WAVE_N;
+    for (uint32_t k = 1; k < BUS_WAVE_N; k++)               /* whole pulses only: from one change to the next */
+        if (lv[k] != lv[k - 1u]) {
+            if (last < BUS_WAVE_N && k - last >= BUS_WAVE_BIT_MIN_SAMPLES && k - last < shortest) shortest = k - last;
+            last = k;
+        }
+    if (shortest >= BUS_WAVE_N) return 0;
+    const uint32_t limit = shortest + shortest * BUS_WAVE_BIT_SPREAD_PCT / 100u;
+    uint32_t sum = 0, n = 0;
+    last = BUS_WAVE_N;
+    for (uint32_t k = 1; k < BUS_WAVE_N; k++)
+        if (lv[k] != lv[k - 1u]) {
+            if (last < BUS_WAVE_N && k - last >= shortest && k - last <= limit) { sum += k - last; n++; }
+            last = k;
+        }
+    return n >= BUS_WAVE_BIT_MIN_PULSES ? (int32_t)(sum * BUS_WAVE_BIT_Q / n) : 0;
+}
+
 void bus_wave_levels(const bus_wave_t *w, unsigned c, uint8_t out[BUS_WAVE_N])
 {
     const uint8_t lo = w->th_lo[c], hi = w->th_hi[c];

@@ -98,6 +98,7 @@ C_SOURCES += src/dsp/bus_setup.c
 C_SOURCES += src/dsp/can_catalog.c
 C_SOURCES += src/dsp/bus_level.c
 C_SOURCES += src/dsp/bus_wave.c
+C_SOURCES += src/dsp/can_bits.c
 C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
 C_SOURCES += src/drivers/fpga_bitstream_core.c
@@ -1709,6 +1710,16 @@ test-bus-level: $(BUILD_DIR)/test_bus_level
 # A held waveform of the bus core: its samples in time, the levels the front end makes of them (dsp/bus_wave.c).
 $(BUILD_DIR)/test_bus_wave: tests/test_bus_wave.c src/dsp/bus_wave.c src/dsp/bus_wave.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_wave.c -o $@
+
+# A CAN frame's bits rebuilt from its record and placed on the line (dsp/can_bits.c), against the bus core bench's
+# own CAN builders (tests/can_bits_fixture.h, made by fpga/bus/bench/c_bits_fixture.py), and on a waveform from the
+# unit (tests/bus_wave_unit_fixture.h).
+$(BUILD_DIR)/test_can_bits: tests/test_can_bits.c tests/can_bits_fixture.h tests/bus_wave_unit_fixture.h src/dsp/can_bits.c src/dsp/can_bits.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/can_catalog.c src/dsp/bus_wave.c -o $@
+
+.PHONY: test-can-bits
+test-can-bits: $(BUILD_DIR)/test_can_bits
+	$(BUILD_DIR)/test_can_bits
 
 .PHONY: test-bus-wave
 test-bus-wave: $(BUILD_DIR)/test_bus_wave

@@ -15,12 +15,18 @@
 #include "bus_setup.h"
 #include "fpga_bus.h"
 #include "can_catalog.h"
+#include "can_bits.h"
+#include "softkey.h"         /* SOFTKEY_BAR_Y: the page ends above the bar */
+#include "scope_cal.h"       /* volts of a code */
+#include "scope_measure.h"
+#include "scope_vpos.h"
+#include "units.h"           /* ADC_REC_OFFSET */
 
 #include <stdio.h>
 
 #define BUS_ROW_H             14u      /* font_small (12 px) and a 2 px gap */
 #define BUS_TOP_Y      (SB_H + 2u)
-#define BUS_ROWS       ((LCD_HEIGHT - 2u * SB_H - 4u) / BUS_ROW_H)
+#define BUS_ROWS       ((SOFTKEY_BAR_Y - BUS_TOP_Y) / BUS_ROW_H)     /* above the softkey bar */
 #define BUS_LABEL_X            4u
 #define BUS_VALUE_X           76u
 
@@ -32,10 +38,11 @@
 #define COL_DATA_X           172u      /* 8 bytes, COL_BYTE_W apart (two digits and a gap): the last ends by 316 */
 #define COL_BYTE_W            18u
 #define CAT_HEAD_ROWS          3u      /* decoder, trigger, column titles */
-#define CAT_FOOT_ROWS          2u      /* counts, keys */
+#define CAT_FOOT_ROWS          1u      /* counts (the keys: the softkey bar) */
 #define CAT_LIST_ROWS        (BUS_ROWS - CAT_HEAD_ROWS - CAT_FOOT_ROWS)
 
 #define CYCLES_PER_US   (FPGA_BUS_CLK_HZ / 1000000u)
+#define NS_PER_S        1000000000ull
 #define US_PER_MS       1000u
 #define MS_SHOW_DECIMALS_BELOW  100000u   /* periods under 100 ms with 2 decimals, longer ones whole */
 
@@ -90,17 +97,31 @@ static void row_clear(unsigned i, uint16_t bg)
     lcd_fill_rect(0, row_y(i), LCD_WIDTH, BUS_ROW_H, bg);
 }
 
+/* Text into row i from x to x + w, over what was there (font_draw_string_box: nothing blanked first, so a row that
+ * changes at every repaint does not flash); the row's margin left of x and its gap under the font in bg. */
+static void row_box(unsigned i, uint16_t x, uint16_t w, const char *text, uint16_t fg, uint16_t bg)
+{
+    const uint16_t y = row_y(i);
+    font_draw_string_box(x, y, w, text, fg, bg, &font_small, FONT_ALIGN_LEFT);
+    lcd_fill_rect(x, (uint16_t)(y + font_small.height), w, (uint16_t)(BUS_ROW_H - font_small.height), bg);
+}
+
+static void row_text(unsigned i, const char *text, uint16_t fg, uint16_t bg)
+{
+    lcd_fill_rect(0, row_y(i), BUS_LABEL_X, BUS_ROW_H, bg);
+    row_box(i, BUS_LABEL_X, LCD_WIDTH - BUS_LABEL_X, text, fg, bg);
+}
+
 static void row(unsigned i, const char *label, const char *value, const theme_t *th)
 {
-    row_clear(i, th->background);
-    font_draw_string(BUS_LABEL_X, row_y(i), label, th->text_secondary, th->background, &font_small);
-    font_draw_string(BUS_VALUE_X, row_y(i), value, th->text_primary, th->background, &font_small);
+    lcd_fill_rect(0, row_y(i), BUS_LABEL_X, BUS_ROW_H, th->background);
+    row_box(i, BUS_LABEL_X, BUS_VALUE_X - BUS_LABEL_X, label, th->text_secondary, th->background);
+    row_box(i, BUS_VALUE_X, LCD_WIDTH - BUS_VALUE_X, value, th->text_primary, th->background);
 }
 
 static void line(unsigned i, const char *text, uint16_t fg, const theme_t *th)
 {
-    row_clear(i, th->background);
-    font_draw_string(BUS_LABEL_X, row_y(i), text, fg, th->background, &font_small);
+    row_text(i, text, fg, th->background);
 }
 
 static uint32_t errs_of(const can_cat_entry_t *e)
@@ -194,8 +215,6 @@ static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const cha
     snprintf(v, sizeof v, "no ID (broken) %lu   full %lu   lost %lu   resyncs %lu",
              have ? (unsigned long)h.malformed : 0ul, have ? (unsigned long)h.full : 0ul,
              (unsigned long)st->lost, (unsigned long)st->desyncs);
-    line(i++, v, th->text_secondary, th);
-    snprintf(v, sizeof v, "UP/DN: ID   TRIGGER: on/off   OK: mark (%u)   MENU: Home", fpga_bus_marks());
     line(i, v, th->text_secondary, th);
 }
 
@@ -223,13 +242,380 @@ static void status_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const 
     snprintf(v, sizeof v, "CH1 %u..%u   CH2 %u..%u", s->th_lo[0], s->th_hi[0], s->th_lo[1], s->th_hi[1]);
     row(i++, "Levels", v, th);
     i++;
-    row(i, "", "MENU: Home   shell: set bus.*, bus level", th);
+    row(i, "", "AUTO: levels   MENU: Home   shell: set bus.*", th);
 }
+
+/* ── the trace view (CAN) ─────────────────────────────────────────────────────────────────────────────────────────
+ * A status line; both probes' lines (each scaled to its own codes in view); the chosen frame's fields on a band, where
+ * the line agrees with the bits rebuilt from its record (from the first bit it disagrees with: marked, and not drawn
+ * as known); the physical layer in two lines; the frames in the waveform, the chosen one lit. */
+#define TR_X0             8u          /* room for the probes' numbers */
+#define TR_W              (LCD_WIDTH - 2u * TR_X0)
+#define TR_HEAD_Y         BUS_TOP_Y
+#define TR_TOP            (TR_HEAD_Y + BUS_ROW_H)
+#define TR_CH_H           33u         /* each probe's line; with the band they end on a row */
+#define TR_CH_GAP         3u
+#define TR_BAND_Y         (TR_TOP + 2u * TR_CH_H + TR_CH_GAP + 1u)
+#define TR_BAND_H         13u
+#define TR_NOTCH_H        3u          /* a stuff bit: a notch in the band's top */
+#define TR_PHYS_ROW       ((TR_BAND_Y + TR_BAND_H - BUS_TOP_Y + BUS_ROW_H - 1u) / BUS_ROW_H)   /* two rows */
+#define TR_LIST_ROW       (TR_PHYS_ROW + 2u)
+#define TR_LIST_ROWS      (BUS_ROWS - TR_LIST_ROW)
+#define TR_MARGIN_BITS    3           /* bits of line shown either side of the chosen frame */
+#define TR_CODE_PAD       2           /* codes above and below a line's own span */
+#define TR_CODE_SPAN_MIN  12          /* a quiet line: at least this many codes high (its noise stays small) */
+#define TR_DOT_STEP       4u          /* the threshold's dotted line: a dot every this many columns */
+#define TR_STATE_PAD      4u          /* the run state's place at the right of the status line */
+#define TR_STATE_GAP      6u
+#define MV_PER_V          1000
+#define PS_PER_NS         1000ull
+#define PS_PER_US         1000000ull
+#define PS_PER_S          1000000000000ull
+#define BIT_PER_KBIT      1000u
+#define PPM               1000000
+#define PPM_PER_PCT       10000
+#define PPM_PER_PERMILLE  1000
+#define NS_PER_US         1000u
+
+_Static_assert(TR_LIST_ROWS >= 3u, "the frame list has room for three frames");
+
+static uint32_t col_k(uint32_t k0, uint32_t span, uint32_t col) { return k0 + (uint32_t)((uint64_t)col * span / TR_W); }
+
+/* sample position (1/CAN_BITS_Q) -> column; clamped to the trace */
+static int32_t x_of(int32_t q, uint32_t k0, uint32_t span)
+{
+    const int64_t c = ((int64_t)q - (int64_t)k0 * CAN_BITS_Q) * TR_W / ((int64_t)span * CAN_BITS_Q);
+    return c < 0 ? 0 : (c > (int64_t)TR_W ? (int32_t)TR_W : (int32_t)c);
+}
+
+static void trace_lines(const bus_wave_t *w, uint32_t k0, uint32_t span, const theme_t *th)
+{
+    int lo[2], hi[2];
+    for (unsigned c = 0; c < 2u; c++) {
+        lo[c] = 255; hi[c] = 0;
+        for (uint32_t k = k0; k < k0 + span; k++) {
+            if (w->code[c][k] < lo[c]) lo[c] = w->code[c][k];
+            if (w->code[c][k] > hi[c]) hi[c] = w->code[c][k];
+        }
+        lo[c] -= TR_CODE_PAD; hi[c] += TR_CODE_PAD;
+        if (hi[c] - lo[c] < TR_CODE_SPAN_MIN) { const int m = (hi[c] + lo[c]) / 2; lo[c] = m - TR_CODE_SPAN_MIN / 2; hi[c] = lo[c] + TR_CODE_SPAN_MIN; }
+    }
+    const unsigned dc = w->dec_ch;
+    const int thr = (w->th_lo[dc] + w->th_hi[dc] + 1) / 2;
+    for (uint32_t col = 0; col < TR_W; col++) {
+        const uint32_t ka = col_k(k0, span, col);
+        uint32_t kb = col_k(k0, span, col + 1u);
+        if (kb <= ka) kb = ka + 1u;
+        const uint32_t kp = ka > k0 ? ka - 1u : ka;               /* the previous sample: the line joined up */
+        lcd_fill_rect((uint16_t)(TR_X0 + col), TR_TOP, 1, (uint16_t)(TR_BAND_Y - TR_TOP), th->background);   /* gaps too */
+        for (unsigned c = 0; c < 2u; c++) {
+            const uint16_t top = (uint16_t)(TR_TOP + c * (TR_CH_H + TR_CH_GAP));
+            const uint16_t x = (uint16_t)(TR_X0 + col);
+            int mn = 255, mx = 0;
+            for (uint32_t k = kp; k < kb && k < BUS_WAVE_N; k++) {
+                if (w->code[c][k] < mn) mn = w->code[c][k];
+                if (w->code[c][k] > mx) mx = w->code[c][k];
+            }
+            const int span_c = hi[c] - lo[c];
+            const uint16_t y_mx = (uint16_t)(top + (hi[c] - mx) * (int)(TR_CH_H - 1u) / span_c);
+            const uint16_t y_mn = (uint16_t)(top + (hi[c] - mn) * (int)(TR_CH_H - 1u) / span_c);
+            if (c == dc && col % TR_DOT_STEP == 0u && thr > lo[c] && thr < hi[c])
+                lcd_fill_rect(x, (uint16_t)(top + (hi[c] - thr) * (int)(TR_CH_H - 1u) / span_c), 1, 1, th->grid);
+            lcd_fill_rect(x, y_mx, 1, (uint16_t)(y_mn - y_mx + 1u), c ? th->ch2 : th->ch1);
+        }
+    }
+    font_draw_string(0, TR_TOP, "1", th->ch1, th->background, &font_small);
+    font_draw_string(0, (uint16_t)(TR_TOP + TR_CH_H + TR_CH_GAP), "2", th->ch2, th->background, &font_small);
+}
+
+static uint16_t field_colour(uint8_t field, uint8_t byte, const theme_t *th)
+{
+    switch (field) {
+    case CAN_BITS_SOF:          return th->text_secondary;
+    case FPGA_BUS_CF_ID_A: case FPGA_BUS_CF_ID_B: return th->highlight;
+    case FPGA_BUS_CF_SRR: case FPGA_BUS_CF_IDE: case FPGA_BUS_CF_RTR: case FPGA_BUS_CF_R1: case FPGA_BUS_CF_R0:
+    case FPGA_BUS_CF_DLC:       return th->trigger;
+    case FPGA_BUS_CF_DATA:      return (byte & 1u) ? th->ch2 : th->ch1;
+    case FPGA_BUS_CF_CRC:       return th->text_secondary;
+    default:                    return th->grid_center;    /* delimiters, ACK, EOF */
+    }
+}
+
+/* the run's label, if it has one: the ID, the DLC, a data byte, "CRC", "ACK", "EOF" */
+static void field_label(const can_frame_t *f, uint8_t field, uint8_t byte, char *t, size_t n)
+{
+    t[0] = '\0';
+    switch (field) {
+    case FPGA_BUS_CF_ID_A: if (!f->ide) can_key_text(f->key, t, (unsigned)n); break;
+    case FPGA_BUS_CF_ID_B: can_key_text(f->key, t, (unsigned)n); break;
+    case FPGA_BUS_CF_DLC:  snprintf(t, n, "%u", f->dlc); break;
+    case FPGA_BUS_CF_DATA: snprintf(t, n, "%02X", f->data[byte]); break;
+    case FPGA_BUS_CF_CRC:  snprintf(t, n, "CRC"); break;
+    case FPGA_BUS_CF_ACK:  snprintf(t, n, "A"); break;
+    case FPGA_BUS_CF_EOF:  snprintf(t, n, "EOF"); break;
+    default: break;
+    }
+}
+
+/* band columns [a, b) in colour c */
+static void band_fill(int32_t a, int32_t b, uint16_t c)
+{
+    if (b > a) lcd_fill_rect((uint16_t)(TR_X0 + a), TR_BAND_Y, (uint16_t)(b - a), TR_BAND_H, c);
+}
+
+static void band(const can_frame_t *f, const can_bits_t *b, const can_place_t *p, uint32_t k0, uint32_t span,
+                 const theme_t *th)
+{
+    /* painted left to right over what was there (nothing blanked first: the band does not flash at each waveform) */
+    const uint8_t known = p->first_bad;                       /* bits the line agreed with, up to the first it did not */
+    int32_t done = 0;                                         /* columns painted so far */
+    uint8_t i = 0;
+    while (i < known) {
+        uint8_t j = i + 1u;
+        while (j < known && b->b[j].field == b->b[i].field && b->b[j].byte == b->b[i].byte) j++;
+        const int32_t xa = x_of(p->start[i], k0, span), xb = x_of(j < b->n ? p->start[j] : p->end, k0, span);
+        if (xb > xa && xa >= done) {
+            const uint16_t bg = field_colour(b->b[i].field, b->b[i].byte, th);
+            band_fill(done, xa, th->background);
+            char t[12];
+            field_label(f, b->b[i].field, b->b[i].byte, t, sizeof t);
+            if (t[0] && font_string_width(t, &font_small) + 2u <= (uint32_t)(xb - xa)) {   /* the run with its label */
+                font_draw_string_box((uint16_t)(TR_X0 + xa), TR_BAND_Y, (uint16_t)(xb - xa - 1), t, th->background, bg,
+                                     &font_small, FONT_ALIGN_CENTER);
+                lcd_fill_rect((uint16_t)(TR_X0 + xa), (uint16_t)(TR_BAND_Y + font_small.height), (uint16_t)(xb - xa - 1),
+                              (uint16_t)(TR_BAND_H - font_small.height), bg);
+            } else {
+                band_fill(xa, xb - 1, bg);
+            }
+            band_fill(xb - 1, xb, th->background);            /* a column between two runs */
+            done = xb;
+        }
+        i = j;
+    }
+    if (f->ide) {                                              /* an extended ID: its label over ID_A .. ID_B */
+        int a = -1, e = -1;
+        for (uint8_t k = 0; k < known; k++) {
+            if (b->b[k].field == FPGA_BUS_CF_ID_A && a < 0) a = k;
+            if (b->b[k].field == FPGA_BUS_CF_ID_B) e = k + 1;
+        }
+        char t[12];
+        can_key_text(f->key, t, sizeof t);
+        if (a >= 0 && e > a) {
+            const int32_t xa = x_of(p->start[a], k0, span), xb = x_of(e < b->n ? p->start[e] : p->end, k0, span);
+            const uint16_t tw = font_string_width(t, &font_small);
+            if (tw + 2u <= (uint32_t)(xb - xa)) {
+                const uint16_t xc = (uint16_t)(TR_X0 + (xa + xb) / 2);
+                lcd_fill_rect((uint16_t)(xc - tw / 2u - 1u), TR_BAND_Y, (uint16_t)(tw + 2u), TR_BAND_H, th->highlight);
+                font_draw_string_center(xc, TR_BAND_Y, t, th->background, th->highlight, &font_small);
+            }
+        }
+    }
+    for (uint8_t s = 0; s < known; s++)                        /* stuff bits: a notch where each sits */
+        if (b->b[s].stuff) {
+            const int32_t x = x_of(p->start[s], k0, span);
+            if (x < (int32_t)TR_W) lcd_fill_rect((uint16_t)(TR_X0 + x), TR_BAND_Y, 1, TR_NOTCH_H, th->background);
+        }
+    if (known < b->n) {                                        /* from here the line is not what the record says */
+        const int32_t xa = x_of(p->start[known], k0, span), xb = x_of(p->end, k0, span);
+        if (xb > xa && xa >= done) {
+            band_fill(done, xa, th->background);
+            font_draw_string_box((uint16_t)(TR_X0 + xa), TR_BAND_Y, (uint16_t)(xb - xa), "line differs", th->background,
+                                 th->warning, &font_small, FONT_ALIGN_LEFT);
+            lcd_fill_rect((uint16_t)(TR_X0 + xa), (uint16_t)(TR_BAND_Y + font_small.height), (uint16_t)(xb - xa),
+                          (uint16_t)(TR_BAND_H - font_small.height), th->warning);
+            done = xb;
+        }
+        lcd_fill_rect((uint16_t)(TR_X0 + xa), TR_TOP, 1, (uint16_t)(TR_BAND_Y - TR_TOP), th->warning);
+    }
+    band_fill(done, (int32_t)TR_W, th->background);
+}
+
+/* volts of a code (x CAN_PHYS_CODE_Q) on probe c: the scope's calibration for the range it is on, 0 V where the
+ * offset puts it (the bus core gives raw converter codes: the record's plus ADC_REC_OFFSET); false: no volts */
+static bool volts_mv(unsigned c, int32_t code_q, int32_t *mv)
+{
+    const uint8_t range = (uint8_t)prop_get(c ? P(CH2_VDIV) : P(CH1_VDIV));
+    const float vpc = scope_cal_volts_per_count((uint8_t)(c + 1u), range);
+    if (vpc <= 0.0f) return false;
+    const int zero = scope_measure_zero_for(scope_vpos_active(), (int)prop_get(c ? P(CH2_POS) : P(CH1_POS))).v + ADC_REC_OFFSET;
+    *mv = (int32_t)(((float)code_q / CAN_PHYS_CODE_Q - (float)zero) * vpc * MV_PER_V);
+    return true;
+}
+
+static int mv_text(char *t, size_t n, int32_t mv)
+{
+    return snprintf(t, n, "%s%ld.%02ld", mv < 0 ? "-" : "", (long)((mv < 0 ? -mv : mv) / MV_PER_V),
+                    (long)(((mv < 0 ? -mv : mv) % MV_PER_V) / 10));
+}
+
+/* time of q (1/CAN_BITS_Q sample) as "u.nnn" microseconds into t; its rate in bit/s */
+static uint32_t bit_text(const bus_wave_t *w, int32_t q, char *t, size_t n)
+{
+    const uint64_t ps = (uint64_t)q * ((uint64_t)NS_PER_S * PS_PER_NS << w->sh) / CAN_BITS_Q / FPGA_BUS_CLK_HZ;
+    snprintf(t, n, "%lu.%03lu", (unsigned long)(ps / PS_PER_US), (unsigned long)((ps / PS_PER_NS) % NS_PER_US));
+    return ps ? (uint32_t)(PS_PER_S / ps) : 0u;
+}
+
+static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t *s, const can_phys_t *ph,
+                       const theme_t *th)
+{
+    char v[96], a[12], b[12];
+    int k = snprintf(v, sizeof v, "rec/dom ");
+    int32_t dom_mv[2] = { 0, 0 };
+    bool have[2] = { false, false };
+    for (unsigned c = 0; c < 2u; c++) {
+        int32_t rmv, dmv;
+        if (!ph->ok[c] || s->line[c] == BUS_LINE_OFF) continue;
+        if (volts_mv(c, ph->rec_q[c], &rmv) && volts_mv(c, ph->dom_q[c], &dmv)) {
+            mv_text(a, sizeof a, rmv); mv_text(b, sizeof b, dmv);
+            k += snprintf(v + k, sizeof v - (size_t)k, "CH%u %s/%s V  ", c + 1u, a, b);
+            dom_mv[c] = dmv; have[c] = true;
+        } else {
+            k += snprintf(v + k, sizeof v - (size_t)k, "CH%u %ld/%ld codes  ", c + 1u,
+                          (long)(ph->rec_q[c] / CAN_PHYS_CODE_Q), (long)(ph->dom_q[c] / CAN_PHYS_CODE_Q));
+        }
+        if (k >= (int)sizeof v) break;
+    }
+    const int lc = s->line[0] == BUS_LINE_CANL ? 0 : (s->line[1] == BUS_LINE_CANL ? 1 : -1);
+    const int hc = s->line[0] == BUS_LINE_CANH ? 0 : (s->line[1] == BUS_LINE_CANH ? 1 : -1);
+    if (lc >= 0 && hc >= 0 && have[lc] && have[hc] && k < (int)sizeof v) {      /* the differential when dominant */
+        mv_text(a, sizeof a, dom_mv[hc] - dom_mv[lc]);
+        snprintf(v + k, sizeof v - (size_t)k, "diff %s V", a);
+    }
+    const bool fits = ph->ok[w->dec_ch];
+    if (!fits) snprintf(v, sizeof v, "the line does not fit this frame (bus.rate? levels: AUTO)");
+    line(TR_PHYS_ROW, v, fits ? th->text_primary : th->warning, th);
+
+    const uint32_t ns_per_sample = (uint32_t)(((uint64_t)NS_PER_S << w->sh) / FPGA_BUS_CLK_HZ);
+    k = 0;
+    char t[16];
+    if (ph->bit_q > 0) {                       /* the frame's own bit time, against bus.rate */
+        const uint32_t rate = bit_text(w, ph->bit_q, t, sizeof t);
+        const int64_t ppm = s->rate ? ((int64_t)rate - (int64_t)s->rate) * PPM / (int64_t)s->rate : 0;
+        const int64_t a = ppm < 0 ? -ppm : ppm;
+        k += snprintf(v, sizeof v, "bit %s us (%s%ld.%ld%%)   ", t, ppm < 0 ? "-" : "+", (long)(a / PPM_PER_PCT),
+                      (long)((a / PPM_PER_PERMILLE) % 10));
+    } else {                                   /* the line's own, from its shortest pulses: what a wrong rate shows */
+        const int32_t q = bus_wave_bit_estimate(lv);
+        const uint32_t rate = q > 0 ? bit_text(w, q * CAN_BITS_Q / BUS_WAVE_BIT_Q, t, sizeof t) : 0u;
+        if (rate) snprintf(v, sizeof v, "the line's bits ~%s us = ~%lu kbit/s; bus.rate %lu", t,
+                           (unsigned long)((rate + BIT_PER_KBIT / 2u) / BIT_PER_KBIT), (unsigned long)s->rate);
+        else      snprintf(v, sizeof v, "no bit time to measure");
+        line(TR_PHYS_ROW + 1u, v, th->warning, th);
+        return;
+    }
+    const uint8_t es = ph->edge_samples[CAN_PHYS_EDGE_IN] > ph->edge_samples[CAN_PHYS_EDGE_OUT] ?
+                       ph->edge_samples[CAN_PHYS_EDGE_IN] : ph->edge_samples[CAN_PHYS_EDGE_OUT];
+    if (ph->edges[CAN_PHYS_EDGE_IN] + ph->edges[CAN_PHYS_EDGE_OUT] == 0u) snprintf(v + k, sizeof v - (size_t)k, "edges: none");
+    else if (es <= 1u) snprintf(v + k, sizeof v - (size_t)k, "edges < %lu ns (a sample)", (unsigned long)ns_per_sample);
+    else snprintf(v + k, sizeof v - (size_t)k, "edges ~%lu ns", (unsigned long)(es * ns_per_sample));
+    line(TR_PHYS_ROW + 1u, v, th->text_primary, th);
+}
+
+/* the frame to place: the trigger's (the last CAN frame that starts before the trigger's sample), moved by LEFT/RIGHT */
+static int chosen_frame(const bus_wave_t *w)
+{
+    int trig = -1, first = -1, last = -1;
+    for (int i = 0; i < (int)w->nrec; i++) {
+        if (w->rec[i].type != FPGA_BUS_REC_CAN) continue;
+        if (first < 0) first = i;
+        last = i;
+        if (bus_wave_index(w, w->rec[i].ts_ext) <= (int32_t)BUS_WAVE_TRIG_I) trig = i;
+    }
+    if (first < 0) return -1;
+    int at = trig >= 0 ? trig : first, d = bus_screen_sel_delta();
+    while (d > 0 && at < last)  { at++; if (w->rec[at].type == FPGA_BUS_REC_CAN) d--; }
+    while (d < 0 && at > first) { at--; if (w->rec[at].type == FPGA_BUS_REC_CAN) d++; }
+    return at;
+}
+
+static void frame_list(const bus_wave_t *w, int chosen, const theme_t *th)
+{
+    const unsigned row0 = TR_LIST_ROW;
+    const int64_t t_trig = bus_wave_time(w, (int32_t)BUS_WAVE_TRIG_I);
+    int top = 0;
+    if (chosen >= (int)TR_LIST_ROWS) top = chosen - (int)TR_LIST_ROWS + 1;
+    for (unsigned r = 0; r < TR_LIST_ROWS; r++) {
+        const int i = top + (int)r;
+        const uint16_t bg = (i == chosen) ? th->menu_selected_bg : th->background;
+        if (i >= (int)w->nrec) { row_text(row0 + r, "", th->text_primary, bg); continue; }
+        const bus_rec_t *rec = &w->rec[i];
+        char v[80];
+        const int64_t dt_ns = (rec->ts_ext - t_trig) * (int64_t)NS_PER_S / FPGA_BUS_CLK_HZ;
+        int k = snprintf(v, sizeof v, "%+5ld.%ld us ", (long)(dt_ns / (int64_t)NS_PER_US),
+                         (long)(((dt_ns < 0 ? -dt_ns : dt_ns) / 100) % 10));
+        record_text(rec, v + k, sizeof v - (size_t)k);
+        can_frame_t f;
+        const bool can = can_frame_from_rec(rec, &f);
+        const uint16_t fg = (can && f.errs) ? th->warning : (can && f.matched ? th->trigger : th->text_primary);
+        row_text(row0 + r, v, fg, bg);
+    }
+}
+
+static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t *th)
+{
+    char v[160], key[12], m[12];                    /* the decoder's text (64), the trigger, the state */
+    fpga_bus_wave_info_t wi;
+    fpga_bus_wave_info(&wi);
+    const char *state = !wi.on ? "no waveform" : wi.mode == BUS_CAPTURE_STOP ? "stopped" :
+                        wi.mode == BUS_CAPTURE_SINGLE ? (wi.single_done ? "single: held" : "single: waiting") : "run";
+    if (s->match) { can_key_text(s->mid, key, sizeof key); prop_format(P(BUS_MERR), s->merr, m, sizeof m); }
+    snprintf(v, sizeof v, "%s   trig %s%s%s", decoder, s->match ? key : "any frame", s->match ? " " : "", s->match ? m : "");
+    /* the decoder and trigger at the left, cut where the run state begins at the right */
+    const uint16_t sw = (uint16_t)(font_string_width(state, &font_small) + TR_STATE_GAP + TR_STATE_PAD);
+    lcd_fill_rect(0, row_y(0), BUS_LABEL_X, BUS_ROW_H, th->background);
+    row_box(0, BUS_LABEL_X, (uint16_t)(LCD_WIDTH - BUS_LABEL_X - sw), v, th->text_primary, th->background);
+    const uint16_t y0 = row_y(0);
+    font_draw_string_box((uint16_t)(LCD_WIDTH - sw), y0, (uint16_t)(sw - TR_STATE_PAD), state,
+                         wi.mode == BUS_CAPTURE_RUN ? th->success : th->warning, th->background, &font_small, FONT_ALIGN_RIGHT);
+    lcd_fill_rect((uint16_t)(LCD_WIDTH - TR_STATE_PAD), y0, TR_STATE_PAD, BUS_ROW_H, th->background);
+    lcd_fill_rect((uint16_t)(LCD_WIDTH - sw), (uint16_t)(y0 + font_small.height), sw,
+                  (uint16_t)(BUS_ROW_H - font_small.height), th->background);
+
+    bus_view_t *work;
+    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_DISPLAY, &work);
+    if (!w || !work) {
+        lcd_fill_rect(0, TR_TOP, LCD_WIDTH, (uint16_t)(SOFTKEY_BAR_Y - TR_TOP), th->background);
+        font_draw_string(TR_X0, TR_TOP, wi.on ? "waiting for the first waveform" : "no waveform (decoder off)",
+                         th->text_secondary, th->background, &font_small);
+        if (w) fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
+        return;
+    }
+    bus_wave_levels(w, w->dec_ch, work->lv);
+    const int ci = chosen_frame(w);
+    can_frame_t f;
+    const bool placed = ci >= 0 && can_bits_on_wave(w, work->lv, &w->rec[ci], s->rate, &f, &work->bits, &work->place);
+    uint32_t k0 = 0, span = BUS_WAVE_N;                     /* the whole waveform, or the frame and some line */
+    if (placed) {
+        const int32_t margin = TR_MARGIN_BITS * (work->place.n ? (work->place.end - work->place.start[0]) / work->place.n : 0);
+        int32_t a = (work->place.start[0] - margin) / CAN_BITS_Q, e = (work->place.end + margin) / CAN_BITS_Q + 1;
+        if (a < 0) a = 0;
+        if (e > (int32_t)BUS_WAVE_N) e = (int32_t)BUS_WAVE_N;
+        if (e - a >= 2) { k0 = (uint32_t)a; span = (uint32_t)(e - a); }
+    }
+    trace_lines(w, k0, span, th);
+    if (placed) band(&f, &work->bits, &work->place, k0, span, th);
+    else band_fill(0, (int32_t)TR_W, th->background);
+    if (placed) {
+        can_phys_t ph;
+        can_phys_measure(w, &work->bits, &work->place, &ph);
+        phys_lines(w, work->lv, s, &ph, th);
+    } else {
+        line(TR_PHYS_ROW, w->forced ? "forced: the line as it is (nothing triggered)"
+                                                                         : "no CAN frame in this waveform",
+             th->text_secondary, th);
+        row_clear(TR_PHYS_ROW + 1u, th->background);
+    }
+    frame_list(w, ci, th);
+    fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
+}
+
+void bus_softkeys_draw(void) { softkey_bar_draw(bus_screen_bar()); }
 
 void bus_ui_draw(bool full)
 {
     const theme_t *th = theme_get();
-    if (full) lcd_fill_rect(0, SB_H, LCD_WIDTH, LCD_HEIGHT - 2u * SB_H, th->background);
+    if (full) lcd_fill_rect(0, SB_H, LCD_WIDTH, SOFTKEY_BAR_Y - SB_H, th->background);
     const bus_setup_t s = bus_setup;           /* one look per paint (the executor writes it) */
     fpga_bus_stats_t st;
     fpga_bus_stats(&st);
@@ -246,6 +632,7 @@ void bus_ui_draw(bool full)
         snprintf(d, sizeof d, "%s %lu bit/s on CH%u (%s)%s", family_name(c.proto), (unsigned long)s.rate, c.ch + 1u, a,
                  st.running ? "" : " not running");
     }
-    if (cfg && c.proto == BUS_PROTO_CAN) can_page(&s, &st, d, th);
-    else                                  status_page(&s, &st, d, th);
+    if (cfg && c.proto == BUS_PROTO_CAN && s.view == BUS_VIEW_TRACE) trace_page(&s, d, th);
+    else if (cfg && c.proto == BUS_PROTO_CAN)                         can_page(&s, &st, d, th);
+    else                                                              status_page(&s, &st, d, th);
 }

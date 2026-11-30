@@ -62,6 +62,13 @@ typedef enum {
     BUS_CAPTURE_COUNT
 } bus_capture_t;
 
+/* What the Bus page shows (bus.view): the frozen trace with its frame, or the catalog of IDs. */
+typedef enum {
+    BUS_VIEW_TRACE = 0,
+    BUS_VIEW_IDS,
+    BUS_VIEW_COUNT
+} bus_view_kind_t;
+
 typedef struct {
     uint8_t  line[BUS_PROBES];          /* bus_line_t, per probe */
     uint32_t rate;                      /* bit/s: CAN, UART, K-line */
@@ -76,6 +83,7 @@ typedef struct {
     uint8_t  merr;                      /* ... what it asks of the errors (bus_merr_t) */
     uint32_t mid;                       /* ... the ID it takes: {IDE, id} (can_catalog.h CAN_KEY_*), data and remote */
     uint8_t  capture;                   /* the waveform: bus_capture_t */
+    uint8_t  view;                      /* the page: bus_view_kind_t */
 } bus_setup_t;
 
 /* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */

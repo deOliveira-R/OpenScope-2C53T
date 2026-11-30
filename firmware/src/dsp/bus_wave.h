@@ -39,4 +39,13 @@ int64_t bus_wave_time(const bus_wave_t *w, int32_t k);
  * the level before the first sample is the one its code is nearer to. */
 void bus_wave_levels(const bus_wave_t *w, unsigned c, uint8_t out[BUS_WAVE_N]);
 
+/* The line's own bit time, from its levels alone (no rate assumed): the shortest pulse between two changes of level,
+ * and the mean of the pulses up to BUS_WAVE_BIT_SPREAD_PCT % longer than it (one bit each, quantised by the samples),
+ * in 1/BUS_WAVE_BIT_Q sample; 0: fewer than BUS_WAVE_BIT_MIN_PULSES such pulses. What tells a wrong bus.rate. */
+#define BUS_WAVE_BIT_Q            256
+#define BUS_WAVE_BIT_SPREAD_PCT    50
+#define BUS_WAVE_BIT_MIN_PULSES     4u
+#define BUS_WAVE_BIT_MIN_SAMPLES    2u     /* a shorter pulse is a glitch; fewer samples a bit cannot tell it */
+int32_t bus_wave_bit_estimate(const uint8_t lv[BUS_WAVE_N]);
+
 #endif

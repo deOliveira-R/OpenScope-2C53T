@@ -864,7 +864,8 @@ static void test_fallbacks(void)
     CHECK(session_snapshot_save());                      /* settings unchanged: same stamp */
     uint32_t used = 0;
     (void)session_snapshot_log_info(&used, NULL, NULL);
-    nor[flash_region_table[FLASH_REGION_SESSION].start + used - 6u] &= 0x00u;      /* in its payload */
+    nor[flash_region_table[FLASH_REGION_SESSION].start + used - 6u] ^= 0xFFu;      /* in its payload: flipped, so
+                                                                                      * a byte that was 0 changes too */
     boot();
     CHECK(session_snapshot_status()->load == SESSION_LOAD_OK && prop_get(P(CH1_POS)) == -45);
     CHECK(nor_outside == 0 && everything_else_intact());

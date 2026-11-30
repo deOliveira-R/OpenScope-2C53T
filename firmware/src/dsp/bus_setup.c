@@ -11,6 +11,7 @@
     .bits = BUS_BITS_MAX, .spi_mode = 0u, .spi_lsb = false,                                                  \
     .th_lo = { FPGA_BUS_RST_TH_LO, FPGA_BUS_RST_TH_LO }, .th_hi = { FPGA_BUS_RST_TH_HI, FPGA_BUS_RST_TH_HI }, \
     .run = true, .match = false, .mid = 0u, .merr = BUS_MERR_ANY, .capture = BUS_CAPTURE_RUN,                \
+    .view = BUS_VIEW_TRACE,                                                                                  \
 }
 
 bus_setup_t bus_setup = BUS_SETUP_INIT;

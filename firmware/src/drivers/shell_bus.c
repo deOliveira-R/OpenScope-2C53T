@@ -12,8 +12,8 @@
  *   bus stat           the driver's counters
  *   bus cat [clear]    the CAN catalog, one ID a line (dsp/can_catalog.h); clear empties it
  *   bus wave [raw]     the newest waveform (dsp/bus_wave.h): its time, the records with it and, for each CAN frame,
- *                      its SOF placed on the samples and the line's nearest edge into dominant; raw: every sample
- *                      (A B, hex, oldest first)
+ *                      its SOF placed on the samples and the line's nearest edge into dominant; raw: its records
+ *                      as `bus read` prints them, and every sample (A B, hex, oldest first)
  *
  * The waveform runs, takes one (single) or stops with bus.capture.
  * The CAN match trigger is bus.match / bus.mid / bus.merr (UP/DOWN on the Bus page steps bus.mid through the catalog).
@@ -93,7 +93,7 @@ static void print_wave(bool raw)
     fpga_bus_wave_info(&in);
     usb_debug_printf("bus: wave %s, mode %u, %s, count %lu\r\n", in.on ? "on" : "off", in.mode,
                      in.waiting ? "waiting" : (in.single_done ? "single taken" : "resting or stopped"), (unsigned long)in.count);
-    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_SHELL);
+    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_SHELL, NULL);
     if (!w) { usb_send_str("bus: no waveform yet\r\n"); return; }
     usb_debug_printf("wave %lu sh %u %s t_last %lu %lu dec %c th %u..%u %u..%u inv %u recs %u\r\n", (unsigned long)w->num,
                      w->sh, w->forced ? "forced" : "triggered", (unsigned long)(w->t_last >> 32), (unsigned long)(uint32_t)w->t_last,
@@ -124,6 +124,7 @@ static void print_wave(bool raw)
         }
         usb_send_str("\r\n");
     }
+    for (unsigned i = 0; raw && i < w->nrec; i++) print_rec(&w->rec[i]);
     for (uint32_t k = 0; raw && k < BUS_WAVE_N; k += BUS_WAVE_RAW_LINE) {
         usb_debug_printf("raw %lu", (unsigned long)k);
         for (uint32_t j = k; j < k + BUS_WAVE_RAW_LINE; j++) usb_debug_printf(" %02X%02X", w->code[0][j], w->code[1][j]);

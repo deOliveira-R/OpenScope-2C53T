@@ -520,6 +520,8 @@ static void test_fw_table(void)
     CHECK("boot: the stack starts on the screen of the boot mode (every Startup choice), nothing over it", ok);
     ui_router_init(MODE_COUNT);
     CHECK("not a mode: the scope, and current_mode says so", screen_base() == SCR_SCOPE && current_mode == MODE_OSCILLOSCOPE);
+    CHECK("the Bus page's softkey bar: every label has a handler, no handler without a label",
+          bus_screen_bar() != NULL && softkey_bar_valid(bus_screen_bar()));
 }
 
 static void test_fw_stack_authority(void)

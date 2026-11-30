@@ -71,6 +71,7 @@ extern void system_clock_config(void);
 #include "model.h"
 #include "meter_link_policy.h"
 #include "meter_screen.h"       /* meter_softkeys_epoch: the softkey bar */
+#include "bus_screen.h"         /* bus_softkeys_epoch: the Bus page's */
 
 /* ═══════════════════════════════════════════════════════════════════
  * Global State (extern'd via ui.h for UI modules)
@@ -269,6 +270,8 @@ static uint32_t info_bar_epoch(void)
     } else if (current_mode == MODE_MULTIMETER) {
         h = redraw_epoch_mix(h, (uint32_t)meter_submode);
         h = redraw_epoch_mix(h, meter_softkeys_epoch());
+    } else if (current_mode == MODE_BUS) {
+        h = redraw_epoch_mix(h, bus_softkeys_epoch());
     }
     return h;
 }

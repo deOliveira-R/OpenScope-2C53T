@@ -710,11 +710,12 @@ MODEL_PROP_FNS(bus_line)    MODEL_PROP_FNS(bus_rate)    MODEL_PROP_FNS(bus_parit
 MODEL_PROP_FNS(bus_bits)    MODEL_PROP_FNS(bus_spimode) MODEL_PROP_FNS(bus_spilsb)
 MODEL_PROP_FNS(bus_thlo)    MODEL_PROP_FNS(bus_thhi)    MODEL_PROP_FNS(bus_run)
 MODEL_PROP_FNS(bus_match)   MODEL_PROP_FNS(bus_mid)     MODEL_PROP_FNS(bus_merr)
-MODEL_PROP_FNS(bus_capture)
+MODEL_PROP_FNS(bus_capture) MODEL_PROP_FNS(bus_view)
 extern const char *const lbl_bus_line[];
 extern const char *const lbl_bus_parity[];
 extern const char *const lbl_bus_merr[];
 extern const char *const lbl_bus_capture[];
+extern const char *const lbl_bus_view[];
 
 /* Shared by the setters (model.c). */
 void model_note(prop_note_t *note, const char *text);

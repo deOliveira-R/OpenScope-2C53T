@@ -42,6 +42,7 @@ static volatile uint32_t cat_seq;
  * written. Between two captures the trigger rests (REG_WAVE_TRIG 0), so the records of the window a capture holds
  * are still in hist (the newest BUS_WAVE_HIST) when it is seen held. */
 static bus_wave_t *volatile wbuf;
+static bus_view_t *wview;
 static bus_rec_t *hist;
 static uint32_t hist_head, hist_n;
 static volatile int8_t wave_pub = -1;
@@ -448,7 +449,7 @@ void fpga_bus_service(void)
         cat_begin(); can_catalog_clear(&req_pool->catalog); cat_end();
         ring_load = fboot.core_loads; ring = req_pool->ring; cat = &req_pool->catalog;
         wave_pub = -1; wave_count = 0; hist_n = hist_head = 0;
-        hist = req_pool->hist; wbuf = req_pool->wave;
+        hist = req_pool->hist; wview = req_pool->view; wbuf = req_pool->wave;
         (void)ring_reset(ring_want);
         req_ok = true; req = REQ_NONE; break;
     case REQ_DETACH:                           /* fpga_bus_detach saw the reader out and keeps it out */
@@ -707,15 +708,17 @@ bool fpga_bus_capture(uint8_t mode, const char **why)
     return post(REQ_CAPTURE, why);
 }
 
-const bus_wave_t *fpga_bus_wave_hold(unsigned reader)
+const bus_wave_t *fpga_bus_wave_hold(unsigned reader, bus_view_t **work)
 {
     const bus_wave_t *w = NULL;
+    if (work) *work = NULL;
     if (reader >= BUS_POOL_WAVE_READERS) return NULL;
     taskENTER_CRITICAL();
     bus_wave_t *const b = wbuf;
     if (!ring_closing && b && wave_pub >= 0 && ring_load == fboot.core_loads) {
         wave_held[reader] = wave_pub;
         w = &b[wave_pub];
+        if (work) *work = &wview[reader];
     }
     taskEXIT_CRITICAL();
     return w;

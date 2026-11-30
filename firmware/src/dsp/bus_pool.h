@@ -14,6 +14,7 @@
 #include "bus_rec.h"
 #include "can_catalog.h"
 #include "bus_wave.h"
+#include "can_bits.h"
 
 /* Records waiting for a consumer: about a quarter of a second of a 500 kbit/s CAN bus at full load (~4000 frames/s,
  * the shortest frame ~110 bits with stuffing), so a consumer that reads once per display frame (50 ms) or per
@@ -25,11 +26,19 @@
 #define BUS_POOL_WAVE_READERS  2u
 #define BUS_POOL_WAVES         (BUS_POOL_WAVE_READERS + 2u)
 
+/* A waveform reader's working space while it holds one (the display: the levels it draws by, the frame it places). */
+typedef struct {
+    uint8_t     lv[BUS_WAVE_N];                   /* the decoder's converter as levels (bus_wave_levels) */
+    can_bits_t  bits;
+    can_place_t place;
+} bus_view_t;
+
 typedef struct {
     bus_rec_t     ring[BUS_POOL_RING_RECORDS];    /* records for one consumer: `bus read` (the stream to the computer next) */
     can_catalog_t catalog;                        /* every CAN ID as it comes, fed as records arrive */
     bus_wave_t    wave[BUS_POOL_WAVES];           /* held waveforms (fpga_bus_wave_hold) */
     bus_rec_t     hist[BUS_WAVE_HIST];            /* the newest records, for the next waveform */
+    bus_view_t    view[BUS_POOL_WAVE_READERS];    /* each reader's working space (fpga_bus_wave_hold) */
 } bus_pool_t;
 
 #define SHMEM_NEED_BUS  ((uint32_t)sizeof(bus_pool_t))

@@ -1,19 +1,34 @@
 /*
- * OpenScope 2C53T - the Bus instrument's screen (a status page)
+ * OpenScope 2C53T - the Bus instrument's screen
  *
- * What the bus analyser is doing, in words: what each probe is on, the decoder that follows (or why there is none),
- * the core, the counts, the newest record and the thresholds. The settings are the bus.* properties (`set bus.ch1
- * canl`, `bus level 1` in the shell); the screen with the frozen trace, field bands and message list comes
- * later. MENU goes Home, as on the generator.
+ * Two views (bus.view). Trace: the newest waveform the bus core held, both probes, with the chosen frame's fields
+ * on a band under it (rebuilt from its record and placed on the line: dsp/can_bits.h), where the line disagrees with
+ * them marked; the physical layer under that (each line's recessive and dominant volts, the bit time the edges
+ * give, the edges' speed); the frames in the waveform as a list. IDs: the CAN catalog (dsp/can_catalog.h).
+ *
+ * Keys: the four under the screen are the softkey bar: View (trace / IDs), Single (take the next waveform and hold
+ * it), Trigger (the match on / off), Mark (an event mark into the records the computer gets). OK runs / stops the
+ * waveform; AUTO measures each probe's line and sets its thresholds; UP / DOWN step the match trigger through the
+ * catalog's IDs; LEFT / RIGHT choose the frame shown on the trace; MENU goes Home.
  */
 #ifndef BUS_SCREEN_H
 #define BUS_SCREEN_H
 
 #include "screen.h"
+#include "softkey.h"
 
 extern const screen_t bus_screen;
 
 /* Paint the page (bus_ui.c, display task); full: the area cleared first. */
 void bus_ui_draw(bool full);
+
+/* The softkey bar (status_bar.c draws it at the bottom edge through bus_softkeys_draw, bus_ui.c; main.c repaints it
+ * when the epoch moves). */
+const softkey_bar_t *bus_screen_bar(void);
+void bus_softkeys_draw(void);
+uint32_t bus_softkeys_epoch(void);
+
+/* LEFT / RIGHT: frames from the trigger's one. */
+int bus_screen_sel_delta(void);
 
 #endif

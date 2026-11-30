@@ -31,6 +31,9 @@ const char *const lbl_bus_line[BUS_LINE_COUNT] = { "off", "canl", "canh", "uart"
 const char *const lbl_bus_parity[BUS_PARITY_EVEN + 1] = { "none", "odd", "even" };
 const char *const lbl_bus_merr[BUS_MERR_COUNT] = { "any", "clean", "error", "stuff", "crc", "form", "ack" };
 const char *const lbl_bus_capture[BUS_CAPTURE_COUNT] = { "run", "single", "stop" };
+const char *const lbl_bus_view[BUS_VIEW_COUNT] = { "trace", "ids" };
+
+_Static_assert(BUS_VIEW_COUNT == 2, "bus.view 0..1 (model_table.h)");
 
 _Static_assert(BUS_CAPTURE_COUNT == 3, "bus.capture 0..2 (model_table.h)");
 
@@ -151,6 +154,16 @@ prop_status_t bus_capture_set(const prop_desc_t *p, int32_t v, uint8_t origin, p
         model_note(note, "bus core: NOT set");
         return PS_NOT_SET;
     }
+    return PS_OK;
+}
+
+/* What the page shows: the screen's alone, nothing to send. */
+int32_t bus_view_get(const prop_desc_t *p) { (void)p; return bus_setup.view; }
+void    bus_view_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.view = (uint8_t)v; }
+prop_status_t bus_view_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
+{
+    (void)origin; (void)note;
+    bus_view_store(p, v);
     return PS_OK;
 }
 

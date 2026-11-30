@@ -142,10 +142,11 @@ typedef struct {
 } fpga_bus_wave_info_t;
 void fpga_bus_wave_info(fpga_bus_wave_info_t *out);
 /* The newest waveform, held for the reader until it lets go (no copy: it is in the pool, and it is not written while
- * held); NULL: none yet, or Bus is leaving. One reader per number, each in one task. */
+ * held), and the reader's working space next to it (*work, may be NULL); NULL: none yet, or Bus is leaving. One
+ * reader per number, each in one task. */
 #define FPGA_BUS_WAVE_READER_DISPLAY  0u
 #define FPGA_BUS_WAVE_READER_SHELL    1u
-const bus_wave_t *fpga_bus_wave_hold(unsigned reader);
+const bus_wave_t *fpga_bus_wave_hold(unsigned reader, bus_view_t **work);
 void fpga_bus_wave_release(unsigned reader);
 
 /* The acquisition task's turn while the bus core is in (fpga_acq.c): requests, one poll, FPGA_BUS_POLL_MS. */
