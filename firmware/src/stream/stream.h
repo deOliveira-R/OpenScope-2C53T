@@ -1,7 +1,7 @@
 /*
  * OpenScope 2C53T - binary stream over the shell's CDC channel (FEATURE_STREAM)
  *
- *   stream on [scope] [meter] [props] [fast]   start (no names = all three)
+ *   stream on [scope] [meter] [props] [bus] [fast]   start (no names = scope meter props; bus by name)
  *   stream off                                 stop (a last STATS frame after the prompt)
  *   stream status                              counters, one key=value line
  *
@@ -49,7 +49,7 @@ void cmd_stream(const char *args);
  * keeps its place, so matching order does not change). */
 #define STREAM_SHELL_ROWS \
     CMD_A("stream", cmd_stream, 0, \
-          "stream on [scope] [meter] [props] [fast] | off | status   Binary frames on this channel (docs/stream_protocol.md)\r\n"),
+          "stream on [scope] [meter] [props] [bus] [fast] | off | status   Binary frames on this channel (docs/stream_protocol.md)\r\n"),
 
 #else  /* !FEATURE_STREAM: the feature is not in this build */
 

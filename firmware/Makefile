@@ -2113,11 +2113,13 @@ test-stream: $(BUILD_DIR)/test_stream
 # The host side of the stream (scripts/scope_stream.py, scripts/scope_broker.py):
 # demultiplexer and decoders against the C encoder's vectors above (protocol
 # 1.3) and the frozen 1.1 vectors (fixtures/stream/v1_1), the HELLO feature
-# mask, and the broker against a fake device that speaks 1.2 and then 1.1.
+# mask, and the broker against a fake device that speaks 1.2 and then 1.1; the bus capture (BUSREC -> candump
+# log and CSV, losses, marks).
 .PHONY: test-stream-host
 test-stream-host:
 	cd .. && python3 -I scripts/scope_stream.py --selftest
 	cd .. && python3 -I scripts/scope_broker.py --selftest
+	cd .. && python3 -I scripts/bus_capture.py --selftest
 
 # test-all: every host test, from scratch. Stale binaries are removed first so
 # a test that no longer builds cannot pass on an old executable. All tests run

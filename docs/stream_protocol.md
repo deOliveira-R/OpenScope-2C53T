@@ -1,7 +1,7 @@
 # Binary stream protocol (FEATURE_STREAM)
 
-Status: prototype, protocol 1.3 (1.0 plus the RECORD capture block and the STALE flag in 1.1, plus the HELLO
-feature mask in 1.2, plus the RECORD clip mask in 1.3). Firmware: `firmware/src/stream/`, the build feature
+Status: prototype, protocol 1.4 (1.0 plus the RECORD capture block and the STALE flag in 1.1, plus the HELLO
+feature mask in 1.2, plus the RECORD clip mask in 1.3, plus BUSREC and the bus capability bit in 1.4). Firmware: `firmware/src/stream/`, the build feature
 `stream` of `firmware/features.mk` (on in the bench image `app-coldtrace-meter`; `make WITH=stream` elsewhere).
 Host: `scripts/scope_stream.py`. Encoder test and cross-check vectors: `firmware/tests/test_stream.c`,
 `firmware/tests/fixtures/stream/` (`v1_1/` holds the frozen 1.1 vectors: the host must keep decoding them).
@@ -15,7 +15,7 @@ stays on the direct route (`get` / `set` text commands, answered while the strea
 ## 1. Starting and stopping
 
 ```text
-stream on [scope] [meter] [props] [fast]   no names = all three; `fast` = spin-paced packets (section 7)
+stream on [scope] [meter] [props] [bus] [fast]   no names = scope meter props; bus by name (1.4); `fast` = spin-paced (section 7)
 stream off                                 the counters as text; a last STATS frame follows the prompt
 stream status                              two lines: state, then sent/dropped per type
 ```
@@ -97,6 +97,7 @@ streaming if the host needs them byte-exact.
 | 0x08 | GEN | reserved: generator read-back |
 | 0x09 | CANFRAME | reserved: decoded CAN frames |
 | 0x0A | ROLL | reserved: roll points (a batch of CH1/CH2 point pairs per frame) |
+| 0x0B | BUSREC | 1.4: the Bus instrument's records, a batch (below) |
 
 Strings are `u8 length` + bytes (no NUL).
 
@@ -104,8 +105,8 @@ Strings are `u8 length` + bytes (no NUL).
 
 | field | type | |
 |---|---|---|
-| proto_major, proto_minor | u8, u8 | 1, 3 |
-| caps | u8 | what this firmware can send: bit0 scope, bit1 meter, bit2 props |
+| proto_major, proto_minor | u8, u8 | 1, 4 |
+| caps | u8 | what this firmware can send: bit0 scope, bit1 meter, bit2 props, bit3 bus (1.4) |
 | on | u8 | what this `stream on` asked for (same bits) |
 | max_payload | u16 | 4096 |
 | rec_samples | u16 | samples per channel in a record (1024) |
@@ -214,6 +215,43 @@ status_code u8, decimal_pos u8, range_index u8, flags u8 (bit0 valid, bit1 negat
 range, bit4 hold, bit5 continuity beep), unit str, display str, range_label str`. A frame is sent when
 `update_count` moves, so only while the meter chip is delivering readings.
 
+### BUSREC (0x0B, 1.4)
+
+The Bus instrument's records, a batch per frame, in the order the scope took them. Sent when `stream on` names
+`bus` (never for a bare `stream on`); the scope must be in Bus (`set sys.instrument bus`), else none come.
+Asking for `bus` empties the scope's record ring first, so what follows starts at that moment.
+
+| field | type | |
+|---|---|---|
+| version | u8 | 1 |
+| n | u8 | records in this batch (up to 255) |
+| load | u16 | the bus core's load: a new number is a new time base (the core's clock starts at its load) |
+| epoch | u16 | the ring's emptying: a new number starts `first` at 0 again |
+| 0 | u16 | |
+| first | u32 | the first record's number in the epoch: batches continue it, so a host sees whether it has them all |
+| base | i64 | the first record's time, bus core clock cycles (125 MHz) |
+| t_ms | u32 | the scope's ms counter when the batch was sent |
+
+then `n` records: `type u8, flags u8, npay u8, dt i32, npay x u16`. The time is `base + dt` (a batch spans less
+than 17 s; a CAN record's time is its SOF, so it can be earlier than the record before it). `flags`: the bus core
+header's 7 flag bits, bit 7 its overrun bit. `type` and payload: the bus core's records as `fpga/bus/rtl/bus_pkg.sv`
+writes them (0x9 CAN: `{IDE, RTR, 0, id[28:16]}, id[15:0], {DLC, 000, field, 0000}`, then data words, the earlier
+byte high and an odd last byte in its word's low byte; 0xF LOST: the core dropped `pay[0]` records here), and the
+firmware's own (`firmware/src/dsp/bus_rec.h`):
+
+| type | name | payload |
+|---|---|---|
+| 0x10 | MARK | pay[0] its number (from 1 per boot), pay[1] source (1 the OK key on the Bus page, 2 `bus mark`); flags bit 0: its time is the newest record's plus the scope's 1 ms ticks since it (within ~2 ms), bit 1: no record yet in this load, no time |
+| 0x11 | GAP | pay[0] why (1 the ring was full: its reader fell behind; 2 the decoder was restarted by a setting, a level capture or a resync), pay[1..2] how many records (low first; 0 = not known) |
+
+Losses are always records in place: a host never needs a counter to know where data is missing. A batch the
+CDC refused or abandoned is sent again (its records stay in the ring until a batch carrying them went out
+whole); a host that sees `first` jump has lost a frame on its own side (a bad CRC). `scripts/bus_capture.py`
+writes the records as a candump log (the clean CAN frames) and a CSV of everything.
+
+Bytes: a CAN record with 8 data bytes is 21 (7 + 7 words); a 500 kbit/s bus at full load (~4000 frames/s) needs
+about 84 KB/s, more than the tick-paced channel's ~64 KB/s (section 7): use `fast`.
+
 ### STATS (0x05)
 
 `t_ms u32, bytes u32, rec_missed u32, rec_torn u32, aborts u32, n u8, then n x (type u8, sent u32,
@@ -288,7 +326,7 @@ client connection carries the same mix as the port, shell text and frames, so a 
 - shell lines are queued and run one at a time; each reply (echo, output, `> `) goes only to its sender,
   in order. A reply ends at `\n> ` followed by 30 ms of quiet; no prompt within `--cmd-timeout` (10 s)
   gives `broker: TIMEOUT ...`, and anything printed later goes to every client;
-- `stream on [scope] [meter] [props] [fast]` and `stream off` are subscriptions, reference-counted: the device
+- `stream on [scope] [meter] [props] [bus] [fast]` and `stream off` are subscriptions, reference-counted: the device
   stream runs while anyone subscribes. Late joiners get HELLO, PROPDESC and PROPS from the cache (flag
   REPLAY) at once. A client that asked for fewer types gets its frames flagged FILTERED;
 - `!broker status | release <seconds> | quit`; `release` stops the stream, closes the port for that long

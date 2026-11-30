@@ -65,8 +65,10 @@ PROMPT = b"\n> "
 QUIET_S = 0.03
 REOPEN_S = 0.5
 MAX_FRAME_QUEUE = 1 << 20
-CATEGORY = {ss.T_RECORD: "scope", ss.T_METER: "meter", ss.T_PROPS: "props", ss.T_PROPDESC: "props"}
-ALL_WANTS = ("scope", "meter", "props")
+CATEGORY = {ss.T_RECORD: "scope", ss.T_METER: "meter", ss.T_PROPS: "props", ss.T_PROPDESC: "props",
+            ss.T_BUSREC: "bus"}
+ALL_WANTS = ("scope", "meter", "props")     # a bare `stream on` (and `all`): what the device sends unasked for
+KNOWN_WANTS = ALL_WANTS + ("bus",)          # `bus` by name only (protocol 1.4)
 
 
 # ── device port ─────────────────────────────────────────────────────────────
@@ -200,7 +202,8 @@ class Broker:
         self.dev = None
         self.dev_state = "closed"          # closed | open | released
         self.release_until = 0.0
-        self.dev_stream = None             # None = off, else the fast flag it runs with
+        self.dev_stream = None             # None = off, else (fast, bus) it runs with
+        self.dev_cats = set(ALL_WANTS)     # the categories the device stream carries
         self.inflight = None
         self.wake = threading.Condition(self.lock)
         self.cache = None                  # {"hello": frame, "desc": {id: frame}, "props": frame}
@@ -337,7 +340,7 @@ class Broker:
         with self.lock:
             subs = [x for x in self.clients if x.wants is not None]
             lines = ["broker: device=%s url=%s stream=%s subscribers=%d clients=%d" % (
-                self.dev_state, self.url, "off" if self.dev_stream is None else ("on fast" if self.dev_stream else "on"),
+                self.dev_state, self.url, "off" if self.dev_stream is None else ("on" + (" bus" if self.dev_stream not in ("unknown",) and self.dev_stream[1] else "") + (" fast" if self.dev_stream not in ("unknown",) and self.dev_stream[0] else "")),
                 len(subs), len(self.clients))]
             k = self.counters
             lines.append("broker: commands=%d timeouts=%d lost=%d reconnects=%d frames_in=%d bytes_in=%d "
@@ -354,16 +357,21 @@ class Broker:
     def _subscriptions_changed(self):
         """Queue the device stream command that matches the subscribers."""
         with self.lock:
-            subs = [x for x in self.clients if x.wants is not None]
-            want = None if not subs else any(x.fast for x in subs)
+            want = self._want()
         self.jobs.put(Job(None, None, "sync", want))
+
+    def _want(self):
+        """(fast, bus) the subscribers need, or None (caller holds the lock)."""
+        subs = [x for x in self.clients if x.wants is not None]
+        if not subs:
+            return None
+        return (any(x.fast for x in subs), any("bus" in x.wants for x in subs))
 
     def _sync_stream(self, want):
         with self.lock:
             if self.dev_state != "open":
                 return
-            subs = [x for x in self.clients if x.wants is not None]
-            want = None if not subs else any(x.fast for x in subs)   # the latest, not the queued one
+            want = self._want()                     # the latest, not the queued one
             if want == self.dev_stream:
                 return
         if want is None:
@@ -372,9 +380,11 @@ class Broker:
                 self.dev_stream = None
                 self.cache = None
         else:
-            self._device_command(Job(None, "stream on scope meter props" + (" fast" if want else "")))
+            self._device_command(Job(None, "stream on scope meter props" + (" bus" if want[1] else "") +
+                                     (" fast" if want[0] else "")))
             with self.lock:
                 self.dev_stream = want
+                self.dev_cats = set(ALL_WANTS) | ({"bus"} if want[1] else set())
 
     def _replay_to(self, c):
         """Cached HELLO, PROPDESC, PROPS for a late joiner, flagged replayed."""
@@ -481,7 +491,7 @@ class Broker:
             cat = CATEGORY.get(t)
             for c in self.clients:
                 if c.wants is not None and (cat is None or cat in c.wants):
-                    if len(c.wants) == len(ALL_WANTS):
+                    if c.wants >= self.dev_cats:
                         c.send_frame(b)
                     else:                   # this client skips some types: its seq has gaps
                         bf = bf or ss.encode_frame(t, seq, payload, flags | ss.FLAG_FILTERED)
@@ -582,14 +592,14 @@ class Broker:
         if on:
             wants, fast = set(), False
             for o in opts:
-                if o in ALL_WANTS:
+                if o in KNOWN_WANTS:
                     wants.add(o)
                 elif o == "all":
                     wants.update(ALL_WANTS)
                 elif o == "fast":
                     fast = True
                 else:
-                    c.send_text(("stream: unknown '%s' (scope meter props all fast)\r\n> " % o).encode())
+                    c.send_text(("stream: unknown '%s' (scope meter props bus all fast)\r\n> " % o).encode())
                     return
             # one hold of the lock: no live frame can reach this client
             # before its reply and the replayed HELLO / PROPDESC / PROPS

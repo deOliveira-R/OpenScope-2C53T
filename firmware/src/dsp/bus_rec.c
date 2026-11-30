@@ -12,9 +12,36 @@
 #define CAN_WORDS_MAX (FPGA_BUS_LEN_CAN_BASE + (FPGA_BUS_CAN_DATA_MAX + 1u) / 2u)
 _Static_assert(CAN_WORDS_MAX <= FPGA_BUS_REC_WORDS_MAX, "a CAN record is the longest");
 
+#define TS_WRAP   (1ll << FPGA_BUS_TS_W)
+
 void bus_rec_init(bus_rec_parser_t *p)
 {
     memset(p, 0, sizeof *p);
+    p->hint = BUS_TS_HINT_NONE;
+}
+
+void bus_rec_resync(bus_rec_parser_t *p)
+{
+    const bus_ts_ext_t t = p->ts;
+    bus_rec_init(p);
+    p->ts = t;
+}
+
+int64_t bus_ts_extend(bus_ts_ext_t *t, uint32_t ts, int64_t hint)
+{
+    if (!t->any) {
+        t->any = true;
+        t->ext = (int64_t)ts;
+    } else {
+        int64_t d = (int32_t)(ts - t->prev);           /* the nearer of the two ways round the wrap */
+        if (hint >= TS_WRAP / 2) {                     /* longer than half the wrap: whole wraps from the hint */
+            const int64_t wraps = (hint - d + TS_WRAP / 2) / TS_WRAP;
+            d += wraps * TS_WRAP;
+        }
+        t->ext += d;
+    }
+    t->prev = ts;
+    return t->ext;
 }
 
 bool bus_rec_header_ok(uint16_t h)
@@ -43,10 +70,8 @@ static void emit(bus_rec_parser_t *p, bus_rec_sink_fn sink, void *ctx)
     r.flags = HDR_FLAGS(h);
     r.ovr   = HDR_OVR(h);
     r.ts    = (uint32_t)p->part[1] | ((uint32_t)p->part[2] << TS_HALF_BITS);
-    if (!p->ts_any) { p->ts_ext = (int64_t)r.ts; p->ts_any = true; }
-    else            p->ts_ext += (int32_t)(r.ts - p->ts_prev);   /* the nearer of the two ways round the wrap */
-    p->ts_prev = r.ts;
-    r.ts_ext = p->ts_ext;
+    r.ts_ext = bus_ts_extend(&p->ts, r.ts, p->hint);
+    p->hint = BUS_TS_HINT_NONE;                        /* the hint was for the first record after it */
     r.npay = (uint8_t)(r.words - FPGA_BUS_REC_HDR_W);
     memcpy(r.pay, &p->part[FPGA_BUS_REC_HDR_W], r.npay * sizeof r.pay[0]);
     if (r.type == FPGA_BUS_REC_LOST) p->lost += r.pay[0];

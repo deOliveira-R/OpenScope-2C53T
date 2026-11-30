@@ -12,7 +12,8 @@
 /* ── input task ────────────────────────────────────────────────────── */
 
 /* UP / DOWN: the match trigger to the previous / next ID of the catalog (past either end: off); the ID is set
- * before the match is turned on, so the core never takes a stale ID. TRIGGER: the match on / off. */
+ * before the match is turned on, so the core never takes a stale ID. TRIGGER: the match on / off. OK: an event mark
+ * (fpga_bus_mark: into the records the computer gets, at this moment). */
 static void step(int dir)
 {
     can_step_t to;
@@ -31,6 +32,7 @@ static scr_res_t b_key(scr_key_t k)
     case BTN_UP:      step(-1); break;
     case BTN_DOWN:    step(+1); break;
     case BTN_TRIGGER: (void)prop_set_local(P(BUS_MATCH), !bus_setup.match, ORIGIN_KEY, NULL); break;
+    case BTN_OK:      (void)fpga_bus_mark(BUS_MARK_SRC_KEY, NULL, NULL); break;   /* "I acted now": in the records */
     default: break;
     }
     return SCR_HANDLED;
@@ -62,6 +64,7 @@ static uint32_t b_epoch(void)
     h = redraw_epoch_mix(h, (uint32_t)theme_get_id());
     h = redraw_epoch_mix(h, prop_group_epoch(PG_BUS));
     h = redraw_epoch_mix(h, fpga_bus_catalog_seq());
+    h = redraw_epoch_mix(h, fpga_bus_marks());
     h = redraw_epoch_mix(h, st.records ^ (st.lost << 8) ^ (st.ring_overflow << 16) ^ (st.desyncs << 24));
     h = redraw_epoch_mix(h, seq ^ ((uint32_t)st.running << 31) ^ ((uint32_t)fpga_bus_active() << 30) ^
                             ((uint32_t)fpga_bus_attached() << 29) ^ st.bad_counts);

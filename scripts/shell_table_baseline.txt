@@ -7,7 +7,7 @@
 batt	cmd_batt	0x00	batt [test low CONFIRM|test off] Battery gauge: raw/resting mV, percent, external power\r\n
 bench restore	cmd_bench_restore	0x01	bench restore                   Put that saved pin posture back (hermetic tests)\r\n
 bench snapshot	cmd_bench_snapshot	0x01	bench snapshot                  Save frontend/FPGA pin modes+levels\r\n
-bus	cmd_bus	0x00	bus level 1|2 | read [n] | stat | cat [clear]  Bus analyser: a line's thresholds | records | counters | CAN IDs\r\n                                (enter: set sys.instrument bus; settings: set bus.*)\r\n
+bus	cmd_bus	0x00	bus level 1|2 | read [n]|stop | mark | stat | cat [clear]  Bus analyser: thresholds | records | event mark | counters | CAN IDs\r\n                                (enter: set sys.instrument bus; settings: set bus.*)\r\n
 buzzer test	cmd_buzzer_test	0x00	buzzer test [ms]                Force continuity buzzer briefly\r\n
 cal backup	cmd_cal_backup	0x01	cal backup                      Copy MCU factory-cal page to W25Q (safe)\r\n
 cal base	cmd_cal_base	0x00	cal base [clear]                Baseline-correction deltas held in RAM (long AUTO)\r\n
@@ -117,7 +117,7 @@ spi3 read	cmd_spi3_read	0x00	spi3 read [len]                 Raw SPI3 read + hex
 spi3 seq	cmd_spi3_seq	0x04	spi3 seq <b..> | <b..>          xfer w/ mid-sequence CS pulse at '|'\r\n
 spi3 xfer	cmd_spi3_xfer	0x04	spi3 xfer <hex...>              Send arbitrary MOSI bytes, dump MISO\r\n
 status	cmd_status	0x01	status                          FPGA & system status, the timebase in force\r\n
-stream	cmd_stream	0x00	stream on [scope] [meter] [props] [fast] | off | status   Binary frames on this channel (docs/stream_protocol.md)\r\n
+stream	cmd_stream	0x00	stream on [scope] [meter] [props] [bus] [fast] | off | status   Binary frames on this channel (docs/stream_protocol.md)\r\n
 tasks	cmd_tasks	0x01	tasks                           FreeRTOS tasks: priority, state, stack size and least free (words); heap\r\n
 trig	cmd_scope_trig	0x02	trig raw <0-4095>               Write DAC1 (PA4) directly + sw trigger\r\ntrig <range> <level>            Scope trigger DAC: range 0-9, level -100..100\r\n
 trig2	cmd_scope_trig2	0x02	trig2 raw <0-4095>              Write CH2 ref: TMR13 CH1 PWM-DAC (PA6)\r\ntrig2 <range> <level>           CH2 vertical-offset ref via the CH1 cal formula\r\n

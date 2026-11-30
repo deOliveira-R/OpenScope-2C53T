@@ -34,6 +34,9 @@
 #define FPGA_BUS_LEVEL_FILL_MS  300u     /* ... the ring full of new samples (268 ms) and some */
 #define FPGA_BUS_LEVEL_HOLD_MS    2u     /* op 14 to the capture held: the next sample (262 us) */
 #define FPGA_BUS_REQ_TIMEOUT_MS 2000u    /* a request the acquisition task did not take in this time: refused */
+#define FPGA_BUS_READER_WAIT_MS 500u    /* leaving Bus waits this long for the ring's reader to step out: one stream
+                                            frame (4 KB, ~64 packets at one a tick, an abandoned one within 50 ms) */
+#define FPGA_BUS_CYCLES_PER_MS  (FPGA_BUS_CLK_HZ / 1000u)   /* the bus core's clock, per MCU tick */
 #define FPGA_BUS_CAT_READ_TRIES   8u     /* copies of a catalog part tried before giving up: a copy is one entry or
                                             the head, and a write (one record) comes at most every ~50 us of a full
                                             500 kbit/s bus, so a copy that has to be retried is rare */
@@ -74,8 +77,32 @@ bool fpga_bus_attach(bus_pool_t *pool, const char **why);
 bool fpga_bus_detach(const char **why);
 bool fpga_bus_attached(void);
 
-/* Take up to max records from the ring, oldest first; the count (0 with no ring). Any one task. */
+/* The ring's reader (one task: the shell task's stream or `bus read`). The ring fills only while a reader wants it;
+ * wanting it (again) empties it, so what follows starts at that moment. Records come in arrival order with the
+ * firmware's own in place (bus_rec.h): BUS_REC_GAP where the ring had no room or the decoder restarted, BUS_REC_MARK
+ * for an event mark; the core's REC_LOST where the core dropped some. */
+void fpga_bus_ring_want(bool on);
+bool fpga_bus_ring_wanted(void);
+
+/* Inside the ring: the records available stay put until leave gives back the first taken of them, so a reader can
+ * size a frame, send it, and give them back only if it went out. A reader inside holds off leaving Bus (up to
+ * FPGA_BUS_READER_WAIT_MS; then the pool stays the bus's). */
+typedef struct {
+    uint32_t load;               /* the core load: a new one is a new time base */
+    uint16_t epoch;              /* the ring's emptying: a new one starts first at 0 */
+    uint32_t first;              /* the first available record's number in this epoch */
+    uint32_t avail;
+} fpga_bus_batch_t;
+bool fpga_bus_reader_enter(fpga_bus_batch_t *b);                       /* false: no ring to read */
+const bus_rec_t *fpga_bus_reader_at(const fpga_bus_batch_t *b, uint32_t i);   /* i < avail */
+void fpga_bus_reader_leave(uint32_t taken);
+/* Take up to max records (enter, copy, leave); the count. */
 uint32_t fpga_bus_take(bus_rec_t *out, uint32_t max);
+
+/* An event mark (BUS_REC_MARK) into the ring behind every record the core has at this moment, numbered from 1 per
+ * boot; its time is estimated (BUS_MARK_F_EST). Any task but the acquisition task. */
+bool fpga_bus_mark(uint8_t source, uint16_t *num, const char **why);
+uint16_t fpga_bus_marks(void);
 /* The newest record decoded (ring or not), without taking it; *seq counts the records given out so far. False:
  * none yet. Any task. */
 bool fpga_bus_last(bus_rec_t *out, uint32_t *seq);

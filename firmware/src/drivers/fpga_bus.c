@@ -10,10 +10,25 @@
 #include "../util/fpga_slot.h"
 #include "scope_frontend.h"     /* fpga_scope_posture_gen: the capture core back is the scope's posture back */
 
-/* ---- the ring (in the shared pool while attached): the acquisition task writes, any one consumer task reads */
+/* ---- the ring (in the shared pool while attached): the acquisition task writes, one reader (the shell task: the
+ * stream, `bus read`) takes. It fills only while a reader wants it (ring_want); every reset (attach, open, close)
+ * empties it and moves ring_epoch, so a reader's count of records taken starts again. A reset never happens while
+ * the reader is inside (reader_busy / ring_resetting: each side raises its flag, then looks at the other's). */
 static bus_rec_t *volatile ring;
 static volatile uint32_t ring_head, ring_tail;
 static volatile uint32_t ring_load;           /* the core load (fboot.core_loads) the ring was attached for */
+static volatile bool ring_want, ring_open;    /* a reader wants records / the ring takes them */
+static volatile bool reader_busy, ring_resetting, ring_closing;
+static volatile uint16_t ring_epoch;
+static uint32_t ring_full_pending;            /* records the ring had no room for, not yet told (BUS_REC_GAP) */
+static uint16_t rd_epoch;                     /* the reader's: the epoch its count is of */
+static uint32_t rd_taken;                     /* ... records it has taken in that epoch */
+
+/* ---- event marks */
+static volatile uint16_t marks;               /* marks made (the next one's number - 1) */
+static uint8_t req_mark_src;
+static uint16_t req_mark_num;
+static TickType_t last_rec_tick;              /* when the newest record came (its time base for marks, gaps) */
 
 /* ---- the CAN catalog (in the shared pool with the ring, attached and dropped with it): the acquisition task writes,
  * any task copies out of it under cat_seq (odd while it is being written) */
@@ -36,7 +51,8 @@ static bus_regw_t match_regs[BUS_MATCH_REGS]; /* the CAN match in force (written
 static unsigned match_n;
 
 /* ---- requests from the caller's task, taken by the acquisition task */
-typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP, REQ_ATTACH, REQ_DETACH, REQ_MATCH, REQ_CAT_CLEAR } req_kind_t;
+typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP, REQ_ATTACH, REQ_DETACH, REQ_MATCH, REQ_CAT_CLEAR,
+               REQ_MARK } req_kind_t;
 static volatile req_kind_t req;
 static volatile bool req_ok;
 static uint8_t req_ch;
@@ -76,6 +92,71 @@ static void cat_gap(void)
     cat_begin(); can_catalog_gap(c); cat_end();
 }
 
+/* ---- the ring's writer side (acquisition task) */
+static bool ring_live(void) { return ring != NULL && ring_load == fboot.core_loads && ring_open; }
+
+static uint32_t ring_room(void)
+{
+    return (ring_tail + BUS_POOL_RING_RECORDS - ring_head - 1u) % BUS_POOL_RING_RECORDS;
+}
+
+static void ring_store(const bus_rec_t *r)
+{
+    const uint32_t h = ring_head;
+    ring[h] = *r;
+    __DMB();                                   /* the record before the index that publishes it */
+    ring_head = (h + 1u) % BUS_POOL_RING_RECORDS;
+}
+
+/* The bus core's time now, estimated: the newest record's and the MCU's ticks since it came. False: no record yet
+ * in this load. */
+static bool est_now(int64_t *ts)
+{
+    if (!parser.ts.any) { *ts = 0; return false; }
+    *ts = parser.ts.ext + (int64_t)(xTaskGetTickCount() - last_rec_tick) * (int64_t)FPGA_BUS_CYCLES_PER_MS;
+    return true;
+}
+
+static bus_rec_t synth(uint8_t type, uint8_t flags, uint16_t p0, uint32_t p12, uint8_t npay)
+{
+    bus_rec_t r;
+    memset(&r, 0, sizeof r);
+    r.type = type; r.flags = flags; r.npay = npay; r.words = (uint8_t)(FPGA_BUS_REC_HDR_W + npay);
+    if (!est_now(&r.ts_ext)) r.flags |= BUS_MARK_F_NOBASE;
+    r.ts = (uint32_t)r.ts_ext;
+    r.pay[0] = p0; r.pay[1] = (uint16_t)p12; r.pay[2] = (uint16_t)(p12 >> 16);
+    return r;
+}
+
+/* A record into the ring, after the gap the ring left before it if any (both or neither: a gap is told in place). */
+static void ring_put(const bus_rec_t *r)
+{
+    if (!ring_live()) return;
+    const uint32_t need = ring_full_pending ? 2u : 1u;
+    if (ring_room() < need) { ring_full_pending++; st.ring_overflow++; return; }
+    if (ring_full_pending) {
+        const bus_rec_t g = synth(BUS_REC_GAP, 0u, BUS_GAP_RING_FULL, ring_full_pending, 3u);
+        ring_store(&g);
+        ring_full_pending = 0;
+    }
+    ring_store(r);
+}
+
+/* Empty the ring (open, close, attach): not while the reader is inside it; false then (the next turn tries again). */
+static bool ring_reset(bool open)
+{
+    ring_resetting = true;
+    __DMB();
+    if (reader_busy) { ring_resetting = false; return false; }
+    ring_head = ring_tail = 0;
+    ring_full_pending = 0;
+    ring_open = open;
+    ring_epoch++;
+    __DMB();
+    ring_resetting = false;
+    return true;
+}
+
 static void sink(void *ctx, const bus_rec_t *r)
 {
     (void)ctx;
@@ -84,15 +165,11 @@ static void sink(void *ctx, const bus_rec_t *r)
     last_rec = *r;
     __DMB();
     last_seq++;
-    bus_rec_t *const rg = ring;
-    if (!rg || ring_load != fboot.core_loads) { st.no_ring++; return; }
+    last_rec_tick = xTaskGetTickCount();
+    if (!ring || ring_load != fboot.core_loads) { st.no_ring++; return; }
     can_catalog_t *const c = cat;              /* attached with the ring, for the same load */
     if (c) { cat_begin(); can_catalog_feed(c, r); cat_end(); }
-    const uint32_t h = ring_head, next = (h + 1u) % BUS_POOL_RING_RECORDS;
-    if (next == ring_tail) { st.ring_overflow++; return; }
-    rg[h] = *r;
-    __DMB();                                   /* the record before the index that publishes it */
-    ring_head = next;
+    ring_put(r);
 }
 
 /* the match registers, the commit last (bus_cfg_match_regs), on a core that has them */
@@ -110,8 +187,10 @@ static void apply(void)
     reg_write(FPGA_BUS_REG_TH_HI_B, th_hi[1]); reg_write(FPGA_BUS_REG_TH_LO_B, th_lo[1]);
     write_match();                             /* decoders off: the commit is taken at once */
     op(FPGA_BUS_OP_FIFO_DROP);
-    bus_rec_init(&parser);
+    bus_rec_resync(&parser);                   /* the time base stays: the core's clock runs on */
     cat_gap();                                 /* the dropped FIFO: no period across it */
+    const bus_rec_t g = synth(BUS_REC_GAP, 0u, BUS_GAP_RESTART, 0u, 3u);
+    ring_put(&g);                              /* ... and the reader is told where */
     for (unsigned i = 0; i < cfg_n; i++) reg_write(cfg_regs[i].reg, cfg_regs[i].val);
     st.running = cfg_n > 0u;
 }
@@ -128,6 +207,8 @@ static void poll(void)
     const uint32_t c0 = DWT->CYCCNT;
     const uint32_t bad0 = parser.bad_words, lost0 = parser.lost, rec0 = parser.records;
     uint32_t lost_seen = lost0;
+    if (parser.ts.any)                         /* how long since the newest record: a quiet bus may pass the wrap */
+        parser.hint = (int64_t)(xTaskGetTickCount() - last_rec_tick) * (int64_t)FPGA_BUS_CYCLES_PER_MS;
     SPI3_CS_ASSERT();
     (void)spi3_xfer(FPGA_BUS_OP_FIFO_RD);
     const uint8_t chi = spi3_xfer(0xFF), clo = spi3_xfer(0xFF);
@@ -196,6 +277,7 @@ static void adopt_if_new(void)
     caps = id.caps;
     ring = NULL;                               /* a ring belongs to one load: the posture attaches it again */
     cat = NULL;
+    ring_open = false;
     ring_head = ring_tail = 0;
     cfg_n = 0;
     bus_rec_init(&parser);
@@ -214,12 +296,13 @@ void fpga_bus_service(void)
         req_ok = level(req_ch, &req_level); req = REQ_NONE; break;
     case REQ_STOP:
         stop(); req_ok = true; req = REQ_NONE; break;
-    case REQ_ATTACH:
+    case REQ_ATTACH:                           /* the ring was NULL: no reader can be inside it */
         cat_begin(); can_catalog_clear(&req_pool->catalog); cat_end();
-        ring_head = ring_tail = 0; ring_load = fboot.core_loads; ring = req_pool->ring; cat = &req_pool->catalog;
+        ring_load = fboot.core_loads; ring = req_pool->ring; cat = &req_pool->catalog;
+        (void)ring_reset(ring_want);
         req_ok = true; req = REQ_NONE; break;
-    case REQ_DETACH:
-        ring = NULL; cat = NULL; ring_head = ring_tail = 0; req_ok = true; req = REQ_NONE; break;
+    case REQ_DETACH:                           /* fpga_bus_detach saw the reader out and keeps it out */
+        ring = NULL; cat = NULL; ring_open = false; ring_head = ring_tail = 0; req_ok = true; req = REQ_NONE; break;
     case REQ_MATCH:
         memcpy(match_regs, req_match, sizeof match_regs); match_n = req_match_n;
         write_match(); req_ok = true; req = REQ_NONE; break;
@@ -228,7 +311,13 @@ void fpga_bus_service(void)
         req_ok = cat != NULL; req = REQ_NONE; break;
     default: break;
     }
+    if (ring && ring_want != ring_open) (void)ring_reset(ring_want);   /* a reader came or went */
     if (st.running) poll();
+    if (req == REQ_MARK) {                     /* after the poll: behind every record the core had at the press */
+        const bus_rec_t m = synth(BUS_REC_MARK, BUS_MARK_F_EST, req_mark_num, req_mark_src, 2u);
+        ring_put(&m);
+        req_ok = true; req = REQ_NONE;
+    }
     vTaskDelay(pdMS_TO_TICKS(FPGA_BUS_POLL_MS));
 }
 
@@ -329,14 +418,23 @@ bool fpga_bus_attach(bus_pool_t *pool, const char **why)
 bool fpga_bus_detach(const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
+    /* The reader out first, and kept out: it reads the pool, which goes back after this. */
+    ring_closing = true;
+    __DMB();
+    for (uint32_t t = 0; t < FPGA_BUS_READER_WAIT_MS && reader_busy; t++) vTaskDelay(pdMS_TO_TICKS(1));
+    if (reader_busy) { ring_closing = false; *why = "the ring's reader did not leave"; return false; }
+    bool ok;
     if (fpga_core_kind() != FPGA_CORE_BUS) {   /* the acquisition task does not serve the bus: nothing writes */
-        ring = NULL; cat = NULL; ring_head = ring_tail = 0;
-        return true;
+        ring = NULL; cat = NULL; ring_open = false; ring_head = ring_tail = 0;
+        ok = true;
+    } else {
+        /* A request in flight (a `bus level` from the shell) is let finish: the detach must not be refused. */
+        for (uint32_t t = 0; t < FPGA_BUS_REQ_TIMEOUT_MS && req != REQ_NONE; t++) vTaskDelay(pdMS_TO_TICKS(1));
+        ok = req == REQ_NONE && post(REQ_DETACH, why);
+        if (!ok && req != REQ_NONE) *why = "a request is still waiting";
     }
-    /* A request in flight (a `bus level` from the shell) is let finish: the detach must not be refused. */
-    for (uint32_t t = 0; t < FPGA_BUS_REQ_TIMEOUT_MS && req != REQ_NONE; t++) vTaskDelay(pdMS_TO_TICKS(1));
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
-    return post(REQ_DETACH, why);
+    ring_closing = false;                      /* the ring is NULL now (or kept, with the pool) */
+    return ok;
 }
 
 bool fpga_bus_attached(void)
@@ -344,17 +442,65 @@ bool fpga_bus_attached(void)
     return ring != NULL && ring_load == fboot.core_loads && fpga_core_kind() == FPGA_CORE_BUS;
 }
 
+/* ---------------------------------------------------------------- the ring's reader (one task) */
+void fpga_bus_ring_want(bool on) { ring_want = on; }
+bool fpga_bus_ring_wanted(void)  { return ring_want; }
+
+bool fpga_bus_reader_enter(fpga_bus_batch_t *b)
+{
+    reader_busy = true;
+    __DMB();
+    if (ring_resetting || ring_closing || !ring_open || !fpga_bus_attached()) { reader_busy = false; return false; }
+    const uint16_t e = ring_epoch;
+    if (e != rd_epoch) { rd_epoch = e; rd_taken = 0; }
+    b->load = ring_load;
+    b->epoch = e;
+    b->first = rd_taken;
+    b->avail = (ring_head + BUS_POOL_RING_RECORDS - ring_tail) % BUS_POOL_RING_RECORDS;
+    __DMB();                                   /* the index before the records it publishes */
+    return true;
+}
+
+const bus_rec_t *fpga_bus_reader_at(const fpga_bus_batch_t *b, uint32_t i)
+{
+    if (i >= b->avail) return NULL;
+    return &ring[(ring_tail + i) % BUS_POOL_RING_RECORDS];
+}
+
+void fpga_bus_reader_leave(uint32_t taken)
+{
+    if (taken) {
+        __DMB();                               /* done with the records before they are given back */
+        ring_tail = (ring_tail + taken) % BUS_POOL_RING_RECORDS;
+        rd_taken += taken;
+    }
+    __DMB();
+    reader_busy = false;
+}
+
 uint32_t fpga_bus_take(bus_rec_t *out, uint32_t max)
 {
-    const bus_rec_t *const rg = fpga_bus_attached() ? ring : NULL;
-    uint32_t n = 0;
-    while (rg && n < max && ring_tail != ring_head) {
-        __DMB();                               /* the index before the record it publishes */
-        out[n++] = rg[ring_tail];
-        ring_tail = (ring_tail + 1u) % BUS_POOL_RING_RECORDS;
-    }
+    fpga_bus_batch_t b;
+    if (!fpga_bus_reader_enter(&b)) return 0;
+    const uint32_t n = b.avail < max ? b.avail : max;
+    for (uint32_t i = 0; i < n; i++) out[i] = *fpga_bus_reader_at(&b, i);
+    fpga_bus_reader_leave(n);
     return n;
 }
+
+bool fpga_bus_mark(uint8_t source, uint16_t *num, const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    req_mark_src = source;
+    req_mark_num = (uint16_t)(marks + 1u);
+    if (!post(REQ_MARK, why)) return false;
+    marks = req_mark_num;
+    if (num) *num = req_mark_num;
+    return true;
+}
+
+uint16_t fpga_bus_marks(void) { return marks; }
 
 bool fpga_bus_last(bus_rec_t *out, uint32_t *seq)
 {

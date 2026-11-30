@@ -119,10 +119,42 @@ static void bad_headers_and_lost(void)
     CHECK(p.bad_words == 2u && p.lost == 12u && p.records == 2u && ngot == 2u);
 }
 
+/* The time base: a quiet bus longer than half the wrap needs the hint; a resync keeps the base. */
+static void long_gaps_and_resync(void)
+{
+    const int64_t W = 1ll << FPGA_BUS_TS_W;
+    bus_ts_ext_t t = { false, 0u, 0 };
+    CHECK(bus_ts_extend(&t, 0xFFFFFF00u, BUS_TS_HINT_NONE) == 0xFFFFFF00ll);
+    CHECK(bus_ts_extend(&t, 0x00000100u, BUS_TS_HINT_NONE) == W + 0x100);           /* the near way round */
+    /* 40 s later (5e9 cycles), the counter at 0x00000100 + 5e9 mod 2^32: without the hint 1 wrap would be lost */
+    const int64_t later = W + 0x100 + 5000000000ll;
+    bus_ts_ext_t u = t;
+    CHECK(bus_ts_extend(&t, (uint32_t)later, 5000000000ll) == later);
+    CHECK(bus_ts_extend(&u, (uint32_t)later, BUS_TS_HINT_NONE) != later);
+    /* a hint a few ms off still lands on the right wrap */
+    t.prev = 0x100u; t.ext = W + 0x100;
+    CHECK(bus_ts_extend(&t, (uint32_t)later, 5000000000ll - 375000) == later);
+    /* the parser: a resync keeps the base, init does not */
+    bus_rec_parser_t p;
+    bus_rec_init(&p);
+    const uint16_t rec[] = { (uint16_t)((FPGA_BUS_REC_UART_A << 12) | (FPGA_BUS_LEN_UART << 8)), 0x0000, 0x0001, 0x0041 };
+    ngot = 0;
+    bus_rec_feed(&p, rec, 4, sink, NULL);
+    p.hint = 3ll * W;                                                     /* three wraps of quiet */
+    bus_rec_resync(&p);
+    CHECK(p.ts.any && p.ts.ext == 0x10000 && p.hint == BUS_TS_HINT_NONE && p.npart == 0 && p.records == 0);
+    p.hint = 3ll * W;
+    bus_rec_feed(&p, rec, 4, sink, NULL);
+    CHECK(ngot == 2 && got[1].ts_ext == 0x10000 + 3ll * W);
+    bus_rec_init(&p);
+    CHECK(!p.ts.any);
+}
+
 int main(void)
 {
     cases();
     wrap_and_order();
+    long_gaps_and_resync();
     bad_headers_and_lost();
     if (fails) { printf("test_bus_rec: %d FAILED\n", fails); return 1; }
     printf("test_bus_rec: all passed\n");

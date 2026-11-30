@@ -48,8 +48,16 @@ HDR_LEN, CRC_LEN = 10, 4
 MAX_PAYLOAD = 4096
 
 T_HELLO, T_PROPS, T_RECORD, T_METER, T_STATS, T_PROPDESC = 1, 2, 3, 4, 5, 6
+T_BUSREC = 11               # 1.4: the bus analyser's records, a batch
 TYPE_NAMES = {1: "HELLO", 2: "PROPS", 3: "RECORD", 4: "METER", 5: "STATS", 6: "PROPDESC",
-              7: "MEAS", 8: "GEN", 9: "CANFRAME", 10: "ROLL"}
+              7: "MEAS", 8: "GEN", 9: "CANFRAME", 10: "ROLL", 11: "BUSREC"}
+CAP_SCOPE, CAP_METER, CAP_PROPS, CAP_BUS = 1, 2, 4, 8
+# BUSREC record types (the bus core's, bus_pkg.sv; and the firmware's own, dsp/bus_rec.h)
+BUS_UART_A, BUS_UART_B, BUS_CAN, BUS_LOST, BUS_MARK, BUS_GAP = 0x1, 0x2, 0x9, 0xF, 0x10, 0x11
+BUS_F_OVR = 0x80            # record flags: the core's overrun bit
+BUS_GAP_RING_FULL, BUS_GAP_RESTART = 1, 2
+BUS_MARK_F_EST, BUS_MARK_F_NOBASE = 0x01, 0x02
+BUS_CLK_HZ = 125000000      # the bus core's clock: record times are its cycles
 
 REC_INTERLEAVED, REC_TIME_ORDERED, REC_ROLL = 1, 2, 4
 REC_COHERENT, REC_RUNNING, REC_TRUE_SCALE = 8, 16, 32
@@ -229,6 +237,15 @@ def decode(ftype, payload):
         d["unit"] = r.str()
         d["display"] = r.str()
         d["range_label"] = r.str()
+    elif ftype == T_BUSREC:
+        d["version"], n, d["load"], d["epoch"], _z, d["first"], d["base"], d["t_ms"] = r.take("BBHHHIqI")
+        d["n"] = n
+        recs = []
+        for _ in range(n):
+            t, fl, npay, dt = r.take("BBBi")
+            recs.append({"type": t, "flags": fl, "npay": npay, "dt": dt, "ts": d["base"] + dt,
+                         "pay": [r.take("H") for _ in range(npay)]})
+        d["recs"] = recs
     elif ftype == T_STATS:
         d["t_ms"], d["bytes"], d["rec_missed"], d["rec_torn"], d["aborts"] = r.take("IIIII")
         nt = r.take("B")
@@ -310,6 +327,13 @@ def encode_payload(d):
         return struct.pack("<IIfiBBBBBBB", d["update_count"], d["t_ms"], d["value"], d["bcd"], d["func"],
                            d["auto_fn"], d["result_class"], d["status_code"], d["decimal_pos"], d["range_index"],
                            d["flags"]) + _pstr(d["unit"]) + _pstr(d["display"]) + _pstr(d["range_label"])
+    if t == T_BUSREC:
+        out = struct.pack("<BBHHHIqI", d["version"], len(d["recs"]), d["load"], d["epoch"], 0, d["first"], d["base"],
+                          d["t_ms"])
+        for x in d["recs"]:
+            out += struct.pack("<BBBi", x["type"], x["flags"], len(x["pay"]), x["ts"] - d["base"])
+            out += b"".join(struct.pack("<H", p) for p in x["pay"])
+        return out
     if t == T_STATS:
         out = struct.pack("<IIIII", d["t_ms"], d["bytes"], d["rec_missed"], d["rec_torn"], d["aborts"])
         ts = sorted(d["sent"])
@@ -1277,6 +1301,9 @@ def check_frame(exp, ev, fail):
             flat[k] = ",".join(str(e) for e in v)
         elif k == "props":
             flat[k] = ",".join("%d:%d" % pv for pv in v)
+        elif k == "recs":
+            flat[k] = ";".join("%d:%d:%d:%d:%s" % (x["type"], x["flags"], x["npay"], x["dt"],
+                                                  ",".join("%04x" % p for p in x["pay"])) for x in v)
         elif k in ("sent", "dropped"):
             for tt, vv in v.items():
                 flat["%s%d" % (k, tt)] = vv
@@ -1629,12 +1656,22 @@ def selftest():
                 check_frame(e[1], g, fail)
     ref = got
 
-    # 1b. protocol versions: the vectors are 1.3 (HELLO carries the feature mask, RECORD the
+    # 1b. protocol versions: the vectors are 1.4 (HELLO carries the feature mask, RECORD the
     #     clip_mask); the frozen 1.1 vectors (v1_1/, the encoder before either field existed)
     #     must decode as before, with no mask; a 1.0 HELLO too. An unknown bit keeps its number.
     hello = decode(T_HELLO, [g for g in got if g[0] == "frame" and g[1] == T_HELLO][0][4])
-    if hello.get("proto_minor") != 3 or hello.get("features") != 0x80000005:
-        fail("1.3 HELLO: minor %r features %r" % (hello.get("proto_minor"), hello.get("features")))
+    if hello.get("proto_minor") != 4 or hello.get("features") != 0x80000005:
+        fail("1.4 HELLO: minor %r features %r" % (hello.get("proto_minor"), hello.get("features")))
+    # 1.4 BUSREC: every record's time is base + dt (a CAN SOF before the base too), and it re-encodes to the bytes
+    bus = [g[4] for g in got if g[0] == "frame" and g[1] == T_BUSREC]
+    if len(bus) != 1:
+        fail("1.4 BUSREC frames: %d" % len(bus))
+    else:
+        db = decode(T_BUSREC, bus[0])
+        kinds = [x["type"] for x in db["recs"]]
+        if (kinds != [BUS_CAN, BUS_CAN, BUS_LOST, BUS_GAP, BUS_MARK] or db["recs"][1]["dt"] >= 0
+                or not db["recs"][1]["flags"] & BUS_F_OVR or encode_payload(db) != bus[0]):
+            fail("1.4 BUSREC: %r" % kinds)
     # 1.3 RECORD: cap_version 2 and a clip_mask byte at the end of the payload; every mask value
     # decodes to itself and re-encodes to the same bytes (the C encoder's record, last byte set)
     rec13 = [g[4] for g in got if g[0] == "frame" and g[1] == T_RECORD][0]

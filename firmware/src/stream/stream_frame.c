@@ -316,3 +316,39 @@ bool sf_send_props(sf_writer_t *w, sf_sink_fn s, void *ctx, uint16_t seq, uint32
 }
 
 #endif /* FEATURE_STREAM */
+
+/* ── BUSREC ─────────────────────────────────────────────────────────── */
+uint16_t sf_busrec_rec_len(uint8_t npay)
+{
+    return (uint16_t)(SF_BUS_REC_HEAD + 2u * npay);
+}
+
+bool sf_busrec_fits(int64_t base, int64_t ts)
+{
+    const int64_t d = ts - base;
+    return d >= INT32_MIN && d <= INT32_MAX;
+}
+
+bool sf_send_busrec(sf_writer_t *w, sf_sink_fn s, void *ctx, uint16_t seq, const sf_bushead_t *h, uint16_t len,
+                    sf_busrec_t (*get)(uint8_t i, void *gctx), void *gctx)
+{
+    sf_begin(w, s, ctx, SF_T_BUSREC, 0u, seq, len);
+    sf_u8(w, SF_BUS_VERSION);
+    sf_u8(w, h->n);
+    sf_u16(w, h->load);
+    sf_u16(w, h->epoch);
+    sf_u16(w, 0u);
+    sf_u32(w, h->first);
+    sf_u32(w, (uint32_t)(uint64_t)h->base);
+    sf_u32(w, (uint32_t)((uint64_t)h->base >> 32));
+    sf_u32(w, h->t_ms);
+    for (uint8_t i = 0; i < h->n; i++) {
+        const sf_busrec_t r = get(i, gctx);
+        sf_u8(w, r.type);
+        sf_u8(w, r.flags);
+        sf_u8(w, r.npay);
+        sf_i32(w, (int32_t)(r.ts - h->base));
+        for (uint8_t k = 0; k < r.npay; k++) sf_u16(w, r.pay[k]);
+    }
+    return sf_end(w);
+}

@@ -280,6 +280,26 @@ static void test_lengths(void)
     CHECK(sf_meter_len(&m2) == 4 + 4 + 4 + 4 + 7 + 16 + 1 + 1);
 }
 
+/* ── BUSREC ──────────────────────────────────────────────────────────── */
+static sf_busrec_t busrec_get(uint8_t i, void *ctx) { return ((const sf_busrec_t *)ctx)[i]; }
+
+static void test_busrec(void)
+{
+    CHECK(sf_busrec_rec_len(0) == SF_BUS_REC_HEAD && sf_busrec_rec_len(7) == SF_BUS_REC_HEAD + 14u);
+    CHECK(sf_busrec_fits(0, INT32_MAX) && !sf_busrec_fits(0, (int64_t)INT32_MAX + 1) &&
+          sf_busrec_fits(1ll << 40, (1ll << 40) + INT32_MIN) && !sf_busrec_fits(1ll << 40, (1ll << 40) + INT32_MIN - 1));
+    /* the length the payload says is the bytes written: the frame closes, its CRC holds */
+    static const uint16_t p[2] = { 0xBEEF, 0x0102 };
+    const sf_busrec_t one[1] = { { 0x10, 0x01, 2, 1000, p } };
+    const sf_bushead_t h = { 1u, 1u, 0u, 1000, 5u, 1u };
+    static cap_t c;
+    cap_init(&c);
+    sf_writer_t w;
+    CHECK(sf_send_busrec(&w, cap_sink, &c, 9u, &h, (uint16_t)(SF_BUS_HEAD_LEN + sf_busrec_rec_len(2)), busrec_get,
+                         (void *)one));
+    CHECK(c.n == sf_wire_len((uint16_t)(SF_BUS_HEAD_LEN + sf_busrec_rec_len(2))));
+}
+
 /* ── cross-check vectors ─────────────────────────────────────────────── */
 static cap_t vec;
 static FILE *vexp;
@@ -397,6 +417,36 @@ static int write_vectors(const char *bin_path, const char *exp_path, const char 
     fprintf(vexp, "\n");
     vseq++;
 
+    /* BUSREC (1.4): a CAN frame with an odd data length, one earlier than the base (a CAN record carries its SOF),
+     * the core's REC_LOST, the firmware's GAP and MARK; the base just under a 32-bit wrap of the clock */
+    {
+        static const uint16_t can5[] = { 0x0000, 0x0123, (5u << 12) | (15u << 4), 0x1122, 0x3344, 0x0055 };
+        static const uint16_t ext0[] = { 0x8000 | 0x18DA, 0xF110, (0u << 12) | (15u << 4) };
+        static const uint16_t lost[] = { 7u };
+        static const uint16_t gap[]  = { 1u, 0x0002, 0x0001 };     /* ring full, 65538 records */
+        static const uint16_t mark[] = { 3u, 1u };
+        static const sf_busrec_t rr[5] = {
+            { 0x09, 0x10, 6, 0x3FFFFFF00ll, can5 },
+            { 0x09, 0x80 | 0x01, 3, 0x3FFFFFF00ll - 250000, ext0 },
+            { 0x0F, 0x00, 1, 0x400000010ll, lost },
+            { 0x11, 0x00, 3, 0x400000020ll, gap },
+            { 0x10, 0x01, 2, 0x400200000ll, mark },
+        };
+        const sf_bushead_t bh = { 3u, 2u, 1000u, 0x3FFFFFF00ll, 7000u, 5u };
+        uint16_t blen = SF_BUS_HEAD_LEN;
+        for (int i = 0; i < 5; i++) blen = (uint16_t)(blen + sf_busrec_rec_len(rr[i].npay));
+        CHECK(sf_send_busrec(&w, cap_sink, &vec, vseq, &bh, blen, busrec_get, (void *)rr));
+        fprintf(vexp, "FRAME type=11 seq=%u version=%u n=%u load=%u epoch=%u first=%u base=%lld t_ms=%u recs=", vseq,
+                SF_BUS_VERSION, bh.n, bh.load, bh.epoch, bh.first, (long long)bh.base, bh.t_ms);
+        for (int i = 0; i < 5; i++) {
+            fprintf(vexp, "%s%u:%u:%u:%lld:", i ? ";" : "", rr[i].type, rr[i].flags, rr[i].npay,
+                    (long long)(rr[i].ts - bh.base));
+            for (int k = 0; k < rr[i].npay; k++) fprintf(vexp, "%s%04x", k ? "," : "", rr[i].pay[k]);
+        }
+        fprintf(vexp, "\n");
+        vseq++;
+    }
+
     /* an unknown type the host must skip by length, with a payload that
      * ends the frame on a packet boundary (so the pad byte appears) */
     {
@@ -465,6 +515,7 @@ int main(void)
     test_record();
     test_props();
     test_lengths();
+    test_busrec();
     write_vectors("tests/fixtures/stream/vectors.bin", "tests/fixtures/stream/vectors_expect.txt",
                   "build/test_stream_vectors.bin", "build/test_stream_vectors_expect.txt");
     printf("test_stream: %d checks, %d failures\n", checks, fails);

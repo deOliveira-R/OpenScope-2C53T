@@ -40,6 +40,7 @@
 #include "stream_frame.h"
 
 #include "fpga.h"
+#include "fpga_bus.h"
 #include "features.h"
 #include "fw_loader.h"
 #include "meter_data.h"
@@ -67,10 +68,11 @@ void usb_delay_us(uint32_t us);              /* usb_debug.c (usb_conf.h) */
 #define STREAM_PROPS_CHECK_MS  50u
 #define STREAM_SPIN_POLLS      100u   /* `fast`: ~100 x 2 us polls before yielding    */
 
-#define CAP_ALL (SF_CAP_SCOPE | SF_CAP_METER | SF_CAP_PROPS)
+#define CAP_ALL (SF_CAP_SCOPE | SF_CAP_METER | SF_CAP_PROPS)   /* bare `stream on` (what hosts before 1.4 ask) */
+#define CAP_CAN (CAP_ALL | SF_CAP_BUS)                         /* what this build can send */
 
 static struct {
-    bool        on, fast, hello_pending, props_pending, have_gen, have_meter, closing;
+    bool        on, fast, hello_pending, props_pending, have_gen, have_meter, closing, bus_last;
     uint8_t     want;                       /* SF_CAP_* */
     uint16_t    seq, desc_next;
     uint32_t    last_gen, last_meter, props_hash, table_crc;
@@ -177,7 +179,7 @@ static bool send_hello(void)
 {
     if (!frame_gate(SF_T_HELLO)) return false;
     const sf_hello_t h = {
-        .caps = CAP_ALL, .on = s.want, .max_payload = SF_MAX_PAYLOAD,
+        .caps = CAP_CAN, .on = s.want, .max_payload = SF_MAX_PAYLOAD,
         .rec_samples = FPGA_ADC_BUF_SIZE, .n_props = prop_count(), .table_crc = s.table_crc,
         .fw = "OpenScope 2C53T " __DATE__ " " __TIME__,
         .features = features_mask(),
@@ -344,9 +346,44 @@ static bool send_stats(void)
     return frame_done(SF_T_STATS, &w, sf_send_stats(&w, sink, NULL, s.seq, &s.st));
 }
 
+/* The bus analyser's records (fpga_bus.h's ring), a batch: sized in place, sent, and given back to the ring only
+ * when the frame went out whole; a frame refused or abandoned leaves them for the next one. Losses are records in
+ * the batch, in place (BUS_REC_GAP, REC_LOST); the batch numbers (epoch, first) let the host check it has every
+ * one. The ring is in the shared pool: inside it, the reader holds off leaving Bus (fpga_bus_reader_enter). */
+static sf_busrec_t bus_rec_i(uint8_t i, void *ctx)
+{
+    const bus_rec_t *r = fpga_bus_reader_at((const fpga_bus_batch_t *)ctx, i);
+    const sf_busrec_t o = { r->type, (uint8_t)(r->flags | (r->ovr ? SF_BUS_F_OVR : 0u)), r->npay, r->ts_ext, r->pay };
+    return o;
+}
+
+static bool poll_bus(void)
+{
+    fpga_bus_batch_t b;
+    if (!fpga_bus_reader_enter(&b)) return false;
+    if (b.avail == 0u) { fpga_bus_reader_leave(0u); return false; }
+    const int64_t base = fpga_bus_reader_at(&b, 0u)->ts_ext;
+    uint16_t len = SF_BUS_HEAD_LEN;
+    uint32_t n = 0;
+    while (n < b.avail && n < SF_BUS_MAX_RECS) {
+        const bus_rec_t *r = fpga_bus_reader_at(&b, n);
+        const uint16_t l = sf_busrec_rec_len(r->npay);
+        if ((uint32_t)len + l > SF_MAX_PAYLOAD || !sf_busrec_fits(base, r->ts_ext)) break;
+        len = (uint16_t)(len + l);
+        n++;
+    }
+    if (!frame_gate(SF_T_BUSREC)) { fpga_bus_reader_leave(0u); return false; }
+    const sf_bushead_t h = { (uint16_t)b.load, b.epoch, b.first, base, now_ms(), (uint8_t)n };
+    sf_writer_t w;
+    const bool ok = frame_done(SF_T_BUSREC, &w, sf_send_busrec(&w, sink, NULL, s.seq, &h, len, bus_rec_i, &b));
+    fpga_bus_reader_leave(ok ? n : 0u);
+    return ok;
+}
+
 /* ── the loop hook ───────────────────────────────────────────────────── */
 static void stream_stop(const char *why)
 {
+    if (s.want & SF_CAP_BUS) fpga_bus_ring_want(false);
     s.on = false;
     s.off_reason = why;
 }
@@ -376,8 +413,12 @@ bool stream_poll(void)
         }
         if (s.props_pending) return send_props();
     }
+    /* the bus's batches take turns with the rest: a busy bus never starves the scope and meter, nor they it */
+    if ((s.want & SF_CAP_BUS) && !s.bus_last && poll_bus()) { s.bus_last = true; return true; }
+    s.bus_last = false;
     if ((s.want & SF_CAP_SCOPE) && poll_record()) return true;
     if ((s.want & SF_CAP_METER) && poll_meter()) return true;
+    if ((s.want & SF_CAP_BUS) && poll_bus()) { s.bus_last = true; return true; }
     if ((uint32_t)(now - s.stats_ms) >= STREAM_STATS_MS) return send_stats();
     return false;
 }
@@ -396,14 +437,15 @@ static void print_status(void)
     usb_debug_printf("stream: acq records refused (capture config not settled, `fpga cfgsettle`)=%lu\r\n",
                      (unsigned long)fpga_acq_cfg_drops());
     usb_debug_printf("stream: sent/dropped record=%lu/%lu missed=%lu torn=%lu meter=%lu/%lu "
-                     "props=%lu/%lu desc=%lu/%lu hello=%lu/%lu stats=%lu/%lu\r\n",
+                     "props=%lu/%lu desc=%lu/%lu hello=%lu/%lu stats=%lu/%lu bus=%lu/%lu\r\n",
                      (unsigned long)t->sent[SF_T_RECORD], (unsigned long)t->dropped[SF_T_RECORD],
                      (unsigned long)t->rec_missed, (unsigned long)t->rec_torn,
                      (unsigned long)t->sent[SF_T_METER], (unsigned long)t->dropped[SF_T_METER],
                      (unsigned long)t->sent[SF_T_PROPS], (unsigned long)t->dropped[SF_T_PROPS],
                      (unsigned long)t->sent[SF_T_PROPDESC], (unsigned long)t->dropped[SF_T_PROPDESC],
                      (unsigned long)t->sent[SF_T_HELLO], (unsigned long)t->dropped[SF_T_HELLO],
-                     (unsigned long)t->sent[SF_T_STATS], (unsigned long)t->dropped[SF_T_STATS]);
+                     (unsigned long)t->sent[SF_T_STATS], (unsigned long)t->dropped[SF_T_STATS],
+                     (unsigned long)t->sent[SF_T_BUSREC], (unsigned long)t->dropped[SF_T_BUSREC]);
 }
 
 void cmd_stream(const char *args)
@@ -424,14 +466,16 @@ void cmd_stream(const char *args)
             else if (n == 5u && strncmp(p, "props", 5) == 0) want |= SF_CAP_PROPS;
             else if (n == 4u && strncmp(p, "fast", 4) == 0) fast = true;
             else if (n == 3u && strncmp(p, "all", 3) == 0) want |= CAP_ALL;
+            else if (n == 3u && strncmp(p, "bus", 3) == 0) want |= SF_CAP_BUS;
             else {
-                usb_debug_printf("stream: unknown '%.*s' (scope meter props all fast)\r\n", (int)n, p);
+                usb_debug_printf("stream: unknown '%.*s' (scope meter props bus all fast)\r\n", (int)n, p);
                 return;
             }
             p = e;
         }
         if (want == 0u) want = CAP_ALL;
         const uint16_t seq = s.seq;
+        if (s.on && (s.want & SF_CAP_BUS) && !(want & SF_CAP_BUS)) fpga_bus_ring_want(false);
         memset(&s, 0, sizeof s);
         s.seq = seq;
         s.want = want;
@@ -441,9 +485,10 @@ void cmd_stream(const char *args)
         s.props_pending = true;
         s.props_ms = s.stats_ms = now_ms();
         s.on = true;
-        usb_debug_printf("stream: on%s%s%s%s (frames follow; docs/stream_protocol.md)\r\n",
+        if (want & SF_CAP_BUS) fpga_bus_ring_want(true);     /* the ring fills from now on */
+        usb_debug_printf("stream: on%s%s%s%s%s (frames follow; docs/stream_protocol.md)\r\n",
                          (want & SF_CAP_SCOPE) ? " scope" : "", (want & SF_CAP_METER) ? " meter" : "",
-                         (want & SF_CAP_PROPS) ? " props" : "", fast ? " fast" : "");
+                         (want & SF_CAP_PROPS) ? " props" : "", (want & SF_CAP_BUS) ? " bus" : "", fast ? " fast" : "");
         return;
     }
     if (strcmp(args, "off") == 0) {
@@ -457,7 +502,7 @@ void cmd_stream(const char *args)
         print_status();
         return;
     }
-    usb_debug_printf("usage: stream on [scope] [meter] [props] [fast] | off | status\r\n");
+    usb_debug_printf("usage: stream on [scope] [meter] [props] [bus] [fast] | off | status\r\n");
 }
 
 #endif /* FEATURE_STREAM */

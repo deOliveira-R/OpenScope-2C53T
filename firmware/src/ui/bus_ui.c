@@ -195,7 +195,8 @@ static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const cha
              have ? (unsigned long)h.malformed : 0ul, have ? (unsigned long)h.full : 0ul,
              (unsigned long)st->lost, (unsigned long)st->desyncs);
     line(i++, v, th->text_secondary, th);
-    line(i, "UP/DOWN: trigger ID   TRIGGER: on/off   MENU: Home", th->text_secondary, th);
+    snprintf(v, sizeof v, "UP/DN: ID   TRIGGER: on/off   OK: mark (%u)   MENU: Home", fpga_bus_marks());
+    line(i, v, th->text_secondary, th);
 }
 
 static void status_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const char *decoder, const theme_t *th)

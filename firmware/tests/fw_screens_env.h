@@ -75,6 +75,8 @@ bool fpga_bus_active(void)                        { return false; }
 bool fpga_bus_attached(void)                      { return false; }
 bool fpga_bus_catalog_step(bool on, uint32_t key, int dir, can_step_t *out) { (void)on; (void)key; (void)dir; (void)out; return false; }
 uint32_t fpga_bus_catalog_seq(void)               { return 0u; }
+bool fpga_bus_mark(uint8_t source, uint16_t *num, const char **why) { (void)source; (void)num; (void)why; return false; }
+uint16_t fpga_bus_marks(void)                     { return 0u; }
 void settings_ui_draw_list(uint8_t row)           { (void)row; g_fw_paints++; }
 void settings_ui_draw_reset_question(uint8_t row) { (void)row; g_fw_paints++; }
 void settings_ui_draw_sound(uint8_t sub)          { (void)sub; g_fw_paints++; }

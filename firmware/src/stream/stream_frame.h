@@ -37,8 +37,8 @@
 #define SF_PACKET          64u          /* USB full-speed bulk packet */
 
 #define SF_PROTO_MAJOR     1u
-#define SF_PROTO_MINOR     3u     /* 1.1: RECORD capture block, STALE flag; 1.2: HELLO features;
-                                   * 1.3: RECORD clip_mask */
+#define SF_PROTO_MINOR     4u     /* 1.1: RECORD capture block, STALE flag; 1.2: HELLO features;
+                                   * 1.3: RECORD clip_mask; 1.4: BUSREC, SF_CAP_BUS */
 
 /* Frame types. Codes are never reused. */
 enum {
@@ -53,7 +53,8 @@ enum {
     SF_T_GEN      = 0x08,
     SF_T_CANFRAME = 0x09,
     SF_T_ROLL     = 0x0A,
-    SF_T_COUNT    = 0x0B            /* one past the highest code in use */
+    SF_T_BUSREC   = 0x0B,           /* 1.4: the bus analyser's records, a batch */
+    SF_T_COUNT    = 0x0C            /* one past the highest code in use */
 };
 
 /* HELLO capability / stream bits (what the firmware can send; what is on). */
@@ -61,6 +62,7 @@ enum {
     SF_CAP_SCOPE = 1u << 0,
     SF_CAP_METER = 1u << 1,
     SF_CAP_PROPS = 1u << 2,
+    SF_CAP_BUS   = 1u << 3,         /* 1.4: BUSREC (asked for by name: `stream on bus`) */
 };
 
 /* RECORD flags. */
@@ -192,6 +194,34 @@ typedef struct {
 } sf_propdesc_t;
 
 typedef struct { uint16_t id; int32_t value; } sf_prop_t;
+
+/* BUSREC: a batch of the bus analyser's records in arrival order (docs/stream_protocol.md). Each record's time is
+ * its offset from base (int32 cycles: a batch spans under 17 s; sf_busrec_fits). */
+#define SF_BUS_VERSION     1u
+#define SF_BUS_HEAD_LEN    24u     /* version, n, load, epoch, 0, first, base, t_ms */
+#define SF_BUS_REC_HEAD    7u      /* type, flags, npay, dt */
+#define SF_BUS_F_OVR       0x80u   /* record flags: the core's overrun bit, above its 7 flag bits */
+#define SF_BUS_MAX_RECS    255u
+
+typedef struct {
+    uint16_t load, epoch;          /* the core load (a time base) / the reader's ring epoch (an index base) */
+    uint32_t first;                /* the first record's number in the epoch: consecutive batches continue it */
+    int64_t  base;                 /* the first record's time, 125 MHz cycles */
+    uint32_t t_ms;
+    uint8_t  n;
+} sf_bushead_t;
+
+typedef struct {
+    uint8_t         type, flags, npay;   /* flags with SF_BUS_F_OVR */
+    int64_t         ts;
+    const uint16_t *pay;
+} sf_busrec_t;
+
+uint16_t sf_busrec_rec_len(uint8_t npay);
+bool     sf_busrec_fits(int64_t base, int64_t ts);
+/* len: SF_BUS_HEAD_LEN + the records' sf_busrec_rec_len (the caller sized the batch). */
+bool sf_send_busrec(sf_writer_t *w, sf_sink_fn s, void *ctx, uint16_t seq, const sf_bushead_t *h, uint16_t len,
+                    sf_busrec_t (*get)(uint8_t i, void *gctx), void *gctx);
 
 uint16_t sf_hello_len(const sf_hello_t *h);
 uint16_t sf_record_len(const sf_record_t *r);

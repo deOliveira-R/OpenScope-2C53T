@@ -5,7 +5,10 @@
  * `set bus.ch1 canl`, `set bus.rate 500000`, `set bus.run off`; `describe bus.*`). This adds:
  *
  *   bus level 1|2      measure the line on CH1|CH2 (a capture by the bus core) and set bus.loN / bus.hiN from it
- *   bus read [N]       take up to N records from the ring and print them (the ring's one consumer for now)
+ *   bus read [N]|stop  take up to N records from the ring and print them; the ring fills only while a reader wants
+ *                      it, so the first `bus read` opens it (records from then on); stop closes it. The stream's
+ *                      `stream on bus` reads the same ring (one reader: the two would share the records)
+ *   bus mark           an event mark into the records (BUS_REC_MARK; the OK key on the Bus page does the same)
  *   bus stat           the driver's counters
  *   bus cat [clear]    the CAN catalog, one ID a line (dsp/can_catalog.h); clear empties it
  *
@@ -85,7 +88,7 @@ void cmd_bus(const char *args)
     char *p = buf;
     const char *c = tok(&p);
     const char *why = "";
-    if (!c) { usb_send_str("Usage: bus level 1|2 | read [N] | stat | cat [clear]   (settings: set bus.*)\r\n"); return; }
+    if (!c) { usb_send_str("Usage: bus level 1|2 | read [N]|stop | mark | stat | cat [clear]   (settings: set bus.*)\r\n"); return; }
     if (!strcmp(c, "cat")) {
         const char *t = tok(&p);
         if (!t) { print_catalog(); return; }
@@ -96,9 +99,10 @@ void cmd_bus(const char *args)
     }
     if (!strcmp(c, "stat")) {
         fpga_bus_stats_t s; fpga_bus_stats(&s);
-        usb_debug_printf("bus: %s, tag %02X, FIFO %u words, decoder %s, ring %s\r\n",
+        usb_debug_printf("bus: %s, tag %02X, FIFO %u words, decoder %s, ring %s%s, marks %u\r\n",
                          fpga_bus_active() ? "core loaded" : "core not loaded", s.tag, s.depth, s.running ? "on" : "off",
-                         fpga_bus_attached() ? "attached" : "none");
+                         fpga_bus_attached() ? "attached" : "none", fpga_bus_ring_wanted() ? " (read)" : "",
+                         fpga_bus_marks());
         usb_debug_printf("bus: polls %lu words %lu records %lu, most words in a poll %lu (%lu us), lost by the core %lu, "
                          "ring overflow %lu, no ring %lu, bad words %lu, resyncs %lu, bad counts %lu\r\n",
                          (unsigned long)s.polls, (unsigned long)s.words, (unsigned long)s.records,
@@ -107,8 +111,20 @@ void cmd_bus(const char *args)
                          (unsigned long)s.desyncs, (unsigned long)s.bad_counts);
         return;
     }
+    if (!strcmp(c, "mark")) {
+        uint16_t num = 0;
+        if (fpga_bus_mark(BUS_MARK_SRC_SHELL, &num, &why)) usb_debug_printf("bus: ok mark %u\r\n", num);
+        else usb_debug_printf("bus: err mark: %s\r\n", why);
+        return;
+    }
     if (!strcmp(c, "read")) {
         const char *t = tok(&p);
+        if (t && !strcmp(t, "stop")) { fpga_bus_ring_want(false); usb_send_str("bus: ok ring closed\r\n"); return; }
+        if (!fpga_bus_ring_wanted()) {
+            fpga_bus_ring_want(true);
+            usb_send_str("bus: ok ring opened: records from now on (bus read again; bus read stop)\r\n");
+            return;
+        }
         uint32_t want = t ? (uint32_t)strtoul(t, NULL, 0) : BUS_READ_DEFAULT, got = 0;
         bus_rec_t r[BUS_READ_CHUNK];
         while (got < want) {
@@ -131,6 +147,6 @@ void cmd_bus(const char *args)
         if (set_thresholds(ch, lv.th_lo, lv.th_hi)) usb_debug_printf("bus: ok bus.lo%u bus.hi%u set\r\n", ch + 1u, ch + 1u);
         return;
     }
-    usb_send_str("bus: err unknown subcommand (bus level|read|stat|cat; settings: set bus.*)\r\n");
+    usb_send_str("bus: err unknown subcommand (bus level|read|mark|stat|cat; settings: set bus.*)\r\n");
 }
 #endif /* FEATURE_BENCHSHELL */
