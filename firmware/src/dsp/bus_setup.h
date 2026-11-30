@@ -42,6 +42,18 @@ typedef enum {
 #define BUS_SPI_GAP_NS     5000u        /* SPI: SCK still this long ends a frame (the bus core bench's default) */
 #define BUS_I2C_GLITCH_CLKS   0u        /* I2C: no glitch filter beyond the front end's (the bench's default) */
 
+/* What the CAN match trigger asks of a frame's errors (bus.merr). */
+typedef enum {
+    BUS_MERR_ANY = 0,     /* with or without errors */
+    BUS_MERR_CLEAN,       /* none */
+    BUS_MERR_ERROR,       /* any error kind */
+    BUS_MERR_STUFF,       /* the kinds, one each (F_CAN_STUFF .. F_CAN_ACK) */
+    BUS_MERR_CRC,
+    BUS_MERR_FORM,
+    BUS_MERR_ACK,
+    BUS_MERR_COUNT
+} bus_merr_t;
+
 typedef struct {
     uint8_t  line[BUS_PROBES];          /* bus_line_t, per probe */
     uint32_t rate;                      /* bit/s: CAN, UART, K-line */
@@ -52,6 +64,9 @@ typedef struct {
     uint8_t  th_lo[BUS_PROBES];         /* converter codes: a line reads 1 at >= hi, 0 below lo */
     uint8_t  th_hi[BUS_PROBES];
     bool     run;                       /* decode while the Bus posture is in */
+    bool     match;                     /* the CAN match trigger on (off: it takes no frame) */
+    uint8_t  merr;                      /* ... what it asks of the errors (bus_merr_t) */
+    uint32_t mid;                       /* ... the ID it takes: {IDE, id} (can_catalog.h CAN_KEY_*), data and remote */
 } bus_setup_t;
 
 /* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */
@@ -64,5 +79,9 @@ void bus_setup_defaults(bus_setup_t *s);
  * none: no probe on a bus, two families at once, half of SPI or I2C, a threshold pair the wrong way round, or
  * bus_cfg_regs' own reason (a rate the core cannot hold, ...). */
 bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why);
+
+/* The CAN match the set asks for: the ID word under the full ID and IDE (a standard 0x123 is not the extended
+ * 0x00000123), RTR not compared, no data condition; match off is a match no frame meets. */
+void bus_setup_match(const bus_setup_t *s, bus_match_t *m);
 
 #endif

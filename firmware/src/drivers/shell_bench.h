@@ -126,7 +126,7 @@ void cmd_spi3_seq(const char *args);
     CMD_A("fpga slot", cmd_fpga_slot, 0, \
           "fpga slot [info|put <len> <crc32hex> <name> [force]|data <off> <hex>|pos|end|boot on|off|clear]\r\n" "                                FPGA design stored on the flash (scripts/fpga_put.py)\r\n"), \
     CMD_A("bus", cmd_bus, 0, \
-          "bus level 1|2 | read [n] | stat  Bus analyser: a line's thresholds from a capture | records | counters\r\n" \
+          "bus level 1|2 | read [n] | stat | cat [clear]  Bus analyser: a line's thresholds | records | counters | CAN IDs\r\n" \
           "                                (enter: set sys.instrument bus; settings: set bus.*)\r\n"), \
     CMD_A("fpga reload", cmd_fpga_reload, 0, \
           "fpga reload [builtin|slot]      Power-cycle the FPGA (PC6) and load a design, no unit power cycle\r\n"), \

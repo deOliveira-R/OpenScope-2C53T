@@ -46,6 +46,25 @@ typedef struct { uint8_t reg, val; } bus_regw_t;
 
 #define BUS_CFG_REGS_MAX    16u
 
+/* The CAN match trigger (fpga/bus/rtl/can_match.sv): the frames that set F_CAN_MATCH. The ID word is {RTR, IDE, id}
+ * (FPGA_BUS_CAN_MW_*), compared under mask; data byte i under its bit mask dm[i] (a masked byte the frame did not
+ * carry fails); err: bits 3:0 = error kinds of which one must be present (none: any), bit CAN_M_ERR_CLEAN = no error. */
+typedef struct {
+    uint32_t word, mask;
+    uint8_t  d[FPGA_BUS_CAN_DATA_MAX], dm[FPGA_BUS_CAN_DATA_MAX];
+    uint8_t  err;
+} bus_match_t;
+
+#define BUS_MATCH_ERR_KINDS  ((1u << FPGA_BUS_CAN_M_ERR_KINDS) - 1u)
+#define BUS_MATCH_ERR_CLEAN  (1u << FPGA_BUS_CAN_M_ERR_CLEAN)
+#define BUS_MATCH_ERR_NEVER  (BUS_MATCH_ERR_CLEAN | BUS_MATCH_ERR_KINDS)   /* clean and an error: no frame */
+#define BUS_MATCH_ID_BYTES   4u
+#define BUS_MATCH_REGS       (2u * BUS_MATCH_ID_BYTES + 2u * FPGA_BUS_CAN_DATA_MAX + 1u)
+
+/* The match's writes into out[] (BUS_MATCH_REGS): the staging registers, then REG_CAN_M_ERR, which commits them
+ * (the bus core takes them at the next SOF, or at once while CAN is off: a frame never sees half a change). */
+unsigned bus_cfg_match_regs(const bus_match_t *m, bus_regw_t *out);
+
 /* The writes for c into out[] (BUS_CFG_REGS_MAX at most); the count, or 0 with *why set when the core cannot do it
  * (a rate the timer cannot hold, a CAN rate with no whole time quantum, ...). */
 unsigned bus_cfg_regs(const bus_cfg_t *c, bus_regw_t *out, const char **why);

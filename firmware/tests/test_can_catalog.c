@@ -1,0 +1,182 @@
+/* The CAN catalog (dsp/can_catalog.c) and the CAN match the bus.* values ask for (dsp/bus_setup.c, dsp/bus_cfg.c).
+ * make test-can-catalog */
+#include <stdio.h>
+#include <string.h>
+#include "can_catalog.h"
+#include "bus_setup.h"
+
+static unsigned checks, fails;
+#define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+#define MS  125000                       /* bus core cycles (125 MHz) in a millisecond */
+
+/* A CAN record as the bus core writes it: {IDE, RTR, 0, id[28:16]}, id[15:0], {DLC, 000, field, 0000}, data words
+ * with the earlier byte high (an odd last byte in its word's low byte). */
+static bus_rec_t can_rec(uint32_t key, bool rtr, uint8_t dlc, const uint8_t *d, uint8_t ndata, uint8_t field,
+                         uint8_t flags, int64_t ts)
+{
+    bus_rec_t r;
+    memset(&r, 0, sizeof r);
+    r.type = FPGA_BUS_REC_CAN;
+    r.flags = flags;
+    r.ts_ext = ts;
+    const bool ide = (key & CAN_KEY_IDE) != 0;
+    const uint32_t id = key & CAN_ID_EXT_MAX;
+    r.pay[0] = (uint16_t)((ide ? 0x8000u : 0u) | (rtr ? 0x4000u : 0u) | (id >> 16));
+    r.pay[1] = (uint16_t)id;
+    r.pay[2] = (uint16_t)((dlc << 12) | (field << 4));
+    r.npay = 3;
+    for (unsigned i = 0; i < ndata; i += 2) {
+        r.pay[r.npay++] = (i + 1u < ndata) ? (uint16_t)((d[i] << 8) | d[i + 1]) : d[i];
+    }
+    r.words = (uint8_t)(3u + r.npay);
+    return r;
+}
+
+static bus_rec_t whole(uint32_t key, const uint8_t *d, uint8_t n, int64_t ts)
+{
+    return can_rec(key, false, n, d, n, FPGA_BUS_CF_EOF, 0u, ts);
+}
+
+static can_catalog_t cat;
+
+static void frames(void)
+{
+    const uint8_t d3[3] = { 0x11, 0x22, 0x33 };
+    bus_rec_t r = whole(0x123u, d3, 3, 0);
+    can_frame_t f;
+    CHECK(can_frame_from_rec(&r, &f));
+    CHECK(f.key == 0x123u && !f.ide && !f.rtr && f.dlc == 3 && f.ndata == 3 && f.id_whole && f.errs == 0);
+    CHECK(f.data[0] == 0x11 && f.data[1] == 0x22 && f.data[2] == 0x33);          /* the odd last byte: its word's low */
+    r = can_rec(CAN_KEY_IDE | 0x18DAF110u, true, 8, NULL, 0, FPGA_BUS_CF_EOF, 1u << FPGA_BUS_F_CAN_MATCH, 0);
+    CHECK(can_frame_from_rec(&r, &f) && f.ide && f.rtr && f.key == (CAN_KEY_IDE | 0x18DAF110u) && f.ndata == 0 && f.matched);
+    /* the ID is whole past IDE (standard) / ID_B (extended) */
+    r = can_rec(0x123u, false, 0, NULL, 0, FPGA_BUS_CF_IDE, 1u << FPGA_BUS_F_CAN_STUFF, 0);
+    CHECK(can_frame_from_rec(&r, &f) && !f.id_whole);
+    r = can_rec(0x123u, false, 0, NULL, 0, FPGA_BUS_CF_R0, 1u << FPGA_BUS_F_CAN_STUFF, 0);
+    CHECK(can_frame_from_rec(&r, &f) && f.id_whole);
+    r = can_rec(CAN_KEY_IDE | 0x100u, false, 0, NULL, 0, FPGA_BUS_CF_ID_B, 1u << FPGA_BUS_F_CAN_FORM, 0);
+    CHECK(can_frame_from_rec(&r, &f) && !f.id_whole);
+    r.type = FPGA_BUS_REC_UART_A;
+    CHECK(!can_frame_from_rec(&r, &f));
+
+    char t[12];
+    can_key_text(0x07Bu, t, sizeof t);                         CHECK(strcmp(t, "07B") == 0);
+    can_key_text(CAN_KEY_IDE | 0x18DAF110u, t, sizeof t);      CHECK(strcmp(t, "18DAF110x") == 0);
+    CHECK(can_key_valid(0x7FFu) && !can_key_valid(0x800u) && can_key_valid(CAN_KEY_IDE | 0x800u));
+    CHECK(!can_key_valid(CAN_KEY_MAX + 1u));
+}
+
+static void catalog(void)
+{
+    const uint8_t a[2] = { 0x00, 0xF0 }, b[2] = { 0x01, 0xF0 }, c4[4] = { 0x01, 0xF0, 0, 0 };
+    can_catalog_clear(&cat);
+    bus_rec_t r = whole(0x200u, a, 2, 0);              can_catalog_feed(&cat, &r);
+    r = whole(0x100u, a, 2, 1 * MS);                   can_catalog_feed(&cat, &r);
+    r = whole(0x200u, b, 2, 10 * MS);                  can_catalog_feed(&cat, &r);
+    r = whole(0x200u, a, 2, 20 * MS + MS / 10);        can_catalog_feed(&cat, &r);
+    CHECK(cat.h.n == 2 && cat.h.frames == 4);
+    CHECK(cat.e[0].key == 0x200u && cat.e[1].key == 0x100u);             /* in the order they came */
+    const can_cat_entry_t *e = &cat.e[0];
+    CHECK(e->frames == 3 && e->periods == 2);
+    CHECK(e->period_min == 10u * MS && e->period_max == 10u * MS + MS / 10);
+    CHECK(can_cat_period(e) == 10u * MS + MS / 20 && can_cat_jitter(e) == MS / 10);
+    CHECK(e->changed[0] == 0x01 && e->changed[1] == 0 && e->data[0] == 0x00 && !e->dlc_varied);
+    CHECK(can_catalog_find(&cat, 0x100u) == 1 && can_catalog_find(&cat, 0x300u) == -1);
+
+    /* a remote frame, and a frame with an error: counted, not data */
+    r = can_rec(0x200u, true, 2, NULL, 0, FPGA_BUS_CF_EOF, 0u, 30 * MS);                    can_catalog_feed(&cat, &r);
+    r = can_rec(0x200u, false, 2, b, 2, FPGA_BUS_CF_EOF, 1u << FPGA_BUS_F_CAN_CRC, 40 * MS); can_catalog_feed(&cat, &r);
+    CHECK(e->rtr == 1 && e->err[FPGA_BUS_F_CAN_CRC] == 1 && e->changed[0] == 0x01 && e->data[0] == 0x00);
+    /* a longer frame of the same ID: the length varied */
+    r = whole(0x200u, c4, 4, 50 * MS);                 can_catalog_feed(&cat, &r);
+    CHECK(e->dlc_varied && e->dlc == 4 && e->ndata == 4 && e->changed[0] == 0x01);
+
+    /* broken before the ID was whole: malformed, under no ID */
+    r = can_rec(0x7FFu, false, 0, NULL, 0, FPGA_BUS_CF_ID_A, 1u << FPGA_BUS_F_CAN_STUFF, 55 * MS);
+    can_catalog_feed(&cat, &r);
+    CHECK(cat.h.malformed == 1 && cat.h.malformed_err[FPGA_BUS_F_CAN_STUFF] == 1 && cat.h.n == 2);
+
+    /* a gap: the period across it is not counted */
+    const uint32_t periods = e->periods;
+    can_catalog_gap(&cat);
+    r = whole(0x200u, c4, 4, 500 * MS);                can_catalog_feed(&cat, &r);
+    CHECK(e->periods == periods && e->frames == 7);
+    r = whole(0x200u, c4, 4, 510 * MS);                can_catalog_feed(&cat, &r);
+    CHECK(e->periods == periods + 1 && e->period_max == 10u * MS + MS / 10);
+
+    /* other records are not CAN frames */
+    bus_rec_t u; memset(&u, 0, sizeof u); u.type = FPGA_BUS_REC_UART_A; u.npay = 1;
+    can_catalog_feed(&cat, &u);
+    CHECK(cat.h.frames == 10);                                            /* 7 under 0x200, 1 under 0x100, 1 malformed, 1 more */
+
+    /* full */
+    can_catalog_clear(&cat);
+    for (uint32_t i = 0; i <= CAN_CATALOG_IDS; i++) { r = whole(CAN_KEY_IDE | i, a, 2, i); can_catalog_feed(&cat, &r); }
+    CHECK(cat.h.n == CAN_CATALOG_IDS && cat.h.full == 1);
+}
+
+static void stepping(void)
+{
+    const uint8_t a[1] = { 0 };
+    can_catalog_clear(&cat);
+    can_step_t s = can_catalog_step(&cat, false, 0x55u, +1);
+    CHECK(!s.on);                                                         /* empty: stays off */
+    bus_rec_t r;
+    r = whole(0x300u, a, 1, 0); can_catalog_feed(&cat, &r);
+    r = whole(0x100u, a, 1, 1); can_catalog_feed(&cat, &r);
+    r = whole(0x200u, a, 1, 2); can_catalog_feed(&cat, &r);
+    s = can_catalog_step(&cat, false, 0u, +1);      CHECK(s.on && s.key == 0x300u);   /* off -> first */
+    s = can_catalog_step(&cat, true, s.key, +1);    CHECK(s.on && s.key == 0x100u);   /* arrival order */
+    s = can_catalog_step(&cat, true, s.key, +1);    CHECK(s.on && s.key == 0x200u);
+    s = can_catalog_step(&cat, true, s.key, +1);    CHECK(!s.on);                     /* past the end: off */
+    s = can_catalog_step(&cat, false, 0x200u, -1);  CHECK(s.on && s.key == 0x200u);   /* off -> last */
+    s = can_catalog_step(&cat, true, 0x300u, -1);   CHECK(!s.on);                     /* before the first: off */
+    s = can_catalog_step(&cat, true, 0x7EEu, +1);   CHECK(s.on && s.key == 0x300u);   /* a key not seen: as from off */
+}
+
+static void match(void)
+{
+    bus_setup_t s;
+    bus_match_t m;
+    bus_setup_defaults(&s);
+    bus_setup_match(&s, &m);
+    CHECK(m.err == BUS_MATCH_ERR_NEVER);                                   /* off: clean and an error, no frame */
+    s.match = true; s.mid = 0x123u; s.merr = BUS_MERR_ANY;
+    bus_setup_match(&s, &m);
+    CHECK(m.word == 0x123u && m.mask == CAN_KEY_MAX && m.err == 0u);        /* IDE compared, RTR not */
+    CHECK(!(m.mask & (1u << FPGA_BUS_CAN_MW_RTR)) && (m.mask & (1u << FPGA_BUS_CAN_MW_IDE)));
+    for (unsigned i = 0; i < FPGA_BUS_CAN_DATA_MAX; i++) CHECK(m.dm[i] == 0u);
+    s.merr = BUS_MERR_CLEAN; bus_setup_match(&s, &m); CHECK(m.err == BUS_MATCH_ERR_CLEAN);
+    s.merr = BUS_MERR_ERROR; bus_setup_match(&s, &m); CHECK(m.err == BUS_MATCH_ERR_KINDS);
+    s.merr = BUS_MERR_FORM;  bus_setup_match(&s, &m); CHECK(m.err == (1u << FPGA_BUS_F_CAN_FORM));
+    s.merr = BUS_MERR_ACK;   bus_setup_match(&s, &m); CHECK(m.err == (1u << FPGA_BUS_F_CAN_ACK));
+
+    /* the writes: ID word and mask low byte first, data and masks, the commit (REG_CAN_M_ERR) last */
+    s.mid = CAN_KEY_IDE | 0x18DAF110u; s.merr = BUS_MERR_ANY;
+    bus_setup_match(&s, &m);
+    m.d[7] = 0xA5; m.dm[7] = 0xFF;
+    bus_regw_t w[BUS_MATCH_REGS];
+    const unsigned n = bus_cfg_match_regs(&m, w);
+    CHECK(n == BUS_MATCH_REGS && w[n - 1].reg == FPGA_BUS_REG_CAN_M_ERR && w[n - 1].val == 0u);
+    unsigned seen = 0;
+    for (unsigned i = 0; i + 1 < n; i++) {
+        CHECK(w[i].reg >= FPGA_BUS_REG_CAN_M_ID && w[i].reg < FPGA_BUS_REG_CAN_M_DM + FPGA_BUS_CAN_DATA_MAX);
+        if (w[i].reg == FPGA_BUS_REG_CAN_M_ID)          { seen++; CHECK(w[i].val == 0x10); }
+        if (w[i].reg == FPGA_BUS_REG_CAN_M_ID + 3u)     { seen++; CHECK(w[i].val == (uint8_t)((CAN_KEY_IDE | 0x18DAF110u) >> 24)); }
+        if (w[i].reg == FPGA_BUS_REG_CAN_M_IDM + 3u)    { seen++; CHECK(w[i].val == 0x3F); }
+        if (w[i].reg == FPGA_BUS_REG_CAN_M_D + 7u)      { seen++; CHECK(w[i].val == 0xA5); }
+        if (w[i].reg == FPGA_BUS_REG_CAN_M_DM + 7u)     { seen++; CHECK(w[i].val == 0xFF); }
+    }
+    CHECK(seen == 5);
+}
+
+int main(void)
+{
+    frames();
+    catalog();
+    stepping();
+    match();
+    printf("test_can_catalog: %u checks, %u failed\n", checks, fails);
+    return fails ? 1 : 0;
+}

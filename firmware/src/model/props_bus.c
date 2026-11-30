@@ -14,6 +14,7 @@
 #define MODEL_INTERNAL
 #include "model.h"
 #include "bus_setup.h"
+#include "can_catalog.h"
 
 #define HW model_hw()
 
@@ -28,6 +29,10 @@ _Static_assert(FPGA_BUS_RST_TH_LO == 96u && FPGA_BUS_RST_TH_HI == 160u,
 
 const char *const lbl_bus_line[BUS_LINE_COUNT] = { "off", "canl", "canh", "uart", "kline", "sck", "sdata", "scl", "sda" };
 const char *const lbl_bus_parity[BUS_PARITY_EVEN + 1] = { "none", "odd", "even" };
+const char *const lbl_bus_merr[BUS_MERR_COUNT] = { "any", "clean", "error", "stuff", "crc", "form", "ack" };
+
+_Static_assert(BUS_MERR_COUNT == 7, "bus.merr 0..6 (model_table.h)");
+_Static_assert(CAN_KEY_MAX == 1073741823u, "bus.mid 0..CAN_KEY_MAX (model_table.h)");
 
 /* After a store: the whole set into the bus core when Bus is in. The core not taking it puts the old value back. */
 static prop_status_t applied(const prop_desc_t *p, int32_t old, uint8_t origin, prop_note_t *note)
@@ -87,7 +92,50 @@ int32_t bus_run_get(const prop_desc_t *p) { (void)p; return bus_setup.run ? 1 : 
 void    bus_run_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.run = v != 0; }
 BUS_SETTER(bus_run)
 
+/* The match alone into the bus core (the decoder runs on); the core not taking it puts the old value back. */
+static prop_status_t match_applied(const prop_desc_t *p, int32_t old, uint8_t origin, prop_note_t *note)
+{
+    if (origin != ORIGIN_BOOT && HW->bus_match && !HW->bus_match()) {
+        p->store(p, old);
+        model_note(note, "bus core: NOT set");
+        return PS_NOT_SET;
+    }
+    return PS_OK;
+}
+
+int32_t bus_match_get(const prop_desc_t *p) { (void)p; return bus_setup.match ? 1 : 0; }
+void    bus_match_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.match = v != 0; }
+prop_status_t bus_match_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
+{
+    const int32_t old = bus_match_get(p);
+    bus_match_store(p, v);
+    return match_applied(p, old, origin, note);
+}
+
+int32_t bus_mid_get(const prop_desc_t *p) { (void)p; return (int32_t)bus_setup.mid; }
+void    bus_mid_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.mid = (uint32_t)v; }
+/* A standard ID has 11 bits: 0x800 and up need IDE (bit 29), else no frame could carry the key. */
+prop_status_t bus_mid_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
+{
+    if (!can_key_valid((uint32_t)v)) {
+        model_note(note, "a standard ID is 0..2047; an extended one adds 536870912 (bit 29)");
+        return PS_REFUSED;
+    }
+    const int32_t old = bus_mid_get(p);
+    bus_mid_store(p, v);
+    return match_applied(p, old, origin, note);
+}
+
+int32_t bus_merr_get(const prop_desc_t *p) { (void)p; return bus_setup.merr; }
+void    bus_merr_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.merr = (uint8_t)v; }
+prop_status_t bus_merr_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
+{
+    const int32_t old = bus_merr_get(p);
+    bus_merr_store(p, v);
+    return match_applied(p, old, origin, note);
+}
+
 bool model_bus_apply(void)
 {
-    return !HW->bus_apply || HW->bus_apply();
+    return (!HW->bus_apply || HW->bus_apply()) && (!HW->bus_match || HW->bus_match());
 }

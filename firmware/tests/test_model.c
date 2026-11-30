@@ -25,6 +25,7 @@
 #include "ui.h"
 #include "view_table.h"     /* the jobs ui.focus reports */
 #include "bus_setup.h"
+#include "can_catalog.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -175,6 +176,7 @@ static bool f_shell_persist(void)                { return g_shell_persist; }
 static void f_note(void)                         { g_notes++; }
 static void f_fft_settings(void)                 { logf_("fft_settings;"); }
 static bool f_bus_apply(void)                    { logf_("bus_apply;"); return !nok(); }
+static bool f_bus_match(void)                    { logf_("bus_match;"); return !nok(); }
 
 static void f_cursor_axes(struct scope_cursor_axes *ax);
 static const model_hw_ops_t k_fake = {
@@ -193,7 +195,7 @@ static const model_hw_ops_t k_fake = {
     .backlight = f_backlight, .autooff = f_autooff, .il_enable = f_il_en, .il_enabled = f_il_enabled,
     .il_corr_set = f_il_corr_set, .il_corr_get = f_il_corr_get, .il_knots = f_il_knots, .il_skew_set = f_il_skew_set,
     .il_skew_get = f_il_skew_get, .selfcal_busy = f_busy, .shell_persist = f_shell_persist,
-    .note_change = f_note, .fft_settings = f_fft_settings, .bus_apply = f_bus_apply,
+    .note_change = f_note, .fft_settings = f_fft_settings, .bus_apply = f_bus_apply, .bus_match = f_bus_match,
 };
 
 /* A device as a first boot leaves it, with the fake ops bound. */
@@ -1111,6 +1113,24 @@ static void test_bus_props(void)
     CHECK(prop_default(P(BUS_RATE)) == (int32_t)d.rate && prop_default(P(BUS_LO1)) == d.th_lo[0] &&
           prop_default(P(BUS_HI2)) == d.th_hi[1] && prop_default(P(BUS_BITS)) == d.bits &&
           prop_default(P(BUS_RUN)) == (int32_t)d.run && prop_default(P(BUS_CH1)) == d.line[0]);
+
+    /* the match goes alone (op bus_match: the decoder is not restarted); a standard ID past 11 bits is refused;
+     * entry applies the set, then the match */
+    log_clear();
+    CHECK(prop_set_local(P(BUS_MID), 0x123, ORIGIN_KEY, &n) == PS_OK && bus_setup.mid == 0x123u);
+    CHECK(prop_set_local(P(BUS_MATCH), 1, ORIGIN_KEY, &n) == PS_OK && bus_setup.match);
+    CHECK(strcmp(g_log, "bus_match;bus_match;") == 0);
+    CHECK(prop_set_local(P(BUS_MID), 0x800, ORIGIN_SHELL, &n) == PS_REFUSED && bus_setup.mid == 0x123u);
+    CHECK(prop_set_local(P(BUS_MID), (int32_t)(CAN_KEY_IDE | 0x800u), ORIGIN_SHELL, &n) == PS_OK);
+    g_fail = true;
+    CHECK(prop_set_local(P(BUS_MERR), BUS_MERR_CRC, ORIGIN_SHELL, &n) == PS_NOT_SET && bus_setup.merr == BUS_MERR_ANY);
+    g_fail = false;
+    CHECK(strcmp(fmtv(P(BUS_MERR), BUS_MERR_CLEAN), "clean") == 0);
+    log_clear();
+    CHECK(model_bus_apply());
+    CHECK(strcmp(g_log, "bus_apply;bus_match;") == 0);
+    CHECK(prop_default(P(BUS_MATCH)) == (int32_t)d.match && prop_default(P(BUS_MID)) == (int32_t)d.mid &&
+          prop_default(P(BUS_MERR)) == d.merr);
 }
 
 static void test_instruments(void)

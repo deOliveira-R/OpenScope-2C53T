@@ -3,13 +3,14 @@
  */
 #include "bus_setup.h"
 #include <string.h>
+#include "can_catalog.h"     /* CAN_KEY_*: the key is the match word's {IDE, id} */
 
 /* The built-in defaults, once: the live values start on them, bus_setup_defaults() hands them out. */
 #define BUS_SETUP_INIT {                                                                                   \
     .line = { BUS_LINE_OFF, BUS_LINE_OFF }, .rate = BUS_RATE_DEFAULT, .parity = BUS_PARITY_NONE,             \
     .bits = BUS_BITS_MAX, .spi_mode = 0u, .spi_lsb = false,                                                  \
     .th_lo = { FPGA_BUS_RST_TH_LO, FPGA_BUS_RST_TH_LO }, .th_hi = { FPGA_BUS_RST_TH_HI, FPGA_BUS_RST_TH_HI }, \
-    .run = true,                                                                                             \
+    .run = true, .match = false, .mid = 0u, .merr = BUS_MERR_ANY,                                            \
 }
 
 bus_setup_t bus_setup = BUS_SETUP_INIT;
@@ -99,4 +100,21 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
     const char *cfg_why = "";
     if (bus_cfg_regs(c, regs, &cfg_why) == 0u) { *why = cfg_why; return false; }
     return true;
+}
+
+_Static_assert(BUS_MERR_STUFF + FPGA_BUS_F_CAN_ACK == BUS_MERR_ACK, "bus.merr's kinds in flag order");
+
+void bus_setup_match(const bus_setup_t *s, bus_match_t *m)
+{
+    memset(m, 0, sizeof *m);
+    if (!s->match) { m->err = BUS_MATCH_ERR_NEVER; return; }
+    m->word = s->mid & CAN_KEY_MAX;
+    m->mask = CAN_KEY_MAX;
+    switch (s->merr) {
+    case BUS_MERR_CLEAN: m->err = BUS_MATCH_ERR_CLEAN; break;
+    case BUS_MERR_ERROR: m->err = BUS_MATCH_ERR_KINDS; break;
+    case BUS_MERR_STUFF: case BUS_MERR_CRC: case BUS_MERR_FORM: case BUS_MERR_ACK:
+        m->err = (uint8_t)(1u << (s->merr - BUS_MERR_STUFF)); break;
+    default: m->err = 0u; break;                                    /* any */
+    }
 }

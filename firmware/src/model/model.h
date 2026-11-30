@@ -553,6 +553,10 @@ typedef struct {
      * when the Bus posture is in (fpga_bus.c), else stored. A set that makes
      * no decoder stops the decoder. false = the bus core did not take it. */
     bool    (*bus_apply)(void);
+    /* ... the CAN match (bus.match / mid / merr) alone: the decoder runs on,
+     * no record is dropped (UP/DOWN steps it while the bus runs). false = the
+     * bus core did not take it. */
+    bool    (*bus_match)(void);
     /* system */
     bool    (*mode)(uint8_t device_mode);              /* the mode switch (input_mode_switch);
                                                         * model_touch(PG_SYS / PG_UI) on landing */
@@ -601,7 +605,7 @@ const char *prop_last_deferred(void);
  * cost 1 s each): false, the rest not sent; the state stays. */
 bool        model_scope_reapply(void (*between)(void));
 /* Bus entry: the bus.* values into the bus core just loaded (the op
- * bus_apply). Executor only. */
+ * bus_apply, then the match: bus_match). Executor only. */
 bool        model_bus_apply(void);
 
 /* Bind the ops (NULL entries are allowed: the call is skipped and the setter
@@ -702,8 +706,10 @@ extern const char *const lbl_fft_avg[];
 MODEL_PROP_FNS(bus_line)    MODEL_PROP_FNS(bus_rate)    MODEL_PROP_FNS(bus_parity)
 MODEL_PROP_FNS(bus_bits)    MODEL_PROP_FNS(bus_spimode) MODEL_PROP_FNS(bus_spilsb)
 MODEL_PROP_FNS(bus_thlo)    MODEL_PROP_FNS(bus_thhi)    MODEL_PROP_FNS(bus_run)
+MODEL_PROP_FNS(bus_match)   MODEL_PROP_FNS(bus_mid)     MODEL_PROP_FNS(bus_merr)
 extern const char *const lbl_bus_line[];
 extern const char *const lbl_bus_parity[];
+extern const char *const lbl_bus_merr[];
 
 /* Shared by the setters (model.c). */
 void model_note(prop_note_t *note, const char *text);

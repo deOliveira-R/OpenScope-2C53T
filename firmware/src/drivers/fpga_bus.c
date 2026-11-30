@@ -15,6 +15,11 @@ static bus_rec_t *volatile ring;
 static volatile uint32_t ring_head, ring_tail;
 static volatile uint32_t ring_load;           /* the core load (fboot.core_loads) the ring was attached for */
 
+/* ---- the CAN catalog (in the shared pool with the ring, attached and dropped with it): the acquisition task writes,
+ * any task copies out of it under cat_seq (odd while it is being written) */
+static can_catalog_t *volatile cat;
+static volatile uint32_t cat_seq;
+
 /* ---- the newest record: the acquisition task writes, any task reads (seq odd while it is being written) */
 static bus_rec_t last_rec;
 static volatile uint32_t last_seq;
@@ -26,9 +31,12 @@ static bus_regw_t cfg_regs[BUS_CFG_REGS_MAX];
 static unsigned cfg_n;
 static uint8_t th_lo[2], th_hi[2];
 static uint16_t level_hist[256];
+static uint8_t caps;                          /* the loaded core's FPGA_BUS_CAP_* */
+static bus_regw_t match_regs[BUS_MATCH_REGS]; /* the CAN match in force (written again by every apply) */
+static unsigned match_n;
 
 /* ---- requests from the caller's task, taken by the acquisition task */
-typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP, REQ_ATTACH, REQ_DETACH } req_kind_t;
+typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP, REQ_ATTACH, REQ_DETACH, REQ_MATCH, REQ_CAT_CLEAR } req_kind_t;
 static volatile req_kind_t req;
 static volatile bool req_ok;
 static uint8_t req_ch;
@@ -37,6 +45,8 @@ static bus_regw_t req_regs[BUS_CFG_REGS_MAX];
 static unsigned req_n;
 static uint8_t req_th_lo[2], req_th_hi[2];
 static bus_pool_t *req_pool;
+static bus_regw_t req_match[BUS_MATCH_REGS];
+static unsigned req_match_n;
 
 /* ---------------------------------------------------------------- SPI frames (acquisition task) */
 static void reg_write(uint8_t reg, uint8_t val)
@@ -55,6 +65,17 @@ static void op(uint8_t code)
     SPI3_CS_DEASSERT();
 }
 
+/* the catalog changes between two moves of cat_seq: a reader that saw it odd, or moved, copies again */
+static void cat_begin(void) { cat_seq++; __DMB(); }
+static void cat_end(void)   { __DMB(); cat_seq++; }
+
+static void cat_gap(void)
+{
+    can_catalog_t *const c = cat;
+    if (!c) return;
+    cat_begin(); can_catalog_gap(c); cat_end();
+}
+
 static void sink(void *ctx, const bus_rec_t *r)
 {
     (void)ctx;
@@ -65,6 +86,8 @@ static void sink(void *ctx, const bus_rec_t *r)
     last_seq++;
     bus_rec_t *const rg = ring;
     if (!rg || ring_load != fboot.core_loads) { st.no_ring++; return; }
+    can_catalog_t *const c = cat;              /* attached with the ring, for the same load */
+    if (c) { cat_begin(); can_catalog_feed(c, r); cat_end(); }
     const uint32_t h = ring_head, next = (h + 1u) % BUS_POOL_RING_RECORDS;
     if (next == ring_tail) { st.ring_overflow++; return; }
     rg[h] = *r;
@@ -72,14 +95,23 @@ static void sink(void *ctx, const bus_rec_t *r)
     ring_head = next;
 }
 
-/* thresholds, then the decoder's writes (REG_EN 0 first, REG_EN last: bus_cfg.c) */
+/* the match registers, the commit last (bus_cfg_match_regs), on a core that has them */
+static void write_match(void)
+{
+    if (!(caps & FPGA_BUS_CAP_CAN_MATCH)) return;
+    for (unsigned i = 0; i < match_n; i++) reg_write(match_regs[i].reg, match_regs[i].val);
+}
+
+/* thresholds, the match, then the decoder's writes (REG_EN 0 first, REG_EN last: bus_cfg.c) */
 static void apply(void)
 {
     reg_write(FPGA_BUS_REG_EN, 0);
     reg_write(FPGA_BUS_REG_TH_HI_A, th_hi[0]); reg_write(FPGA_BUS_REG_TH_LO_A, th_lo[0]);
     reg_write(FPGA_BUS_REG_TH_HI_B, th_hi[1]); reg_write(FPGA_BUS_REG_TH_LO_B, th_lo[1]);
+    write_match();                             /* decoders off: the commit is taken at once */
     op(FPGA_BUS_OP_FIFO_DROP);
     bus_rec_init(&parser);
+    cat_gap();                                 /* the dropped FIFO: no period across it */
     for (unsigned i = 0; i < cfg_n; i++) reg_write(cfg_regs[i].reg, cfg_regs[i].val);
     st.running = cfg_n > 0u;
 }
@@ -95,6 +127,7 @@ static void poll(void)
 {
     const uint32_t c0 = DWT->CYCCNT;
     const uint32_t bad0 = parser.bad_words, lost0 = parser.lost, rec0 = parser.records;
+    uint32_t lost_seen = lost0;
     SPI3_CS_ASSERT();
     (void)spi3_xfer(FPGA_BUS_OP_FIFO_RD);
     const uint8_t chi = spi3_xfer(0xFF), clo = spi3_xfer(0xFF);
@@ -104,6 +137,7 @@ static void poll(void)
         const uint8_t whi = spi3_xfer(0xFF), wlo = spi3_xfer(0xFF);
         const uint16_t w = (uint16_t)((whi << 8) | wlo);
         (void)bus_rec_feed(&parser, &w, 1u, sink, NULL);
+        if (parser.lost != lost_seen) { lost_seen = parser.lost; cat_gap(); }   /* records the core dropped here */
     }
     SPI3_CS_DEASSERT();
     st.polls++; st.words += n;
@@ -159,7 +193,9 @@ static void adopt_if_new(void)
     const bus_ident_t id = bus_ident_parse(r);
     memset(&st, 0, sizeof st);
     st.depth = (uint16_t)(1u << id.depth_log2); st.tag = id.tag;
+    caps = id.caps;
     ring = NULL;                               /* a ring belongs to one load: the posture attaches it again */
+    cat = NULL;
     ring_head = ring_tail = 0;
     cfg_n = 0;
     bus_rec_init(&parser);
@@ -179,10 +215,17 @@ void fpga_bus_service(void)
     case REQ_STOP:
         stop(); req_ok = true; req = REQ_NONE; break;
     case REQ_ATTACH:
-        ring_head = ring_tail = 0; ring_load = fboot.core_loads; ring = req_pool->ring;
+        cat_begin(); can_catalog_clear(&req_pool->catalog); cat_end();
+        ring_head = ring_tail = 0; ring_load = fboot.core_loads; ring = req_pool->ring; cat = &req_pool->catalog;
         req_ok = true; req = REQ_NONE; break;
     case REQ_DETACH:
-        ring = NULL; ring_head = ring_tail = 0; req_ok = true; req = REQ_NONE; break;
+        ring = NULL; cat = NULL; ring_head = ring_tail = 0; req_ok = true; req = REQ_NONE; break;
+    case REQ_MATCH:
+        memcpy(match_regs, req_match, sizeof match_regs); match_n = req_match_n;
+        write_match(); req_ok = true; req = REQ_NONE; break;
+    case REQ_CAT_CLEAR:
+        if (cat) { cat_begin(); can_catalog_clear(cat); cat_end(); }
+        req_ok = cat != NULL; req = REQ_NONE; break;
     default: break;
     }
     if (st.running) poll();
@@ -287,7 +330,7 @@ bool fpga_bus_detach(const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
     if (fpga_core_kind() != FPGA_CORE_BUS) {   /* the acquisition task does not serve the bus: nothing writes */
-        ring = NULL; ring_head = ring_tail = 0;
+        ring = NULL; cat = NULL; ring_head = ring_tail = 0;
         return true;
     }
     /* A request in flight (a `bus level` from the shell) is let finish: the detach must not be refused. */
@@ -327,3 +370,81 @@ bool fpga_bus_last(bus_rec_t *out, uint32_t *seq)
 }
 
 void fpga_bus_stats(fpga_bus_stats_t *out) { *out = st; }
+
+bool fpga_bus_match(const bus_match_t *m, const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    req_match_n = bus_cfg_match_regs(m, req_match);
+    return post(REQ_MATCH, why);
+}
+
+bool fpga_bus_catalog_clear(const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    if (!post(REQ_CAT_CLEAR, why)) { *why = "no catalog (Bus not in)"; return false; }
+    return true;
+}
+
+/* fn copies out of the catalog; again when the acquisition task wrote meanwhile. A reader of higher priority that
+ * finds a write half done gives the writer a tick. False: no catalog attached, or no quiet moment in time. */
+typedef void (*cat_copy_fn)(const can_catalog_t *c, void *ctx);
+static bool cat_read(cat_copy_fn fn, void *ctx)
+{
+    for (unsigned t = 0; t < FPGA_BUS_CAT_READ_TRIES; t++) {
+        const can_catalog_t *const c = fpga_bus_attached() ? cat : NULL;
+        if (!c) return false;
+        const uint32_t s0 = cat_seq;
+        if (s0 & 1u) { vTaskDelay(1); continue; }
+        __DMB();
+        fn(c, ctx);
+        __DMB();
+        if (cat_seq == s0) return true;
+    }
+    return false;
+}
+
+static void copy_head(const can_catalog_t *c, void *ctx) { *(can_cat_head_t *)ctx = c->h; }
+bool fpga_bus_catalog_head(can_cat_head_t *out) { return cat_read(copy_head, out); }
+
+typedef struct { uint32_t i; can_cat_entry_t *out; bool ok; } entry_ctx_t;
+static void copy_entry(const can_catalog_t *c, void *ctx)
+{
+    entry_ctx_t *const x = ctx;
+    x->ok = x->i < c->h.n && x->i < CAN_CATALOG_IDS;
+    if (x->ok) *x->out = c->e[x->i];
+}
+bool fpga_bus_catalog_entry(uint32_t i, can_cat_entry_t *out)
+{
+    entry_ctx_t x = { i, out, false };
+    return cat_read(copy_entry, &x) && x.ok;
+}
+
+typedef struct { bool on; uint32_t key; int dir; can_step_t out; } step_ctx_t;
+static void do_step(const can_catalog_t *c, void *ctx)
+{
+    step_ctx_t *const x = ctx;
+    x->out = can_catalog_step(c, x->on, x->key, x->dir);
+}
+bool fpga_bus_catalog_step(bool on, uint32_t key, int dir, can_step_t *out)
+{
+    step_ctx_t x = { on, key, dir, { on, key } };
+    if (!cat_read(do_step, &x)) return false;
+    *out = x.out;
+    return true;
+}
+
+typedef struct { uint32_t key; int idx; } find_ctx_t;
+static void do_find(const can_catalog_t *c, void *ctx)
+{
+    find_ctx_t *const x = ctx;
+    x->idx = can_catalog_find(c, x->key);
+}
+int fpga_bus_catalog_find(uint32_t key)
+{
+    find_ctx_t x = { key, -1 };
+    return cat_read(do_find, &x) ? x.idx : -1;
+}
+
+uint32_t fpga_bus_catalog_seq(void) { return cat_seq; }

@@ -7,6 +7,9 @@
  *   bus level 1|2      measure the line on CH1|CH2 (a capture by the bus core) and set bus.loN / bus.hiN from it
  *   bus read [N]       take up to N records from the ring and print them (the ring's one consumer for now)
  *   bus stat           the driver's counters
+ *   bus cat [clear]    the CAN catalog, one ID a line (dsp/can_catalog.h); clear empties it
+ *
+ * The CAN match trigger is bus.match / bus.mid / bus.merr (UP/DOWN on the Bus page steps bus.mid through the catalog).
  */
 #include "shell_bench.h"
 #if FEATURE_BENCHSHELL
@@ -16,6 +19,7 @@
 #include "fpga_bus.h"
 #include "model_shell.h"
 #include "bus_setup.h"
+#include "can_catalog.h"
 
 #define BUS_READ_DEFAULT  16u                /* records `bus read` prints when not told */
 #define BUS_READ_CHUNK    16u
@@ -38,6 +42,33 @@ static void print_rec(const bus_rec_t *r)
     usb_send_str("\r\n");
 }
 
+static void print_catalog(void)
+{
+    can_cat_head_t h;
+    if (!fpga_bus_catalog_head(&h)) { usb_send_str("bus: err no catalog (Bus not in)\r\n"); return; }
+    usb_debug_printf("bus: cat ids %lu frames %lu full %lu gaps %lu malformed %lu (stuff %lu crc %lu form %lu ack %lu)\r\n",
+                     (unsigned long)h.n, (unsigned long)h.frames, (unsigned long)h.full, (unsigned long)h.gaps,
+                     (unsigned long)h.malformed, (unsigned long)h.malformed_err[FPGA_BUS_F_CAN_STUFF],
+                     (unsigned long)h.malformed_err[FPGA_BUS_F_CAN_CRC], (unsigned long)h.malformed_err[FPGA_BUS_F_CAN_FORM],
+                     (unsigned long)h.malformed_err[FPGA_BUS_F_CAN_ACK]);
+    /* per ID: key, frames, remote, matched, errors s/c/f/a, period mean/min/max (cycles), dlc, varied, data, moved */
+    for (uint32_t i = 0; i < h.n; i++) {
+        can_cat_entry_t e;
+        if (!fpga_bus_catalog_entry(i, &e)) break;
+        char key[12];
+        can_key_text(e.key, key, sizeof key);
+        usb_debug_printf("cat %s %lu %lu %lu %lu/%lu/%lu/%lu %lu %lu %lu %u %u", key, (unsigned long)e.frames,
+                         (unsigned long)e.rtr, (unsigned long)e.matched, (unsigned long)e.err[0], (unsigned long)e.err[1],
+                         (unsigned long)e.err[2], (unsigned long)e.err[3], (unsigned long)can_cat_period(&e),
+                         (unsigned long)e.period_min, (unsigned long)e.period_max, e.dlc, e.dlc_varied ? 1u : 0u);
+        usb_send_str(" d");
+        for (unsigned b = 0; b < e.ndata; b++) usb_debug_printf(" %02X", e.data[b]);
+        usb_send_str(" m");
+        for (unsigned b = 0; b < e.ndata; b++) usb_debug_printf(" %02X", e.changed[b]);
+        usb_send_str("\r\n");
+    }
+}
+
 /* The pair as bus.loN / bus.hiN, in the order that never has lo >= hi on the way (each set re-applies the decoder). */
 static bool set_thresholds(unsigned ch, uint8_t lo, uint8_t hi)
 {
@@ -54,7 +85,15 @@ void cmd_bus(const char *args)
     char *p = buf;
     const char *c = tok(&p);
     const char *why = "";
-    if (!c) { usb_send_str("Usage: bus level 1|2 | read [N] | stat   (settings: set bus.*)\r\n"); return; }
+    if (!c) { usb_send_str("Usage: bus level 1|2 | read [N] | stat | cat [clear]   (settings: set bus.*)\r\n"); return; }
+    if (!strcmp(c, "cat")) {
+        const char *t = tok(&p);
+        if (!t) { print_catalog(); return; }
+        if (strcmp(t, "clear")) { usb_send_str("Usage: bus cat [clear]\r\n"); return; }
+        if (fpga_bus_catalog_clear(&why)) usb_send_str("bus: ok catalog cleared\r\n");
+        else usb_debug_printf("bus: err %s\r\n", why);
+        return;
+    }
     if (!strcmp(c, "stat")) {
         fpga_bus_stats_t s; fpga_bus_stats(&s);
         usb_debug_printf("bus: %s, tag %02X, FIFO %u words, decoder %s, ring %s\r\n",
@@ -92,6 +131,6 @@ void cmd_bus(const char *args)
         if (set_thresholds(ch, lv.th_lo, lv.th_hi)) usb_debug_printf("bus: ok bus.lo%u bus.hi%u set\r\n", ch + 1u, ch + 1u);
         return;
     }
-    usb_send_str("bus: err unknown subcommand (bus level|read|stat; settings: set bus.*)\r\n");
+    usb_send_str("bus: err unknown subcommand (bus level|read|stat|cat; settings: set bus.*)\r\n");
 }
 #endif /* FEATURE_BENCHSHELL */

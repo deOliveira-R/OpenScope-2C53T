@@ -35,6 +35,24 @@ static uint8_t uart_cfg_bits(const bus_cfg_t *c)
     return v;
 }
 
+_Static_assert(FPGA_BUS_REG_CAN_M_IDM == FPGA_BUS_REG_CAN_M_ID + BUS_MATCH_ID_BYTES &&
+               FPGA_BUS_REG_CAN_M_DM == FPGA_BUS_REG_CAN_M_D + FPGA_BUS_CAN_DATA_MAX, "the match registers' layout (bus_pkg)");
+
+unsigned bus_cfg_match_regs(const bus_match_t *m, bus_regw_t *out)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < BUS_MATCH_ID_BYTES; i++) {                /* low byte first */
+        out[n++] = (bus_regw_t){ (uint8_t)(FPGA_BUS_REG_CAN_M_ID + i),  (uint8_t)(m->word >> (8u * i)) };
+        out[n++] = (bus_regw_t){ (uint8_t)(FPGA_BUS_REG_CAN_M_IDM + i), (uint8_t)(m->mask >> (8u * i)) };
+    }
+    for (unsigned i = 0; i < FPGA_BUS_CAN_DATA_MAX; i++) {
+        out[n++] = (bus_regw_t){ (uint8_t)(FPGA_BUS_REG_CAN_M_D + i),  m->d[i] };
+        out[n++] = (bus_regw_t){ (uint8_t)(FPGA_BUS_REG_CAN_M_DM + i), m->dm[i] };
+    }
+    out[n++] = (bus_regw_t){ FPGA_BUS_REG_CAN_M_ERR, m->err };       /* last: the commit */
+    return n;
+}
+
 unsigned bus_cfg_regs(const bus_cfg_t *c, bus_regw_t *out, const char **why)
 {
     unsigned n = 0;

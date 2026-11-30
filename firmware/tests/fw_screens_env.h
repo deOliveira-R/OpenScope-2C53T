@@ -73,6 +73,8 @@ void fpga_bus_stats(fpga_bus_stats_t *out)        { memset(out, 0, sizeof *out);
 bool fpga_bus_last(bus_rec_t *out, uint32_t *seq) { (void)out; *seq = 0; return false; }
 bool fpga_bus_active(void)                        { return false; }
 bool fpga_bus_attached(void)                      { return false; }
+bool fpga_bus_catalog_step(bool on, uint32_t key, int dir, can_step_t *out) { (void)on; (void)key; (void)dir; (void)out; return false; }
+uint32_t fpga_bus_catalog_seq(void)               { return 0u; }
 void settings_ui_draw_list(uint8_t row)           { (void)row; g_fw_paints++; }
 void settings_ui_draw_reset_question(uint8_t row) { (void)row; g_fw_paints++; }
 void settings_ui_draw_sound(uint8_t sub)          { (void)sub; g_fw_paints++; }

@@ -95,6 +95,7 @@ C_SOURCES += src/drivers/fpga_bus.c
 C_SOURCES += src/dsp/bus_rec.c
 C_SOURCES += src/dsp/bus_cfg.c
 C_SOURCES += src/dsp/bus_setup.c
+C_SOURCES += src/dsp/can_catalog.c
 C_SOURCES += src/dsp/bus_level.c
 C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
@@ -220,7 +221,7 @@ C_INCLUDES_M1 = -Isrc/model
 C_SOURCES += src/model/model_persist_v5.c
 M3_PERSIST_SRCS  = src/model/model_persist_v5.c src/model/model.c src/model/props_scope.c \
                    src/model/props_gen.c src/model/props_meter.c src/model/props_sys.c src/model/props_bus.c \
-                   src/model/model_session.c src/dsp/bus_setup.c src/dsp/bus_cfg.c
+                   src/model/model_session.c src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_catalog.c
 M3_PERSIST_LINK  = src/ui/scope_measure.c src/ui/scope_cursor.c src/ui/key_model.c \
                    src/ui/osc_menu_model.c
 M3_CONFIG_PERSIST_EXTRA = $(M3_PERSIST_SRCS) $(M3_PERSIST_LINK)
@@ -1029,7 +1030,7 @@ test-units-c2-negative: tests/test_units_c2_negative.c $(UNITS_C2_NEG_HDRS) | $(
 # defaults and instruments, on the real pure modules with fake hardware ops.
 MODEL_SRCS      = src/model/model.c src/model/props_scope.c src/model/props_gen.c \
                   src/model/props_meter.c src/model/props_sys.c src/model/props_bus.c src/model/model_session.c \
-                  src/dsp/bus_setup.c src/dsp/bus_cfg.c
+                  src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_catalog.c
 MODEL_TEST_LINK = src/ui/scope_state.c src/ui/scope_roll.c src/ui/scope_cal.c src/ui/scope_timebase.c \
                   src/ui/scope_measure.c src/ui/scope_cursor.c src/ui/meas_select.c src/ui/theme.c \
                   src/ui/key_model.c src/ui/osc_menu_model.c \
@@ -1711,6 +1712,15 @@ $(BUILD_DIR)/test_bus_setup: tests/test_bus_setup.c src/dsp/bus_setup.c src/dsp/
 .PHONY: test-bus-setup
 test-bus-setup: $(BUILD_DIR)/test_bus_setup
 	$(BUILD_DIR)/test_bus_setup
+
+# The CAN catalog (dsp/can_catalog.c: every ID as it comes, the trigger's steps) and the CAN match the bus.* values
+# ask for (dsp/bus_setup.c, dsp/bus_cfg.c).
+$(BUILD_DIR)/test_can_catalog: tests/test_can_catalog.c src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_setup.c src/dsp/bus_setup.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/can_catalog.c src/dsp/bus_setup.c src/dsp/bus_cfg.c -o $@
+
+.PHONY: test-can-catalog
+test-can-catalog: $(BUILD_DIR)/test_can_catalog
+	$(BUILD_DIR)/test_can_catalog
 
 # drivers/fpga_core_regs.h must be what the capture core's package generates (fpga/core/rtl/core_pkg.sv).
 .PHONY: test-core-regs-header

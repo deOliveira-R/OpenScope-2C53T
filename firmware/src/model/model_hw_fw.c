@@ -461,6 +461,19 @@ static bool op_bus_apply(void)
     return fpga_bus_configure(&c, bus_setup.th_lo, bus_setup.th_hi, &why);
 }
 
+/* The CAN match (bus.match / mid / merr) into the bus core, the decoder
+ * running on (fpga_bus_match: only the match registers, the commit last);
+ * stored for Bus entry like the rest. */
+static bool op_bus_match(void)
+{
+    CTX();
+    if (!fpga_bus_attached()) { model_hw_deferred("stored: Bus not in"); return true; }
+    bus_match_t m;
+    bus_setup_match(&bus_setup, &m);
+    const char *why = "";
+    return fpga_bus_match(&m, &why);
+}
+
 static bool op_mode(uint8_t m)
 {
     CTX();
@@ -517,7 +530,7 @@ static const model_hw_ops_t k_fw_ops = {
     .gen_duty = op_gen_duty, .gen_out = op_gen_out, .gen_bootout = op_gen_bootout,
     .meter_func = op_meter_func, .meter_link_on = fpga_meter_link_on,
     .meter_flag_get = op_meter_flag_get, .meter_flag_set = op_meter_flag_set, .meter_layout = op_meter_layout,
-    .bus_apply = op_bus_apply, .mode = op_mode, .backlight = op_backlight, .autooff = op_autooff,
+    .bus_apply = op_bus_apply, .bus_match = op_bus_match, .mode = op_mode, .backlight = op_backlight, .autooff = op_autooff,
     .il_enable = op_il_enable, .il_enabled = op_il_enabled, .il_corr_set = op_il_corr_set,
     .il_corr_get = op_il_corr_get, .il_knots = op_il_knots, .il_skew_set = op_il_skew_set, .il_skew_get = op_il_skew_get,
     .selfcal_busy = op_selfcal_busy, .shell_persist = op_shell_persist,

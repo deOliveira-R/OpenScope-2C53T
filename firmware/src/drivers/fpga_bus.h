@@ -7,7 +7,8 @@
  * E2 says it is the bus core (fpga_core_kind() == FPGA_CORE_BUS); leaving loads the compiled-in capture core again.
  *
  * The ring is the Bus instrument's part of the shared pool (dsp/bus_pool.h): attached when the Bus posture takes
- * the pool, detached before it gives it back (tasks/input_handler.c). A bus core loaded with no ring attached (by
+ * the pool, detached before it gives it back (tasks/input_handler.c). The CAN catalog sits next to it and is fed
+ * from the same records (dsp/can_catalog.h). A bus core loaded with no ring attached (by
  * `fpga reload slot` or scripts/fpga_put.py --load under another instrument) decodes, but its records are only
  * counted (no_ring) and kept as the last one: nothing is written into a pool another owner holds.
  *
@@ -33,6 +34,9 @@
 #define FPGA_BUS_LEVEL_FILL_MS  300u     /* ... the ring full of new samples (268 ms) and some */
 #define FPGA_BUS_LEVEL_HOLD_MS    2u     /* op 14 to the capture held: the next sample (262 us) */
 #define FPGA_BUS_REQ_TIMEOUT_MS 2000u    /* a request the acquisition task did not take in this time: refused */
+#define FPGA_BUS_CAT_READ_TRIES   8u     /* copies of a catalog part tried before giving up: a copy is one entry or
+                                            the head, and a write (one record) comes at most every ~50 us of a full
+                                            500 kbit/s bus, so a copy that has to be retried is rare */
 
 typedef struct {
     uint32_t polls, words, records;
@@ -76,6 +80,21 @@ uint32_t fpga_bus_take(bus_rec_t *out, uint32_t max);
  * none yet. Any task. */
 bool fpga_bus_last(bus_rec_t *out, uint32_t *seq);
 void fpga_bus_stats(fpga_bus_stats_t *out);
+
+/* The CAN match registers (bus_cfg_match_regs) into the bus core, the decoder running on: nothing is dropped. Kept
+ * and written again by every configure (a new core load starts from registers that match every frame). A core
+ * without FPGA_BUS_CAP_CAN_MATCH is not written. */
+bool fpga_bus_match(const bus_match_t *m, const char **why);
+
+/* The CAN catalog (dsp/can_catalog.h): fed by the acquisition task from every record while the ring is attached
+ * (it is in the pool next to the ring, attached, emptied and dropped with it), whatever the screen shows. Copies
+ * out of it, any task; false with no catalog attached (or no quiet moment in FPGA_BUS_CAT_READ_TRIES tries). */
+bool fpga_bus_catalog_head(can_cat_head_t *out);
+bool fpga_bus_catalog_entry(uint32_t i, can_cat_entry_t *out);
+bool fpga_bus_catalog_step(bool on, uint32_t key, int dir, can_step_t *out);
+int  fpga_bus_catalog_find(uint32_t key);             /* -1: not there, or no catalog */
+uint32_t fpga_bus_catalog_seq(void);                  /* moves at every change */
+bool fpga_bus_catalog_clear(const char **why);        /* empty it (through the acquisition task) */
 
 /* The acquisition task's turn while the bus core is in (fpga_acq.c): requests, one poll, FPGA_BUS_POLL_MS. */
 void fpga_bus_service(void);
