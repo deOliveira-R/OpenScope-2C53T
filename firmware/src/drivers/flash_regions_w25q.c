@@ -21,16 +21,54 @@
 
 #include "flash_regions.h"
 #include "flash_fs.h"
+#include "../util/stock_fat.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "watchdog.h"
+
+/* Pacing. One region operation can run for seconds (stock_fat's blank check
+ * reads the 7 MB of claimed regions), and the busy SPI loops never block, so a
+ * shell command at the shell's priority starved the display task past the
+ * health deadline and the monitor restarted the unit (2026-11-30, "STALL ...
+ * display"). The display task runs at the lowest priority and needs whole
+ * frames of CPU, so a one-tick pause was not enough (it stalled again). A task
+ * doing continuous flash work therefore rests W25Q_REST_MS after every
+ * W25Q_PACE_MS (a third of the CPU left to the others while it runs); an
+ * isolated operation (none in the last W25Q_PACE_MS) is never delayed. */
+#define W25Q_PACE_MS   50u
+#define W25Q_REST_MS   25u
+_Static_assert(W25Q_PACE_MS * 10u <= HEALTH_DEADLINE_MS, "pace well inside the health deadline");
+
+static TickType_t s_pace_since;   /* start of the current continuous run (a gap
+                                   * longer than a rest starts a new one)   */
+static TickType_t s_pace_last;    /* end of the last operation           */
+
+static void w25q_pace(void)
+{
+    if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
+        return;
+    }
+    const TickType_t now = xTaskGetTickCount(), pace = pdMS_TO_TICKS(W25Q_PACE_MS);
+    if ((TickType_t)(now - s_pace_last) > pdMS_TO_TICKS(W25Q_REST_MS)) {
+        s_pace_since = now;                       /* idle since: a new run */
+    } else if ((TickType_t)(now - s_pace_since) >= pace) {
+        vTaskDelay(pdMS_TO_TICKS(W25Q_REST_MS));
+        s_pace_since = xTaskGetTickCount();
+    }
+    s_pace_last = xTaskGetTickCount();
+}
 
 static int w25q_read(void *ctx, uint32_t addr, void *buf, uint32_t len)
 {
     (void)ctx;
+    w25q_pace();
     return (flash_fs_raw_read_bytes(addr, buf, len) == FLASH_FS_OK) ? 0 : -1;
 }
 
 static int w25q_erase_sector(void *ctx, uint32_t addr)
 {
     (void)ctx;
+    w25q_pace();
     return (flash_fs_raw_sector_erase(addr) == FLASH_FS_OK) ? 0 : -1;
 }
 
@@ -40,6 +78,7 @@ static int w25q_erase_sector(void *ctx, uint32_t addr)
 static int w25q_program(void *ctx, uint32_t addr, const void *data, uint32_t len)
 {
     (void)ctx;
+    w25q_pace();
     return (flash_fs_raw_program(addr, data, len) == FLASH_FS_OK) ? 0 : -1;
 }
 
@@ -50,7 +89,13 @@ static const flash_region_backend_t w25q_backend = {
     .ctx          = NULL,
 };
 
+/* Every bind re-reads this unit's stock FAT: the CLAIMED regions unlock only
+ * when its marks are there (util/stock_fat.h). */
 flash_region_status_t flash_regions_bind_w25q(void)
 {
-    return flash_regions_init(&w25q_backend);
+    flash_region_status_t st = flash_regions_init(&w25q_backend);
+    if (st == FLASH_REGION_OK) {
+        (void)stock_fat_confirm();
+    }
+    return st;
 }

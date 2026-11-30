@@ -1,0 +1,128 @@
+/*
+ * stock_fat — reserve our part of stock's FAT volume "2:" in stock's own FAT.
+ *
+ * WHY
+ * ---
+ * Stock's FatFs volume "2:" (its screenshot store) formally spans W25Q
+ * 0x200000-0xFFFFFF: 14 MB, all of it ours except what stock saved. A stock
+ * session (the launcher can still run stock) allocates a new file's clusters
+ * from the bottom of whatever its FAT calls free, and to that FAT our records
+ * are free space. Since 2026-11-30 we also claim 0x600000-0xCFFFFF (fpgacores,
+ * busdata, gallery2; the owner's split), which stock would reach long before
+ * the old 0xD00000+ regions.
+ *
+ * So the claim is written where stock looks: every FAT entry of the clusters
+ * from 0x600000 to the end of the volume (0xFFFFFF, which also covers fwcache
+ * and the whole top 1 MB) is set to FAT12's "bad cluster" value 0xFF7, in both
+ * FAT copies. FatFs, Windows, macOS and fsck all skip bad clusters and none of
+ * them frees one, so no file, directory or host over stock's USB Sharing can
+ * be given that space. No directory entry is needed, so the root directory is
+ * left exactly as it is (on bench unit #2 it is erased flash, 0xFF, read
+ * 2026-11-30, though the 2026-04-08 dump listed three directories there). What a mark cannot survive is a reformat of "2:": stock would then
+ * allocate from 0x209000 upward again, which is why the region table puts the
+ * data that is hardest to make again highest.
+ *
+ * OWNERSHIP IS PER UNIT
+ * ---------------------
+ * The firmware is public; another unit's "2:" may hold someone's screenshots
+ * in that span. The CLAIMED regions (flash_regions.h) therefore stay refused
+ * until stock_fat_confirm() has read THIS unit's FAT and found the marks, and
+ * the marks are only ever written by stock_fat_install(), an explicit command,
+ * which refuses unless the boot sector is the geometry below, the two FAT
+ * copies agree, every entry of the span is free (0) or already marked, and the
+ * newly claimed regions hold nothing: every cluster erased (0xFF), or the
+ * cluster of an empty directory ("." pointing at itself, "..", zeros), which
+ * stock's FatFs leaves behind when an f_mkdir fails (unit #2 had one at
+ * 0xCB2000, cluster 2731).
+ *
+ * POWER CUTS
+ * ----------
+ * FAT entries are programmed bits, so marking needs an erase of each FAT
+ * sector (2 per copy). FAT1 is rewritten from FAT2, then FAT2 from FAT1, a page
+ * at a time, so there is always one intact copy to rebuild from. An erased or
+ * half-programmed FAT sector reads 0xFF, i.e. entries 0xFFF ("end of chain",
+ * in use): an interrupted install leaves stock unable to allocate there, never
+ * able to allocate over us. stock_fat_install() recognises every interrupted
+ * state and finishes it (tests/test_stock_fat.c cuts the power at every step).
+ *
+ * Plain C over flash_regions.h: host-tested against the NOR model.
+ */
+#ifndef STOCK_FAT_H
+#define STOCK_FAT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "flash_regions.h"
+
+/* Stock's FAT "2:" as its BPB describes it (identical in the 2026-04-08 and
+ * 2026-06-13 archived dumps, analysis_v120/w25q128_flash_map_2026-06-13.md,
+ * and on unit #2 read 2026-11-30). The install refuses any other geometry. */
+#define SFAT_REGION             FLASH_REGION_USERFAT
+#define SFAT_BYTES_PER_SECTOR   4096u    /* = the W25Q erase sector           */
+#define SFAT_SECTORS_PER_CLUSTER 1u
+#define SFAT_RESERVED_SECTORS   1u
+#define SFAT_NUM_FATS           2u
+#define SFAT_ROOT_ENTRIES       512u
+#define SFAT_TOTAL_SECTORS      3584u    /* 14 MB: 0x200000-0xFFFFFF          */
+#define SFAT_MEDIA              0xF8u
+#define SFAT_SECTORS_PER_FAT    2u
+#define SFAT_DIRENT_SIZE        32u
+#define SFAT_DIRENT_ATTR        11u      /* attribute byte of a directory entry */
+#define SFAT_DIRENT_CLUSTER     26u      /* its first cluster, u16              */
+#define SFAT_ATTR_DIR           0x10u
+#define SFAT_BOOT_SIG_OFFSET    510u     /* 0x55 0xAA                          */
+
+#define SFAT_FAT_BYTES          (SFAT_SECTORS_PER_FAT * SFAT_BYTES_PER_SECTOR)
+#define SFAT_FAT_OFFSET(k)      ((SFAT_RESERVED_SECTORS + (k) * SFAT_SECTORS_PER_FAT) * SFAT_BYTES_PER_SECTOR)
+#define SFAT_ROOT_OFFSET        SFAT_FAT_OFFSET(SFAT_NUM_FATS)
+#define SFAT_DATA_OFFSET        (SFAT_ROOT_OFFSET + SFAT_ROOT_ENTRIES * SFAT_DIRENT_SIZE)
+#define SFAT_CLUSTER_SIZE       (SFAT_BYTES_PER_SECTOR * SFAT_SECTORS_PER_CLUSTER)
+#define SFAT_CLUSTERS           ((SFAT_TOTAL_SECTORS - SFAT_DATA_OFFSET / SFAT_BYTES_PER_SECTOR) \
+                                 / SFAT_SECTORS_PER_CLUSTER)
+#define SFAT_FIRST_CLUSTER      2u       /* FAT numbering: 0 and 1 are reserved */
+#define SFAT_BAD                0xFF7u   /* FAT12 "bad cluster"                 */
+#define SFAT_ENTRY_MASK         0xFFFu
+
+/* The claimed span starts at the first CLAIMED region and runs to the end of
+ * the volume. */
+#define SFAT_CLAIM_FIRST_REGION FLASH_REGION_FPGACORES
+
+typedef enum {
+    STOCK_FAT_CLAIMED = 0,     /* both copies marked: the span is ours          */
+    STOCK_FAT_FREE,            /* not marked, nothing of stock's in the span:
+                                * stock_fat_install() may claim it              */
+    STOCK_FAT_INTERRUPTED,     /* an install was cut short; install finishes it */
+    STOCK_FAT_IN_USE,          /* a stock file holds a cluster of the span      */
+    STOCK_FAT_NOT_BLANK,       /* free in the FAT, but the claimed regions hold
+                                * data (a deleted file's remains); install only */
+    STOCK_FAT_FOREIGN,         /* boot sector not the geometry above            */
+    STOCK_FAT_INCONSISTENT,    /* the two FAT copies disagree in a way no
+                                * install of ours leaves                        */
+    STOCK_FAT_IO,              /* region layer refused or failed                */
+} stock_fat_state_t;
+
+const char *stock_fat_strstate(stock_fat_state_t s);
+
+/* First and last cluster of the claimed span, and its first byte. */
+uint32_t stock_fat_claim_first_cluster(void);
+uint32_t stock_fat_claim_last_cluster(void);
+uint32_t stock_fat_claim_start(void);
+
+/* Read-only, quick (the boot sector and the two FATs): what the FAT says.
+ * *detail (may be NULL) gets the first cluster in use (IN_USE). FREE does not
+ * yet say the regions are blank: install reads them (7 MB, ~20 s on the unit). */
+stock_fat_state_t stock_fat_check(uint32_t *detail);
+
+/* Boot-time, quick (reads the two FATs only): CLAIMED -> flash_regions_set_claimed(true). */
+bool stock_fat_confirm(void);
+
+/* Write the marks (or finish an interrupted install), verify, confirm. Returns
+ * STOCK_FAT_CLAIMED on success, *detail = the empty directory clusters found in
+ * the claimed regions (left as they are; ours to erase), or NOT_BLANK with
+ * *detail = the first address holding anything else. A refusal from the checks (FREE is the only
+ * state it starts from besides INTERRUPTED) writes nothing; STOCK_FAT_IO in the
+ * middle leaves an INTERRUPTED volume that the next call finishes. */
+stock_fat_state_t stock_fat_install(uint32_t *detail);
+
+#endif /* STOCK_FAT_H */

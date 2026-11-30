@@ -22,6 +22,7 @@ crash	cmd_crash	0x00	crash [test task|irq|assert|heap|boot|hang|timer CONFIRM]  
 describe	cmd_model_describe	0x02	describe <prop>                 Range/labels, built-in default, unit, saved where, reset, owner\r\n
 features	cmd_features	0x01	features                        Features of this build: name, on/off, HELLO bit\r\n
 fft auto	cmd_fft_auto	0x01	fft auto                        Fit the spectrum's span, as AUTO in a spectrum view\r\n
+flash claim	cmd_flash_claim	0x00	flash claim [install CONFIRM]   Our span of stock's FAT 2: (fpgacores, busdata, gallery2): state | reserve it\r\n
 flash diag	cmd_flash_diag	0x01	flash diag                      W25Q SR1/SR2/SR3 + WEL-latch check\r\n
 flash dump	cmd_flash_dump	0x02	flash dump <addr> <len>         Stream external flash bytes (max 4096)\r\n
 flash jedec	cmd_flash_jedec	0x01	flash jedec                     Read external W25Q128 JEDEC ID\r\n

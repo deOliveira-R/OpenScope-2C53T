@@ -418,6 +418,8 @@ static const shell_cmd_t shell_cmds[] = {
           "flash read <addr> <len>         Read external flash bytes (max 256)\r\n"),
     CMD_A("flash dump", cmd_flash_dump, SC_NEEDARGS,
           "flash dump <addr> <len>         Stream external flash bytes (max 4096)\r\n"),
+    CMD_A("flash claim", cmd_flash_claim, 0,
+          "flash claim [install CONFIRM]   Our span of stock's FAT 2: (fpgacores, busdata, gallery2): state | reserve it\r\n"),
     CMD_V("can decode", cmd_can_decode, SC_EXACT,
           "can decode                      Decode CAN in the record (CH1=CAN_H, CH2=CAN_L)\r\n"),
     CMD_A("can stats", cmd_can_stats, 0,

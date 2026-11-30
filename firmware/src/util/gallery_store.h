@@ -6,7 +6,7 @@
  * "Saving..."/"Saved"/"Save failed" = ms[0xE10] 1/2/3 around 0x0801C7B0), and
  * long SAVE opens a 3x3 "nine palace grid" gallery with delete (manual).
  *
- * OpenScope does NOT write stock's FAT. Everything we own on the W25Q lives at
+ * OpenScope does not write stock's FAT, except to reserve its own span (util/stock_fat.h). Everything we own on the W25Q lives at
  * 0xF00000+ in what stock's FAT calls free space (flash_regions.c, "KNOWN
  * TRADE-OFF"); a FAT writer on "2:" would be the first code able to allocate
  * those clusters to a file and so to clobber our own calibration backup. The

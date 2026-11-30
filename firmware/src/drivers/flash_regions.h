@@ -84,6 +84,15 @@ typedef enum {
     FLASH_REGION_KIND_APPEND   = 2,  /* record log: flash_region_log_save()    */
     FLASH_REGION_KIND_LOG_BANK = 3,  /* second bank of a log: written only by
                                       * the log, refused to everything else   */
+    FLASH_REGION_KIND_CLAIMED  = 4,  /* bulk data like RW, but inside stock's
+                                      * FAT "2:": writable only after
+                                      * flash_regions_set_claimed(true), which
+                                      * util/stock_fat.c calls once it has read
+                                      * this unit's FAT and found every cluster
+                                      * of the span marked as stock's "bad"   */
+    FLASH_REGION_KIND_STOCK_FAT = 5, /* stock FAT "2:"'s boot sector, FATs and
+                                      * root: refused to every path but
+                                      * flash_region_stock_fat_*() below      */
 } flash_region_kind_t;
 
 typedef struct {
@@ -97,7 +106,12 @@ typedef struct {
  * enforces that, so an id can never silently point at the wrong range. */
 typedef enum {
     FLASH_REGION_SYSVOL = 0,   /* RO: FatFS "3:" — UI assets + factory cal path */
-    FLASH_REGION_USERVOL,      /* RO: FatFS "2:" — stock screenshot volume      */
+    FLASH_REGION_USERFAT,      /* stock FAT: FatFS "2:"'s boot sector, 2 FATs
+                                * and root directory (util/stock_fat.h)        */
+    FLASH_REGION_USERVOL,      /* RO: FatFS "2:"'s data clusters left to stock  */
+    FLASH_REGION_FPGACORES,    /* claimed: FPGA cores (bus families, dev cores)  */
+    FLASH_REGION_BUSDATA,      /* claimed: bus databases, catalogs, baselines   */
+    FLASH_REGION_GALLERY2,     /* claimed: more screenshot gallery pages        */
     FLASH_REGION_FWCACHE,      /* rw: A/B firmware-image cache (fw_loader.c) —
                                 * MUST sit here: the table self-check requires
                                 * ascending start addresses, and the ids index
@@ -148,6 +162,23 @@ flash_region_status_t flash_regions_init_table(const flash_region_backend_t *bac
 flash_region_status_t flash_regions_check_table(const flash_region_t *table, uint32_t count);
 
 bool flash_regions_ready(void);
+
+/* ── The claim on stock's FAT "2:" ──────────────────────────────────
+ * CLAIMED regions lie inside stock's FAT volume "2:". A public firmware must not
+ * assume that space is free on every unit: a stock session may have saved
+ * screenshots there. So they stay refused until the unit's own FAT says the
+ * span is reserved for us; util/stock_fat.c reads it and calls this. Init (any
+ * flash_regions_init*) clears it. */
+void flash_regions_set_claimed(bool claimed);
+bool flash_regions_claimed(void);
+
+/* Stock FAT metadata (FLASH_REGION_KIND_STOCK_FAT regions only; every other
+ * path refuses that kind). One 4 KB sector erase, and a program with the same
+ * rules as flash_region_write(): no implicit erase, verified. Used only by
+ * util/stock_fat.c to mark the claimed clusters in both FAT copies. */
+flash_region_status_t flash_region_stock_fat_erase(flash_region_id_t id, uint32_t offset);
+flash_region_status_t flash_region_stock_fat_write(flash_region_id_t id, uint32_t offset,
+                                                   const void *data, uint32_t len);
 
 /* ── Lookup ──────────────────────────────────────────────────────────*/
 const flash_region_t *flash_region_get(flash_region_id_t id);

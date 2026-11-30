@@ -77,6 +77,7 @@ C_SOURCES += src/tasks/scope_apply.c
 C_SOURCES += src/drivers/flash_fs.c
 C_SOURCES += src/drivers/flash_regions.c
 C_SOURCES += src/drivers/flash_regions_w25q.c
+C_SOURCES += src/util/stock_fat.c
 C_SOURCES += src/drivers/watchdog.c
 C_SOURCES += src/drivers/wdt_clock.c
 C_SOURCES += src/util/health_gap.c
@@ -1590,6 +1591,17 @@ $(BUILD_DIR)/test_gallery: tests/test_gallery.c src/util/gallery_store.c src/uti
 
 .PHONY: test-gallery
 test-gallery: $(BUILD_DIR)/test_gallery
+	$<
+
+# Our span of stock's FAT "2:": the claim's geometry, refusals, and a power cut
+# at every erase and program of an install. See tests/test_stock_fat.c.
+$(BUILD_DIR)/test_stock_fat: tests/test_stock_fat.c src/util/stock_fat.c src/util/stock_fat.h \
+                             src/drivers/flash_regions.c src/drivers/flash_regions.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/util -Isrc/drivers $< \
+		src/util/stock_fat.c src/drivers/flash_regions.c -o $@
+
+.PHONY: test-stock-fat
+test-stock-fat: $(BUILD_DIR)/test_stock_fat
 	$<
 
 # Boot logo (parity C15): record format, header CRC, sequential upload, commit

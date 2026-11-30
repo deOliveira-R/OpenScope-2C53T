@@ -128,6 +128,7 @@ void cmd_status(void);
 void cmd_flash_jedec(void);
 void cmd_flash_read(const char *args);
 void cmd_flash_dump(const char *args);
+void cmd_flash_claim(const char *args);   /* shell_system.c: util/stock_fat.h */
 void cmd_can_decode(void);
 void cmd_can_stats(const char *args);
 void cmd_can_screen(const char *args);

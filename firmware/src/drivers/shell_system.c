@@ -6,6 +6,7 @@
  */
 
 #include "shell_parts.h"
+#include "../util/stock_fat.h"
 
 /* Print the last command frame sent to the FPGA, in hex. */
 static void usb_print_last_tx_frame(void)
@@ -273,6 +274,44 @@ void cmd_flash_dump(const char *args)
         addr += this_len;
         len -= this_len;
     }
+}
+
+/* flash claim [install CONFIRM]: our span of stock's FAT volume "2:"
+ * (util/stock_fat.h). Without arguments it reports the FAT's state (quick);
+ * install first reads the claimed regions (~20 s), then marks
+ * the span's clusters bad in both FAT copies, once per unit, and unlocks the
+ * CLAIMED regions. */
+void cmd_flash_claim(const char *args)
+{
+    const TickType_t t0 = xTaskGetTickCount();
+    uint32_t detail = 0;
+    stock_fat_state_t st;
+
+    if (args != NULL && args[0] != '\0') {
+        if (strcmp(args, "install CONFIRM") != 0) {
+            usb_send_str("usage: flash claim [install CONFIRM]\r\n");
+            return;
+        }
+        usb_send_str("claim: checking stock's FAT 2: and the claimed regions...\r\n");
+        st = stock_fat_install(&detail);
+    } else {
+        st = stock_fat_check(&detail);
+    }
+    usb_debug_printf("claim: %s (%lu ms)", stock_fat_strstate(st),
+                     (unsigned long)((xTaskGetTickCount() - t0) * portTICK_PERIOD_MS));
+    if (st == STOCK_FAT_IN_USE) {
+        usb_debug_printf(" (cluster %lu)", (unsigned long)detail);
+    } else if (st == STOCK_FAT_CLAIMED && args != NULL && args[0] != '\0') {
+        usb_debug_printf(" (%lu empty directory clusters of stock's left in place)", (unsigned long)detail);
+    } else if (st == STOCK_FAT_NOT_BLANK) {
+        usb_debug_printf(" (0x%06lX)", (unsigned long)detail);
+    }
+    usb_debug_printf("\r\nspan 0x%06lX-0x%06lX = clusters %lu-%lu; claimed regions %s\r\n",
+                     (unsigned long)stock_fat_claim_start(),
+                     (unsigned long)(FLASH_REGION_CHIP_SIZE - 1u),
+                     (unsigned long)stock_fat_claim_first_cluster(),
+                     (unsigned long)stock_fat_claim_last_cluster(),
+                     flash_regions_claimed() ? "writable" : "locked");
 }
 
 /* CAN bus analyser (CH1 = CAN_H, CH2 = CAN_L).

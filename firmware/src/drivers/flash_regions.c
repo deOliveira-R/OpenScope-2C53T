@@ -22,7 +22,8 @@
  * to each other. Two FAT12 volumes cover the whole chip, no MBR, no raw area:
  *
  *   0x000000-0x1FFFFF   FatFS "3:"  UI JPEGs, System file/, 9999.BIN
- *   0x200000-0xFFFFFF   FatFS "2:"  screenshot store
+ *   0x200000-0xFFFFFF   FatFS "2:"  screenshot store (empty on unit #2,
+ *                                   2026-11-30; our span of it: below)
  *
  * Everything stock owns is therefore READONLY here, including the whole
  * `3:/System file/` path.
@@ -62,15 +63,35 @@
  * KNOWN TRADE-OFF, stated plainly: this window is unallocated free space inside
  * volume "2:" as FAT sees it. Raw records there are invisible to FatFS, so a
  * stock firmware writing enough screenshots could allocate those clusters and
- * overwrite US. The risk therefore runs in the safe direction — stock can
- * clobber our data, we can never clobber stock's — and it is the reason this
- * region layer exists rather than a general-purpose writable chip. Ready for
- * bench validation; changing the window is a one-line edit here.
+ * overwrite US. The risk runs in the safe direction — stock can clobber our
+ * data, we can never clobber stock's.
+ *
+ * CLOSED ON A CLAIMED UNIT (2026-11-30): util/stock_fat.c marks every cluster
+ * from 0x600000 to the end of "2:" (the claimed regions below, fwcache and this
+ * whole window) as FAT12 "bad" in both of stock's FAT copies, so stock, a USB
+ * host and fsck all leave them alone; stock keeps 0x209000-0x5FFFFF. The marks
+ * are written once per unit by `flash claim install CONFIRM`, which refuses
+ * if a stock file holds any of those clusters; the CLAIMED regions stay locked
+ * until each boot finds the marks. Only a reformat of "2:" removes them.
  * ═══════════════════════════════════════════════════════════════════ */
 
 const flash_region_t flash_region_table[FLASH_REGION_COUNT] = {
     [FLASH_REGION_SYSVOL]   = { "sysvol",   0x000000u, 0x200000u, FLASH_REGION_KIND_READONLY },
-    [FLASH_REGION_USERVOL]  = { "uservol",  0x200000u, 0xB00000u, FLASH_REGION_KIND_READONLY },
+    /* Stock FAT "2:" split in two (2026-11-30): its metadata (boot sector,
+     * two 2-sector FATs, the 512-entry root = 9 sectors) and its data
+     * clusters. Only util/stock_fat.c writes the metadata, and only to mark
+     * clusters 0x600000-0xFFFFFF as bad, which reserves them for us (see
+     * stock_fat.h). Stock keeps 0x209000-0x5FFFFF for its own screenshots. */
+    [FLASH_REGION_USERFAT]  = { "userfat",  0x200000u, 0x009000u, FLASH_REGION_KIND_STOCK_FAT },
+    [FLASH_REGION_USERVOL]  = { "uservol",  0x209000u, 0x3F7000u, FLASH_REGION_KIND_READONLY },
+    /* The claimed span (owner, 2026-11-30): empty on unit #2 (read that day),
+     * writable once the FAT marks are verified on this unit. Ordered so that
+     * what is hardest to make again sits highest, farthest from where stock
+     * allocates (from the bottom) if a stock format ever drops the marks:
+     * FPGA cores rebuild from source, bus data and shots do not. */
+    [FLASH_REGION_FPGACORES] = { "fpgacores", 0x600000u, 0x100000u, FLASH_REGION_KIND_CLAIMED },
+    [FLASH_REGION_BUSDATA]   = { "busdata",   0x700000u, 0x400000u, FLASH_REGION_KIND_CLAIMED },
+    [FLASH_REGION_GALLERY2]  = { "gallery2",  0xB00000u, 0x200000u, FLASH_REGION_KIND_CLAIMED },
     /* Carved out of uservol's tail 2026-08-22: two 1 MB firmware-image
      * cache slots (manifest sector + image each), shared with the 2C23T
      * port's fw_cache.c so either firmware can install what the other
@@ -118,6 +139,7 @@ static const flash_region_backend_t *g_backend;
 static const flash_region_t         *g_table;
 static uint32_t                      g_count;
 static bool                          g_ready;
+static bool                          g_claimed;
 static flash_region_stats_t          g_stats;
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -147,7 +169,8 @@ const char *flash_region_strerror(flash_region_status_t st)
 
 static bool region_writable(const flash_region_t *r)
 {
-    return r->kind == FLASH_REGION_KIND_RW || r->kind == FLASH_REGION_KIND_APPEND;
+    return r->kind == FLASH_REGION_KIND_RW || r->kind == FLASH_REGION_KIND_APPEND ||
+           (r->kind == FLASH_REGION_KIND_CLAIMED && g_claimed);
 }
 
 /* Overflow-safe "does [offset, offset+len) fit inside [0, size)". */
@@ -199,7 +222,9 @@ flash_region_status_t flash_regions_check_table(const flash_region_t *table, uin
         if (r->kind != FLASH_REGION_KIND_READONLY &&
             r->kind != FLASH_REGION_KIND_RW &&
             r->kind != FLASH_REGION_KIND_APPEND &&
-            r->kind != FLASH_REGION_KIND_LOG_BANK) {
+            r->kind != FLASH_REGION_KIND_LOG_BANK &&
+            r->kind != FLASH_REGION_KIND_CLAIMED &&
+            r->kind != FLASH_REGION_KIND_STOCK_FAT) {
             return FLASH_REGION_ERR_TABLE;
         }
         /* Ascending and non-overlapping. Ascending order is what makes a single
@@ -217,6 +242,7 @@ flash_region_status_t flash_regions_init_table(const flash_region_backend_t *bac
                                                uint32_t count)
 {
     g_ready   = false;
+    g_claimed = false;
     g_backend = NULL;
     g_table   = NULL;
     g_count   = 0u;
@@ -244,6 +270,9 @@ flash_region_status_t flash_regions_init(const flash_region_backend_t *backend)
 }
 
 bool flash_regions_ready(void) { return g_ready; }
+
+void flash_regions_set_claimed(bool claimed) { g_claimed = g_ready && claimed; }
+bool flash_regions_claimed(void) { return g_claimed; }
 
 const flash_region_t *flash_region_get(flash_region_id_t id)
 {
@@ -541,6 +570,49 @@ flash_region_status_t flash_regions_erase_abs(uint32_t addr, uint32_t len)
         return st;
     }
     return erase_checked(addr, len, false);
+}
+
+/* Stock FAT metadata: the one path to a STOCK_FAT region (see the header). */
+static const flash_region_t *stock_fat_region(flash_region_id_t id)
+{
+    const flash_region_t *r = flash_region_get(id);
+    return (r != NULL && r->kind == FLASH_REGION_KIND_STOCK_FAT) ? r : NULL;
+}
+
+flash_region_status_t flash_region_stock_fat_erase(flash_region_id_t id, uint32_t offset)
+{
+    if (!g_ready) return FLASH_REGION_ERR_NOT_INIT;
+    const flash_region_t *r = stock_fat_region(id);
+    if (r == NULL) {
+        g_stats.erases_refused++;
+        return FLASH_REGION_ERR_READ_ONLY;
+    }
+    if ((offset % FLASH_REGION_SECTOR_SIZE) != 0u) {
+        g_stats.erases_refused++;
+        return FLASH_REGION_ERR_ALIGN;
+    }
+    if (!range_fits(offset, FLASH_REGION_SECTOR_SIZE, r->length)) {
+        g_stats.erases_refused++;
+        return FLASH_REGION_ERR_BOUNDS;
+    }
+    return erase_checked(r->start + offset, FLASH_REGION_SECTOR_SIZE, false);
+}
+
+flash_region_status_t flash_region_stock_fat_write(flash_region_id_t id, uint32_t offset,
+                                                   const void *data, uint32_t len)
+{
+    if (!g_ready) return FLASH_REGION_ERR_NOT_INIT;
+    const flash_region_t *r = stock_fat_region(id);
+    if (r == NULL || data == NULL || len == 0u) {
+        g_stats.writes_refused++;
+        return (r == NULL) ? FLASH_REGION_ERR_READ_ONLY : FLASH_REGION_ERR_BAD_ARG;
+    }
+    const uint32_t addr = r->start + offset;
+    if (!range_fits(offset, len, r->length)) {
+        g_stats.writes_refused++;
+        return FLASH_REGION_ERR_BOUNDS;
+    }
+    return write_checked(addr, (const uint8_t *)data, len);
 }
 
 /* Logs whose second bank is a region of its own, because the sector after the

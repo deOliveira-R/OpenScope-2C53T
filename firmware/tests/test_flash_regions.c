@@ -231,7 +231,10 @@ static void test_stock_volumes_are_read_only(void)
     CHECK(R(FLASH_REGION_USERVOL)->kind == FLASH_REGION_KIND_READONLY, "uservol must be RO");
     CHECK(R(FLASH_REGION_SYSVOL)->start == 0x000000u, "sysvol must start at 0");
     CHECK(R(FLASH_REGION_SYSVOL)->length == 0x200000u, "sysvol must cover volume 3:");
-    CHECK(R(FLASH_REGION_USERVOL)->start == 0x200000u, "uservol must start at 0x200000");
+    CHECK(R(FLASH_REGION_USERFAT)->start == 0x200000u, "volume 2:'s FAT must start at 0x200000");
+    CHECK(R(FLASH_REGION_USERFAT)->kind == FLASH_REGION_KIND_STOCK_FAT, "volume 2:'s FAT is stock's");
+    CHECK(R(FLASH_REGION_USERVOL)->start == R(FLASH_REGION_USERFAT)->start + R(FLASH_REGION_USERFAT)->length,
+          "uservol must follow the FAT");
 }
 
 static void test_bad_tables_are_rejected(void)
@@ -329,9 +332,10 @@ static void test_write_to_readonly_region_is_refused(void)
     CHECK_ST(flash_regions_write_abs(0x000000u, data, 1), FLASH_REGION_ERR_READ_ONLY);
     CHECK_ST(flash_regions_write_abs(0x1FFFFFu, data, 1), FLASH_REGION_ERR_READ_ONLY);
     CHECK_ST(flash_regions_write_abs(0x200000u, data, 1), FLASH_REGION_ERR_READ_ONLY);
-    /* uservol's tail moved when the fwcache region was carved out of it
-     * (2026-08-22): its last byte is now 0xCFFFFF, and 0xD00000+ is the RW
-     * firmware-image cache — deliberately writable, asserted elsewhere. */
+    /* stock's window of "2:" ends at 0x5FFFFF; 0x600000-0xCFFFFF is claimed
+     * (locked until stock_fat_confirm(), see test_stock_fat.c) and 0xD00000+
+     * is the RW firmware-image cache — writable, asserted elsewhere. */
+    CHECK_ST(flash_regions_write_abs(0x5FFFFFu, data, 1), FLASH_REGION_ERR_READ_ONLY);
     CHECK_ST(flash_regions_write_abs(0xCFFFFFu, data, 1), FLASH_REGION_ERR_READ_ONLY);
     CHECK_ST(flash_regions_write_abs(0xFFF000u, data, 1), FLASH_REGION_ERR_READ_ONLY);
 
