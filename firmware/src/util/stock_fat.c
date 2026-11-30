@@ -163,6 +163,46 @@ static stock_fat_state_t view_fats(fat_view_t *v)
     return STOCK_FAT_CLAIMED;   /* = "read ok" */
 }
 
+/* The install journal: one record in SFAT_JOURNAL_REGION, written before the
+ * first FAT erase and erased after the claim is confirmed. FAT copies that
+ * differ are only ever finished as an install of ours when it is there; any
+ * other difference (stock cut between its own two FAT writes) is refused. */
+static void journal_record(uint32_t rec[SFAT_JOURNAL_WORDS])
+{
+    rec[0] = SFAT_JOURNAL_MAGIC;
+    rec[1] = stock_fat_claim_first_cluster();
+    rec[2] = stock_fat_claim_last_cluster();
+    rec[3] = ~SFAT_JOURNAL_MAGIC;
+}
+
+static stock_fat_state_t journal_present(bool *present)
+{
+    uint32_t want[SFAT_JOURNAL_WORDS], got[SFAT_JOURNAL_WORDS];
+    journal_record(want);
+    if (flash_region_read(SFAT_JOURNAL_REGION, 0u, got, sizeof got) != FLASH_REGION_OK) {
+        return STOCK_FAT_IO;
+    }
+    *present = memcmp(want, got, sizeof want) == 0;
+    return STOCK_FAT_CLAIMED;   /* = "read ok" */
+}
+
+static stock_fat_state_t journal_write(void)
+{
+    uint32_t rec[SFAT_JOURNAL_WORDS];
+    journal_record(rec);
+    flash_region_status_t st = flash_region_write(SFAT_JOURNAL_REGION, 0u, rec, sizeof rec);
+    if (st == FLASH_REGION_ERR_NEEDS_ERASE) {
+        st = flash_region_reset(SFAT_JOURNAL_REGION);
+        if (st == FLASH_REGION_OK) st = flash_region_write(SFAT_JOURNAL_REGION, 0u, rec, sizeof rec);
+    }
+    return (st == FLASH_REGION_OK) ? STOCK_FAT_CLAIMED : STOCK_FAT_IO;
+}
+
+static stock_fat_state_t journal_clear(void)
+{
+    return (flash_region_reset(SFAT_JOURNAL_REGION) == FLASH_REGION_OK) ? STOCK_FAT_CLAIMED : STOCK_FAT_IO;
+}
+
 typedef enum { PLAN_NONE, PLAN_BOTH, PLAN_SECOND } plan_t;
 
 static stock_fat_state_t classify(plan_t *plan, uint32_t *detail)
@@ -183,6 +223,10 @@ static stock_fat_state_t classify(plan_t *plan, uint32_t *detail)
         *plan = PLAN_BOTH;
         return STOCK_FAT_FREE;
     }
+    bool journal = false;
+    st = journal_present(&journal);
+    if (st != STOCK_FAT_CLAIMED) return st;
+    if (!journal) return STOCK_FAT_INCONSISTENT;
     /* Interrupted installs. FAT1 is rebuilt first and in ascending pages, so
      * once its claimed entries are all BAD everything before them is written
      * too, and only FAT2 is left (its copy from FAT1 may have been cut). */
@@ -199,9 +243,8 @@ static stock_fat_state_t classify(plan_t *plan, uint32_t *detail)
 }
 
 /* An empty directory's cluster: "." pointing at this cluster, "..", and
- * nothing else (zeros). Stock's FatFs leaves these behind when an f_mkdir fails
- * after writing the new directory's cluster (unit #2 had three, the FAT calling
- * all of them free): no file's data, so they do not block the claim. */
+ * nothing else (zeros), the FAT calling it free (stock_fat.h): no file's data,
+ * so it does not block the claim. */
 static stock_fat_state_t empty_dir_cluster(flash_region_id_t id, uint32_t off, uint32_t cluster,
                                            bool *empty)
 {
@@ -317,21 +360,31 @@ static stock_fat_state_t rebuild(uint32_t dst, uint32_t src)
 stock_fat_state_t stock_fat_install(uint32_t *detail)
 {
     plan_t plan;
-    stock_fat_state_t st = classify(&plan, detail);
     uint32_t stubs = 0u;
-    if (st == STOCK_FAT_FREE) {
-        st = check_blank(detail, &stubs);
-        if (st != STOCK_FAT_FREE) return st;
-    } else if (st != STOCK_FAT_INTERRUPTED) {
-        if (st == STOCK_FAT_CLAIMED) flash_regions_set_claimed(true);
-        return st;
+    stock_fat_state_t st = classify(&plan, detail);
+    if (st == STOCK_FAT_CLAIMED) {
+        /* already ours; what a cut after the confirm left of the journal goes
+         * (a blank sector is not erased again) */
+        if (journal_clear() != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
+        if (detail != NULL) *detail = 0u;
+        flash_regions_set_claimed(true);
+        return STOCK_FAT_CLAIMED;
     }
+    if (st != STOCK_FAT_FREE && st != STOCK_FAT_INTERRUPTED) return st;
+    /* Every path that writes: the regions hold nothing. They stay locked until
+     * the claim is confirmed, so an interrupted install of ours finds them as
+     * it left them. */
+    st = check_blank(detail, &stubs);
+    if (st != STOCK_FAT_FREE) return st;
+    if (journal_write() != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
     if (plan == PLAN_BOTH) {
         st = rebuild(0u, 1u);
         if (st != STOCK_FAT_CLAIMED) return st;
     }
     st = rebuild(1u, 0u);
     if (st != STOCK_FAT_CLAIMED) return st;
+    if (!stock_fat_confirm()) return STOCK_FAT_INCONSISTENT;
+    if (journal_clear() != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
     if (detail != NULL) *detail = stubs;
-    return stock_fat_confirm() ? STOCK_FAT_CLAIMED : STOCK_FAT_INCONSISTENT;
+    return STOCK_FAT_CLAIMED;
 }

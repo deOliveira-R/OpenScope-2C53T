@@ -302,7 +302,8 @@ void cmd_flash_claim(const char *args)
     if (st == STOCK_FAT_IN_USE) {
         usb_debug_printf(" (cluster %lu)", (unsigned long)detail);
     } else if (st == STOCK_FAT_CLAIMED && args != NULL && args[0] != '\0') {
-        usb_debug_printf(" (%lu empty directory clusters of stock's left in place)", (unsigned long)detail);
+        usb_debug_printf(" (empty directory clusters left in place: %lu; 0 if it was claimed already)",
+                         (unsigned long)detail);
     } else if (st == STOCK_FAT_NOT_BLANK) {
         usb_debug_printf(" (0x%06lX)", (unsigned long)detail);
     }

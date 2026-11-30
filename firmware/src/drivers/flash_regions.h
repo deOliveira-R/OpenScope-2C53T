@@ -120,6 +120,7 @@ typedef enum {
     FLASH_REGION_SETTINGS,     /* append: our saved settings                    */
     FLASH_REGION_SESSION,      /* append: the session snapshot (session_store.h) */
     FLASH_REGION_MODULES,      /* rw: module data assets                        */
+    FLASH_REGION_CLAIMLOG,     /* rw: stock_fat's install journal (one sector)  */
     FLASH_REGION_SESSION_B,    /* log bank: second bank of the session log      */
     FLASH_REGION_LOGO,         /* rw: boot logo image (logo_store.h)            */
     FLASH_REGION_SCRATCH,      /* rw: screenshot gallery slots (gallery_store.h) */

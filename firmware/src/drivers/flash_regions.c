@@ -111,7 +111,12 @@ const flash_region_t flash_region_table[FLASH_REGION_COUNT] = {
      * 320x240 RGB565 image is 153,600 B = 38 sectors; the region is 48 sectors
      * so the header sector and a spare fit. Its first sector went to the
      * session snapshot above. Nothing used modules yet. */
-    [FLASH_REGION_MODULES]  = { "modules",  0xF21000u, 0x04E000u, FLASH_REGION_KIND_RW       },
+    [FLASH_REGION_MODULES]  = { "modules",  0xF21000u, 0x04D000u, FLASH_REGION_KIND_RW       },
+    /* stock_fat's install journal (util/stock_fat.h): the last sector of what
+     * was modules (2026-11-30; the FPGA slot uses its first 128 KB). Present
+     * only while an install of the claim runs, so that only an install of ours
+     * is ever finished from stock's second FAT copy. */
+    [FLASH_REGION_CLAIMLOG] = { "claimlog", 0xF6E000u, 0x001000u, FLASH_REGION_KIND_RW       },
     /* The session log's second bank: the top sector of what was "modules". The
      * sector after the session's first one holds the FPGA slot, so the two
      * banks of this log are not adjacent. See "Append log" below. */
@@ -132,7 +137,7 @@ const flash_region_t flash_region_table[FLASH_REGION_COUNT] = {
  * State
  * ═══════════════════════════════════════════════════════════════════ */
 
-#define FLASH_REGIONS_MAX_TABLE   16u
+#define FLASH_REGIONS_MAX_TABLE   20u
 #define IO_CHUNK                  64u   /* stack budget: usb_dbg task has 2 KB */
 
 static const flash_region_backend_t *g_backend;

@@ -129,6 +129,15 @@ static void add_file(const char *name83, uint32_t first, uint32_t nclus)
 }
 static uint8_t *snap(void) { uint8_t *s = malloc(CHIP); memcpy(s, mem, CHIP); return s; }
 static bool same(const uint8_t *s) { return memcmp(s, mem, CHIP) == 0; }
+/* the same, the install journal's sector aside (a claim is complete before its
+ * journal is erased; the next install erases what a cut left) */
+static bool same_but_journal(const uint8_t *s)
+{
+    const uint32_t j = 0xF6E000u;   /* FLASH_REGION_CLAIMLOG, checked in test_geometry */
+    return memcmp(s, mem, j) == 0 &&
+           memcmp(s + j + FLASH_REGION_SECTOR_SIZE, mem + j + FLASH_REGION_SECTOR_SIZE,
+                  CHIP - j - FLASH_REGION_SECTOR_SIZE) == 0;
+}
 static void counters_reset(void) { ops = erases = programs = 0; }
 
 static uint32_t FIRST, LAST;
@@ -155,6 +164,8 @@ static void test_geometry(void)
     }
     CHECK(end == flash_region_get(FLASH_REGION_FWCACHE)->start, "claimed regions must reach fwcache");
     CHECK(flash_region_get(FLASH_REGION_GALLERY2 + 1)->kind != FLASH_REGION_KIND_CLAIMED, "claim ids end at gallery2");
+    CHECK(flash_region_get(SFAT_JOURNAL_REGION)->start == 0xF6E000u &&
+          flash_region_get(SFAT_JOURNAL_REGION)->kind == FLASH_REGION_KIND_RW, "journal region");
 }
 
 static void test_unclaimed_refuses(void)
@@ -215,7 +226,8 @@ static void install_case(root_kind_t root, bool tail_erased, bool with_file, int
     CHECK(ops == 0 && same(s), "check wrote");
     CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED, "install failed");
     CHECK(flash_regions_claimed(), "install did not confirm");
-    CHECK(erases == SFAT_NUM_FATS * SFAT_SECTORS_PER_FAT, "%u erases, want one per FAT sector", (unsigned)erases);
+    CHECK(erases == SFAT_NUM_FATS * SFAT_SECTORS_PER_FAT + 1u,
+          "%u erases, want one per FAT sector and the journal's", (unsigned)erases);
     check_installed(s);
     uint8_t d[16]; memset(d, 0xA5, sizeof d);
     for (unsigned i = 0; i < 3; i++)
@@ -298,6 +310,37 @@ static void test_refusals(void)
     power_on(); counters_reset(); s = snap();
     CHECK(stock_fat_install(&det) == STOCK_FAT_INCONSISTENT && ops == 0 && same(s), "inconsistent copies"); free(s);
     CHECK(!stock_fat_confirm(), "confirmed an inconsistent FAT");
+    /* stock cut between its own two FAT writes: FAT1 alone records a file. In
+     * the span (its data there too) or below it, no journal of ours: refused,
+     * never "finished" from FAT2 (which would free the file's clusters). */
+    const uint32_t tear_at[2] = { 1500u, 40u };
+    for (unsigned k = 0; k < 2; k++) {
+        make_volume(ROOT_ZERO, false);
+        add_file("SHOT5   BMP", tear_at[k], 3);
+        memcpy(mem + fat_at(1), mem + fat_at(0), SFAT_FAT_BYTES);           /* both have it  */
+        for (uint32_t n = tear_at[k]; n < tear_at[k] + 3u; n++) {           /* FAT2 loses it */
+            uint8_t *f = mem + fat_at(1) + n * 3u / 2u;
+            if (n & 1u) { f[0] &= 0x0Fu; f[1] = 0; } else { f[0] = 0; f[1] &= 0xF0u; }
+        }
+        power_on(); counters_reset(); s = snap();
+        stock_fat_state_t st = stock_fat_install(&det);
+        CHECK(st == STOCK_FAT_INCONSISTENT && ops == 0 && same(s), "stock tear at %u: %s, %u ops",
+              (unsigned)tear_at[k], stock_fat_strstate(st), (unsigned)ops);
+        free(s);
+    }
+    /* a claimed unit with a journal left by a cut after the confirm */
+    make_volume(ROOT_ERASED, true); power_on();
+    CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED, "claim for the stale-journal case");
+    s = snap();
+    {
+        const flash_region_t *j = flash_region_get(SFAT_JOURNAL_REGION);
+        const uint32_t rec[SFAT_JOURNAL_WORDS] = { SFAT_JOURNAL_MAGIC, FIRST, LAST, ~SFAT_JOURNAL_MAGIC };
+        memcpy(mem + j->start, rec, sizeof rec);
+        power_on();
+        CHECK(stock_fat_confirm(), "a stale journal blocked the boot confirm");
+        CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED && det == 0u && same(s), "stale journal not cleared");
+    }
+    free(s);
 }
 
 #define SECTOR_OPS (1u + FLASH_REGION_SECTOR_SIZE / FLASH_REGION_PAGE_SIZE)   /* erase + its pages */
@@ -329,7 +372,7 @@ static void sweep(root_kind_t root, bool tail_erased, bool with_file, const uint
             cuts++;
             if (!none_freed(before)) { CHECK(0, "cut %u/%d freed a used cluster", (unsigned)k, t); bad++; }
             power_on();
-            if (stock_fat_confirm() && !same(ref)) { CHECK(0, "cut %u/%d: confirmed a partial install", (unsigned)k, t); bad++; }
+            if (stock_fat_confirm() && !same_but_journal(ref)) { CHECK(0, "cut %u/%d: confirmed a partial install", (unsigned)k, t); bad++; }
             if (nested && (k % 3u) == 0u) {     /* a second cut in the recovery */
                 counters_reset(); stock_fat_install(NULL); uint32_t rec = ops;
                 for (uint32_t k2 = 0; k2 < rec; k2 += 2u) {

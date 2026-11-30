@@ -43,33 +43,49 @@ static TickType_t s_pace_since;   /* start of the current continuous run (a gap
                                    * longer than a rest starts a new one)   */
 static TickType_t s_pace_last;    /* end of the last operation           */
 
+static bool pace_running(void)
+{
+    return xTaskGetSchedulerState() == taskSCHEDULER_RUNNING;
+}
+
+/* Before an operation: rest if this run has worked for W25Q_PACE_MS. */
 static void w25q_pace(void)
 {
-    if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
+    if (!pace_running()) {
         return;
     }
     const TickType_t now = xTaskGetTickCount(), pace = pdMS_TO_TICKS(W25Q_PACE_MS);
     if ((TickType_t)(now - s_pace_last) > pdMS_TO_TICKS(W25Q_REST_MS)) {
-        s_pace_since = now;                       /* idle since: a new run */
+        s_pace_since = now;                       /* a new run */
     } else if ((TickType_t)(now - s_pace_since) >= pace) {
         vTaskDelay(pdMS_TO_TICKS(W25Q_REST_MS));
         s_pace_since = xTaskGetTickCount();
     }
-    s_pace_last = xTaskGetTickCount();
+}
+
+/* After it: the run goes on while the next one starts within a rest. Stamped
+ * here, not before, so a sector erase (busy-polled, ~45 ms) does not look like
+ * an idle gap to the operation after it. */
+static int w25q_done(int rc)
+{
+    if (pace_running()) {
+        s_pace_last = xTaskGetTickCount();
+    }
+    return rc;
 }
 
 static int w25q_read(void *ctx, uint32_t addr, void *buf, uint32_t len)
 {
     (void)ctx;
     w25q_pace();
-    return (flash_fs_raw_read_bytes(addr, buf, len) == FLASH_FS_OK) ? 0 : -1;
+    return w25q_done((flash_fs_raw_read_bytes(addr, buf, len) == FLASH_FS_OK) ? 0 : -1);
 }
 
 static int w25q_erase_sector(void *ctx, uint32_t addr)
 {
     (void)ctx;
     w25q_pace();
-    return (flash_fs_raw_sector_erase(addr) == FLASH_FS_OK) ? 0 : -1;
+    return w25q_done((flash_fs_raw_sector_erase(addr) == FLASH_FS_OK) ? 0 : -1);
 }
 
 /* The region layer only ever hands us a range inside one 256 B page, which is
@@ -79,7 +95,7 @@ static int w25q_program(void *ctx, uint32_t addr, const void *data, uint32_t len
 {
     (void)ctx;
     w25q_pace();
-    return (flash_fs_raw_program(addr, data, len) == FLASH_FS_OK) ? 0 : -1;
+    return w25q_done((flash_fs_raw_program(addr, data, len) == FLASH_FS_OK) ? 0 : -1);
 }
 
 static const flash_region_backend_t w25q_backend = {

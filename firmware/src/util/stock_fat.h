@@ -18,7 +18,9 @@
  * them frees one, so no file, directory or host over stock's USB Sharing can
  * be given that space. No directory entry is needed, so the root directory is
  * left exactly as it is (on bench unit #2 it is erased flash, 0xFF, read
- * 2026-11-30, though the 2026-04-08 dump listed three directories there). What a mark cannot survive is a reformat of "2:": stock would then
+ * 2026-11-30, though the 2026-04-08 dump listed three directories there; as
+ * FatFs takes only 0x00 and 0xE5 entries as free, stock can probably create
+ * no file there at all, inferred, not tried). What a mark cannot survive is a reformat of "2:": stock would then
  * allocate from 0x209000 upward again, which is why the region table puts the
  * data that is hardest to make again highest.
  *
@@ -31,9 +33,11 @@
  * which refuses unless the boot sector is the geometry below, the two FAT
  * copies agree, every entry of the span is free (0) or already marked, and the
  * newly claimed regions hold nothing: every cluster erased (0xFF), or the
- * cluster of an empty directory ("." pointing at itself, "..", zeros), which
- * stock's FatFs leaves behind when an f_mkdir fails (unit #2 had one at
- * 0xCB2000, cluster 2731).
+ * cluster of an empty directory ("." pointing at itself, "..", zeros) that the
+ * FAT calls free: no file's data. Unit #2 has three (0x210000, 0x220000 and,
+ * in the claimed span, 0xCB2000 = cluster 2731), dated 2020-01-01 (an unset
+ * clock); whether they are the April dump's three directories, orphaned when
+ * that FAT and root were rewritten, or failed f_mkdir calls is not known.
  *
  * POWER CUTS
  * ----------
@@ -44,6 +48,10 @@
  * in use): an interrupted install leaves stock unable to allocate there, never
  * able to allocate over us. stock_fat_install() recognises every interrupted
  * state and finishes it (tests/test_stock_fat.c cuts the power at every step).
+ * It does so only while its journal (one record in our claimlog region, written
+ * before the first FAT erase, erased after the confirm) says the install was
+ * ours: FAT copies that differ without it, e.g. stock cut between its own two
+ * FAT writes, are refused, so a file FAT1 alone records is never taken.
  *
  * Plain C over flash_regions.h: host-tested against the NOR model.
  */
@@ -87,6 +95,11 @@
 /* The claimed span starts at the first CLAIMED region and runs to the end of
  * the volume. */
 #define SFAT_CLAIM_FIRST_REGION FLASH_REGION_FPGACORES
+
+/* The install journal (see POWER CUTS) */
+#define SFAT_JOURNAL_REGION     FLASH_REGION_CLAIMLOG
+#define SFAT_JOURNAL_MAGIC      0x4C434653u   /* "SFCL" little-endian */
+#define SFAT_JOURNAL_WORDS      4u            /* magic, first, last, ~magic */
 
 typedef enum {
     STOCK_FAT_CLAIMED = 0,     /* both copies marked: the span is ours          */
