@@ -6,7 +6,8 @@ firmware records over SPI. Same pins, same PLL, same SPI framing as the capture 
 with the open tools (Yosys, nextpnr-himbaechel, Apicula).
 
 Status: tested in simulation against the firmware's C decoders (`bench/`) and checked on the unit by hand
-(`tools/bus_unit.py`); the firmware has no bus mode for it yet.
+(`tools/bus_unit.py`). In the firmware: the generated protocol header and the record parser (`src/dsp/bus_rec.c`,
+host-tested on the bench's words); no bus mode yet.
 
 ## What the core does
 
@@ -53,6 +54,8 @@ The protocol is specified in the header of `rtl/bus_cmd.sv`; every number is in 
 | `pins.cst`, `clocks.sdc` | The capture core's, unchanged (every input with `PCI_CLAMP=OFF`). |
 | `build.sh` | Synthesis, place and route, pack: `build/top.fs`. |
 | `bench/` | The test bench: the RTL and the firmware's C decoders against a truth (see `bench/README.md`). |
+| `tools/gen_c_header.py` | `firmware/src/drivers/fpga_bus_regs.h` from `rtl/bus_pkg.sv` (`make test-bus-regs-header` fails when they disagree). |
+| `bench/c_fixture.py` | `firmware/tests/bus_rec_fixture.h`: FIFO words and their records from a bench run, for the firmware's record parser (`make test-bus-rec`). |
 | `tools/io_same.py` | Compares the I/O of two placed designs: a design for this board must match the capture core's pins. |
 | `tools/bus_unit.py` | The core on the unit through the shell's raw SPI commands: identity, a forced waveform, a UART test. |
 

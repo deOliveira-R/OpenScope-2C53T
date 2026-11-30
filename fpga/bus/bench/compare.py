@@ -47,7 +47,7 @@ def rtl_records(path):
         h = words[i]; typ, n = h >> 12, (h >> 8) & 0xF
         if n < K['REC_HDR_W'] or i + n > len(words): recs.append(dict(bad=h)); break
         ts = words[i + 1] | (words[i + 2] << 16)
-        recs.append(dict(typ=typ, flags=h & 0x7F, ovr=(h >> K['F_OVR']) & 1, t_ps=((ts - ts0) % (1 << K['TS_W'])) * NS_PER_CLK * 1000,
+        recs.append(dict(typ=typ, flags=h & 0x7F, ovr=(h >> K['F_OVR']) & 1, ts=ts, t_ps=((ts - ts0) % (1 << K['TS_W'])) * NS_PER_CLK * 1000,
                          pay=words[i + 3:i + n]))
         i += n
     return recs, ended, dict(cut=cut, errors=errors, starts=starts + [len(words)], ident=ident, ts0=ts0)
