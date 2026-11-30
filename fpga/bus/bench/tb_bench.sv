@@ -86,6 +86,18 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
       spi_busy = 0;
     end
   endtask
+  // The newest waveform sample's time (bus_pkg ST_I_WTS) after every stored sample, against the testbench's own count
+  // of the core's clocks (its timestamp, the carry taken at once): at the low half's wrap a time made of the two
+  // registered halves as they stand would be 65536 clocks low. First mismatch: an "error wts" line.
+  longint nclk = 0;
+  always @(posedge dut.clk) nclk <= nclk + 1;
+  reg [31:0] wts_want = 0; reg wts_check = 0, wts_bad = 0;
+  always @(negedge dut.clk) begin
+    if (wts_check && !wts_bad && dut.wts !== wts_want) begin
+      wts_bad = 1; $fdisplay(fo, "error wts %0d want %0d", dut.wts, wts_want);
+    end
+    wts_check = dut.wwe; wts_want = 32'(nclk);                // a sample stored at the next edge: its clock's time
+  end
   integer ts_on_a = -1;                                // +ts_on_a=SH: converter A carries the core's timestamp >> SH (each
   always @(negedge dut.clk) if (ts_on_a >= 0) a = 8'(dut.ts >> ts_on_a);   // waveform sample names its own time)
   task automatic drain;                                // op 11: count, then that many words

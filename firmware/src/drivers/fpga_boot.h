@@ -81,6 +81,8 @@ typedef struct {
     volatile uint32_t upload_len;  /* design bytes the last upload had to send */
     volatile uint8_t  upload_result;  /* a fpga_upload_result_t */
     volatile uint8_t  core_ident[CORE_IDENT_REPLY_LEN];  /* reply to op E2 after a load of our core (all 0: not asked) */
+    volatile uint32_t core_loads;  /* designs uploaded and identified since power-on: a driver takes a core as its own
+                                    * once per load, whoever loaded it (fpga_bus.c) */
     volatile uint8_t  scope_status[4];  /* reply to op 03 after the upload */
     volatile uint8_t  cfg_status_reg[4];  /* configuration STATUS register (0x41) after the upload, as clocked.
                                             * Bits: 0 CRC error, 1 bad command, 2 ID verify failed,

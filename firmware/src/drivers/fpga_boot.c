@@ -262,6 +262,7 @@ bb_restore_pins:
             acq_core_ok_set(capture);
             core_kind = capture ? FPGA_CORE_CAPTURE
                       : (acq_design_ours && bus_ident_parse(r).valid) ? FPGA_CORE_BUS : FPGA_CORE_NONE;
+            fboot.core_loads++;
         }
     }
     fpga_reconcile_timebase_after_arm();

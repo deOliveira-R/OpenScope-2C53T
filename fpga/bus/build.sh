@@ -2,11 +2,11 @@
 # Bus analyser core for the FNIRSI 2C53T: open flow (Yosys, nextpnr-himbaechel, Apicula) -> build/top.fs
 #   sh build.sh            build (the test bench is bench/, see bench/README.md)
 # Tools are taken from PATH unless YOSYS, NEXTPNR, GOWIN_PACK or IVERILOG say otherwise. FREQ = the target in MHz.
-# SEED = nextpnr's placement seed. Measured (this flow over seeds 1..32, FIFO_BLOCKS=1, 2026-11-30, with the CAN match:
-# 1872 LUT4 of 2304): clk 117.3..138.2 MHz, 24 of 32 pass (the failing seeds' worst paths are older ones, rec_wr and
-# can_rx, crowded at 81 % LUT); the default 1 has the largest margin (138.20 / 81.20 MHz: 10.6 %). Before the CAN
-# match (1606 LUT4): 31 of 32, best 144.4. FIFO_BLOCKS=2 (the 2048-word FIFO): 16 of 16 seeds 1..16 pass, the best
-# seed 12 (138.72 MHz); pick its own seed. A build that misses 125 / 62.5 MHz fails.
+# SEED = nextpnr's placement seed. Measured (this flow over seeds 1..32, FIFO_BLOCKS=1, 2026-11-30, build B1 with the CAN
+# match: 1878 LUT4 of 2304): clk 114.9..138.8 MHz, 28 of 32 pass (the failing seeds' worst paths are can_rx's ID
+# register, crowded at 81 % LUT); the default 16 has the largest margin (138.79 / 83.22 MHz: 11.0 %). Before the CAN
+# match (1606 LUT4): 31 of 32, best 144.4. FIFO_BLOCKS=2 (the 2048-word FIFO): pick its own seed (README). A build
+# that misses 125 / 62.5 MHz fails.
 # Synthesis: synth_gowin -nowidelut with its LUT mapping (abc9 -maxlut 4 -W 500); nextpnr with ff_sel.
 # Tools: as ../core/README.md (nextpnr gw1n2-alusel 52c8e5fb, Apicula gw1n2-dff6 2bd7915, Yosys 0.71).
 cd "$(dirname "$0")" || exit 1
@@ -18,7 +18,7 @@ MAP_LUTS="sort; read_verilog -icells -lib -specify +/abc9_model.v; abc9 -maxlut 
 ${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < rtl/files.f); chparam -set FIFO_BLOCKS ${FIFO_BLOCKS:-1} top; $SYN -run begin:map_luts; $MAP_LUTS; $SYN -run map_cells: -json build/top.json" > build/yosys.log 2>&1 \
   || { echo "FAIL yosys"; tail -5 build/yosys.log; exit 1; }
 ${NEXTPNR:-nextpnr-himbaechel} --device GW1N-UV2QN48C7/I6 --vopt family=GW1N-2 --vopt cst=build/pins_open.cst --vopt ff_sel \
-  --freq ${FREQ:-125} --seed ${SEED:-1} --sdc clocks.sdc --json build/top.json --write build/pnr.json > build/pnr.log 2>&1 \
+  --freq ${FREQ:-125} --seed ${SEED:-16} --sdc clocks.sdc --json build/top.json --write build/pnr.json > build/pnr.log 2>&1 \
   || { echo "FAIL nextpnr"; grep -iE 'error' build/pnr.log | head -5; exit 1; }
 # a constraint that names a net which no longer exists is silently dropped: refuse that
 if grep -q "matched no objects" build/pnr.log; then echo "FAIL clocks.sdc names a net that does not exist:"; grep "matched no objects" build/pnr.log; exit 1; fi

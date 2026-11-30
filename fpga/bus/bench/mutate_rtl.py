@@ -78,8 +78,14 @@ MUTATIONS = [
     ('cm_mis_kept', 'rtl/can_match.sv', "if (sof) begin mis <= 1'b0; nbyte <= 4'd0; end", "if (sof) begin nbyte <= 4'd0; end",
      'can_match_data', 'can_match_id_std'),
                  # a data mismatch not cleared at the next SOF: every frame after a miss misses too
-    ('wts_running', 'rtl/top.sv', 'always_ff @(posedge clk) if (wwe) wts <= ts;', 'always_ff @(posedge clk) wts <= ts;', 'wave_rec_sh0', None),
+    ('wts_running', 'rtl/top.sv', 'always_ff @(posedge clk) if (wwe) wts <= {ts_hi_now, ts_lo};',
+     'always_ff @(posedge clk) wts <= {ts_hi_now, ts_lo};', 'wave_rec_sh0', None),
                  # E0's time runs on after the capture is held: it no longer names the newest sample
+    ('wts_halves', 'rtl/top.sv', 'if (wwe) wts <= {ts_hi_now, ts_lo};', 'if (wwe) wts <= ts;', 'wave_rec_sh0', 'wave_rec_sh3'),
+                 # the two registered halves as they stand: 65536 clocks low as the low half wraps (shift 0 stores then)
+    ('cm_commit_kept', 'rtl/can_match.sv', "else if (wr && addr >= bus_pkg::REG_CAN_M_ID) pend <= 1'b0;", '',
+     'can_match_supersede', 'can_match_commit'),
+                 # a pending commit survives a new filter's writes: a SOF among them takes a mix of the two
     ('block_stuck', 'rtl/top.sv', 'rsel <= rp[FAW-1];', "rsel <= 1'b0;", 'fifo2_dense_spi', None),
                  # FIFO_BLOCKS = 2: the read side always takes the first block's words
 ]

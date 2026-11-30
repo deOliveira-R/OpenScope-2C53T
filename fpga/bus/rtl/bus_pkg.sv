@@ -145,7 +145,9 @@ package bus_pkg;
   //   M_ERR_CLEAN takes only frames with no error flag (with kinds as well: nothing).
   // Reset: every mask 0, M_ERR 0: every frame matches. The registers are a staging copy: a write to REG_CAN_M_ERR
   // (the firmware writes it last) commits them all, and they take effect at the next SOF (at once while CAN is off),
-  // so the match can change while the bus runs (stepping through IDs) without a frame seeing half of it.
+  // so the match can change while the bus runs (stepping through IDs) without a frame seeing half of it. A write to
+  // any other REG_CAN_M_* before that SOF drops the commit: the filter being written replaces it (a second step
+  // before the first took effect), and nothing takes effect until its own REG_CAN_M_ERR.
   localparam logic [5:0] REG_CAN_M_ERR = 6'h27; // bits 3:0: error kinds (F_CAN_STUFF .. F_CAN_ACK), bit 4: CLEAN; commits
   localparam logic [5:0] REG_CAN_M_ID  = 6'h28; // 4 bytes, low byte first (0x28 = bits 7:0 .. 0x2B = bits 30:24)
   localparam logic [5:0] REG_CAN_M_IDM = 6'h2C; // 4 bytes, the ID word's mask

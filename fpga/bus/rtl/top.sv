@@ -160,8 +160,11 @@ module top #(
   end
   wave_cap u_wave (.clk(clk), .tick(wtick), .fire(wtrig), .restart(rearm_ev || wave_new || rst), .force_ev(force_ev),
                    .we(wwe), .wp(wwp), .st(wst), .forced(wforced));
-  logic [TSW-1:0] wts = '0;                             // the newest sample's time (bus_pkg ST_I_WTS): still once held
-  always_ff @(posedge clk) if (wwe) wts <= ts;
+  // the newest sample's time (bus_pkg ST_I_WTS): still once held. Taken whole in one clock: the high half the low half
+  // goes with is ts_hi + ts_cy (ts_hi takes the carry one clock late, so {ts_hi, ts_lo} is 65536 low as ts_lo wraps)
+  logic [TSW-1:0] wts = '0;
+  wire  [TSH-1:0] ts_hi_now = ts_hi + ts_cy;
+  always_ff @(posedge clk) if (wwe) wts <= {ts_hi_now, ts_lo};
 
   // ---------------- SCLK side
   wire [2:0] bit_i; wire [3:0] byte_i, tx_byte_i; wire [7:0] rx_byte, tx_byte;

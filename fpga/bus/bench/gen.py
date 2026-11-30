@@ -978,6 +978,26 @@ def can_match_commit():
     c.update(rtl_only=True)                          # the C decoder has no match
     return with_ops(c, ops)
 
+CAN_SUPERSEDE_LEAD_PS = 15_000_000   # the second filter's writes start this long before the next SOF: they run across
+                                     # it (25 writes, ~0.7 us each), after the first filter's commit is pending
+
+def can_match_supersede():
+    """a commit not yet taken, then a new filter written across the next SOF: the new filter's first byte drops the
+    pending commit (bus_pkg REG_CAN_M_ERR), so that frame keeps the old filter; the new one takes effect after its own
+    commit. Filters: F0 = X (set up), F1 = Y (written and committed inside frame 1), F2 = Z (written from 15 us before
+    frame 2's SOF, committed inside frame 3). Frames 0-3 by F0, 4-5 by F2; F1 never."""
+    x, y, z = 0x0A5, 0x15A, 0x2C3
+    f0, f1, f2 = (match_filter(id=i, idm=MW_ID_STD) for i in (x, y, z))
+    c = can_case('can_match_supersede', 500000, [fr(i, 8) for i in (x, y, x, z, z, x)], match=f0)
+    tr = c['truth']; bt = 1e12 / 500000
+    for k, t in enumerate(tr): t['match'] = can_truth_match(f0 if k <= 3 else f2, t)
+    r1, r2 = can_match_regs(f1), can_match_regs(f2)
+    ops = [(tr[1]['t_ps'] + CAN_COMMIT_AFTER_BITS * bt, 1, r, v) for _, r, v, _ in r1]
+    ops += [(tr[2]['t_ps'] - CAN_SUPERSEDE_LEAD_PS, 1, r, v) for _, r, v, _ in r2[:-1]]
+    ops.append((tr[3]['t_ps'] + CAN_COMMIT_AFTER_BITS * bt, 1, r2[-1][1], r2[-1][2]))
+    c.update(rtl_only=True)
+    return with_ops(c, ops)
+
 CASES = {
     'wave_rec_sh3': wave_rec,
     'wave_rec_sh0': lambda: wave_uart_trig('wave_rec_sh0', 0, 'WTRIG_REC', 'rec', b'\x5a\x96'),
@@ -1008,6 +1028,7 @@ CASES = {
     'can_match_errors': can_match_errors,
     'can_match_clean': can_match_clean,
     'can_match_commit': can_match_commit,
+    'can_match_supersede': can_match_supersede,
     'wave_force': wave_force,
     'wave_force_then_event': wave_force_then_event,
     'wave_write_discards': wave_write_discards,

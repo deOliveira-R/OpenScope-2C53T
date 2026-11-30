@@ -132,8 +132,28 @@ static bool level(uint8_t ch, bus_level_t *out)
     return held && out->ok;
 }
 
+/* Take the loaded bus core as this driver's: its FIFO depth and tag, an empty ring and parser, no configuration.
+ * Once per load (fboot.core_loads), whoever loaded it: `bus on` here, or scripts/fpga_put.py --load through the
+ * shell (before, a core loaded that way was never taken: depth 0, every count refused). In the acquisition task,
+ * which owns this state, before any request. */
+static uint32_t adopted_load;
+static void adopt_if_new(void)
+{
+    if (adopted_load == fboot.core_loads) return;
+    uint8_t r[BUS_IDENT_REPLY_LEN];
+    for (unsigned i = 0; i < BUS_IDENT_REPLY_LEN; i++) r[i] = fboot.core_ident[i];
+    const bus_ident_t id = bus_ident_parse(r);
+    memset(&st, 0, sizeof st);
+    st.depth = (uint16_t)(1u << id.depth_log2); st.tag = id.tag;
+    ring_head = ring_tail = 0;
+    cfg_n = 0;
+    bus_rec_init(&parser);
+    adopted_load = fboot.core_loads;
+}
+
 void fpga_bus_service(void)
 {
+    adopt_if_new();
     switch (req) {
     case REQ_APPLY:
         memcpy(cfg_regs, req_regs, sizeof cfg_regs); cfg_n = req_n;
@@ -181,17 +201,7 @@ bool fpga_bus_enter(const char **why)
     if (fslot_verify(&info, slot_tick) != FSLOT_OK) { *why = "no valid design in the flash slot (scripts/fpga_put.py)"; return false; }
     fpga_reload_report_t rep;
     const fpga_reload_status_t rs = fpga_reload(slot_payload, NULL, info.len, &rep);
-    if (rs == FPGA_RELOAD_OK && fpga_core_kind() == FPGA_CORE_BUS) {
-        uint8_t r[BUS_IDENT_REPLY_LEN];
-        for (unsigned i = 0; i < BUS_IDENT_REPLY_LEN; i++) r[i] = fboot.core_ident[i];
-        const bus_ident_t id = bus_ident_parse(r);
-        memset(&st, 0, sizeof st);
-        st.depth = (uint16_t)(1u << id.depth_log2); st.tag = id.tag;
-        ring_head = ring_tail = 0;
-        cfg_n = 0;
-        bus_rec_init(&parser);
-        return true;
-    }
+    if (rs == FPGA_RELOAD_OK && fpga_core_kind() == FPGA_CORE_BUS) return true;   /* fpga_bus_service adopts it */
     *why = (rs != FPGA_RELOAD_OK) ? "the slot's design did not load" : "the slot's design is not the bus core";
     if (rs != FPGA_RELOAD_NOT_EMPTY) (void)fpga_reload(NULL, NULL, 0, &rep);   /* the capture core back */
     return false;

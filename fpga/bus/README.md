@@ -77,11 +77,11 @@ The simulation models of the vendor cells are the capture core's (`../core/sim/c
     sh build.sh
 
 Tools as `../core/README.md` (nextpnr `deOliveira-R/nextpnr` `gw1n2-alusel` `52c8e5fb` with `--vopt ff_sel`, Apicula
-`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B1 (the CAN match): seed 1, the largest margin over
-seeds 1..32 (24 of them pass): clk 138.20 MHz against 125, SCLK 81.20 against 62.5; 1872 LUT4, 492 ALU, 1490 DFF, 3 of 4
-block RAMs. `build/top.fs` has sha256 `9f087e5e546259e7589696a76f1f93c64785b3e49cfea2bc09680abd5506b524` (74,678-byte
-stream); a rebuild is bit-identical. The build fails if either clock is missed. (B0, before the match: 1606 LUT4, 31 of
-32 seeds, seed 29 at 144.36 MHz.)
+`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B1 (the CAN match): seed 16, the largest margin over seeds 1..32 (28 of them pass): clk 138.79 MHz against 125,
+SCLK 83.22 against 62.5; 1878 LUT4, 498 ALU, 1490 DFF, 3 of 4 block RAMs. `build/top.fs` has sha256
+`7b464101dea2cc39b45a46282153495f785d920173ff6e57ba4a1b30124f681f` (74,678-byte stream); a rebuild is bit-identical. The
+build fails if either clock is missed. FIFO_BLOCKS=2: 10 of seeds 1..16 pass, the best seed 7 (132.01 MHz). (B0,
+before the match: 1606 LUT4, 31 of 32 seeds, seed 29 at 144.36 MHz.)
 
 ## On the unit
 
@@ -110,13 +110,23 @@ The CAN match on the same bus (build B1, `can ... match ID [ext] [dN=VV/MM]`): s
 low nibble 0 (1 frame in 16); extended 0x18DAF110; and on CANH (`inv`) the other node's 0x4B0 with byte 0 = 0x80: each
 time every record's F_CAN_MATCH agreed with the filter (0 of 106-107 frames wrong), the waveform was held by a match,
 and the matching frame's SOF timestamp placed on the trace by E0's time fell on the line's recessive-to-dominant edge
-(CANL 185 -> 152, CANH 185 -> 202).
+(CANL 185 -> 152, CANH 185 -> 202). Measured at a waveform shift of 0 (`can ... trig sh=0`, 8 ns a sample): a SOF
+timestamp is 10 clocks after the line's edge on CANL at thresholds 166-170 (the bench's 9 clocks of the decoder, + 3 of
+`REG_GLITCH` 3, - the 2 the waveform stores a sample late) and 14 on CANH at 191-196 (its slower edge crosses
+thresholds near the dominant level later than the mid level the measurement takes). Placing fields on the trace from
+the records is therefore good to a few clocks plus the edge's slope through the thresholds.
+The firmware driver (`bus on; bus level A; bus can A 500000; ...`) on B1: 2546 records in 5 s, none lost, no bad
+words, no resyncs; also when the core was loaded outside the driver (`fpga reload slot`, which the driver did not
+take before: it now takes a bus core once per load, `fpga_boot`'s `core_loads`).
 
 ## Open
 
 - A 5-baud address with bit 0 low gives no address record (see `bench/README.md`).
 - The minimum sample-tick shift and CAN prescaler are not enforced (CAN needs a time quantum of
   `CAN_TQ_MIN_CLKS` clocks or more).
-- Timing margin: 24 of 32 seeds since the CAN match (81 % of the LUTs); the failing seeds' worst paths are older ones
-  (rec_wr, can_rx), crowded rather than new.
+- Timing margin: 28 of 32 seeds since the CAN match (81 % of the LUTs); the failing seeds' worst paths are older ones
+  (can_rx's identifier register), crowded rather than new.
+- The match fires at the frame's end with 512 samples before it: a whole 8-byte frame at 500 kbit/s needs a sample
+  every 512 ns (4 a bit); a finer waveform shows the frame's end only. A deeper waveform (a CAN family core) is the way
+  to both.
 - The firmware does not drive the CAN match yet (its registers are in `fpga_bus_regs.h`).

@@ -47,6 +47,8 @@ module can_match (
   end
   always_ff @(posedge clk) begin
     if (wr && addr == bus_pkg::REG_CAN_M_ERR) pend <= 1'b1;
+    else if (wr && addr >= bus_pkg::REG_CAN_M_ID) pend <= 1'b0;   // a new filter's bytes: a commit not yet taken is
+                                                                  // dropped (else a SOF among them takes half of it)
     else if (pend && (sof || !en_can)) begin
       pend <= 1'b0; a_id <= s_id; a_idm <= s_idm; a_d <= s_d; a_dm <= s_dm; a_err <= s_err;
     end
