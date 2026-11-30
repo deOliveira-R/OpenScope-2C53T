@@ -54,6 +54,12 @@ typedef struct {
 fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
                                  fpga_reload_report_t *rep);
 
+/* Which of our cores the FPGA holds, from its answer to E2 after the last upload (fpga_bitbang_config_sequence, at
+ * boot and in fpga_reload): the acquisition reads a capture core (fpga_acq.c), the bus driver a bus core
+ * (fpga_bus.c); anything else (an empty part, a design that is not ours, an incomplete core) is neither. */
+typedef enum { FPGA_CORE_NONE = 0, FPGA_CORE_CAPTURE, FPGA_CORE_BUS } fpga_core_kind_t;
+fpga_core_kind_t fpga_core_kind(void);
+
 /* Name of the slot design the boot upload sent, or NULL when it sent the
  * compiled-in design. */
 const char *fpga_boot_design(void);

@@ -10,6 +10,13 @@
 #include "fpga_internal.h"
 #include "fpga_bitstream_core.h"
 #include "watchdog.h"            /* watchdog_boot_feed between the upload's stages */
+#include "../dsp/bus_ident.h"    /* the bus core's answer to E2 */
+
+_Static_assert(BUS_IDENT_REPLY_LEN == CORE_IDENT_REPLY_LEN, "both cores answer E2 with the same nine bytes");
+
+/* Which core the last upload left in the FPGA (fpga_boot.h) */
+static volatile fpga_core_kind_t core_kind = FPGA_CORE_NONE;
+fpga_core_kind_t fpga_core_kind(void) { return core_kind; }
 
 fpga_boot_state_t fboot;
 
@@ -197,6 +204,7 @@ bb_restore_pins:
         if (bb_outcome == 2) {               /* the FPGA is empty now */
             acq_design_ours = false;
             acq_core_ok_set(false);
+            core_kind = FPGA_CORE_NONE;
             acq_edge_reg = 0x00;
         }
         if (sched_running && acq_task_handle) vTaskResume(acq_task_handle);
@@ -247,10 +255,13 @@ bb_restore_pins:
                 fboot.core_ident[i] = spi3_xfer(0xFF);
             SPI3_CS_DEASSERT();
         }
-        {   /* only our core, identified and complete, is acquired from */
+        {   /* only our core, identified and complete, is acquired from; our bus core is the bus driver's */
             uint8_t r[CORE_IDENT_REPLY_LEN];
             for (unsigned i = 0; i < CORE_IDENT_REPLY_LEN; i++) r[i] = fboot.core_ident[i];
-            acq_core_ok_set(core_ident_usable(acq_design_ours, r));
+            const bool capture = core_ident_usable(acq_design_ours, r);
+            acq_core_ok_set(capture);
+            core_kind = capture ? FPGA_CORE_CAPTURE
+                      : (acq_design_ours && bus_ident_parse(r).valid) ? FPGA_CORE_BUS : FPGA_CORE_NONE;
         }
     }
     fpga_reconcile_timebase_after_arm();

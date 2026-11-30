@@ -89,6 +89,10 @@ C_SOURCES += src/drivers/battery_gauge.c
 C_SOURCES += src/drivers/fpga.c
 C_SOURCES += src/drivers/fpga_boot.c
 C_SOURCES += src/drivers/fpga_acq.c
+C_SOURCES += src/drivers/fpga_bus.c
+C_SOURCES += src/dsp/bus_rec.c
+C_SOURCES += src/dsp/bus_cfg.c
+C_SOURCES += src/dsp/bus_level.c
 C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
 C_SOURCES += src/drivers/fpga_bitstream_core.c
@@ -1666,6 +1670,23 @@ $(BUILD_DIR)/test_bus_rec: tests/test_bus_rec.c tests/bus_rec_fixture.h src/dsp/
 .PHONY: test-bus-rec
 test-bus-rec: $(BUILD_DIR)/test_bus_rec
 	$(BUILD_DIR)/test_bus_rec
+
+# A bus configuration -> the bus core's register writes (dsp/bus_cfg.c), against the registers the bus core's bench
+# writes for the same settings (tests/bus_cfg_fixture.h, made by fpga/bus/bench/c_cfg_fixture.py).
+$(BUILD_DIR)/test_bus_cfg: tests/test_bus_cfg.c tests/bus_cfg_fixture.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/bus_cfg.c -o $@
+
+.PHONY: test-bus-cfg
+test-bus-cfg: $(BUILD_DIR)/test_bus_cfg
+	$(BUILD_DIR)/test_bus_cfg
+
+# A bus line's levels and thresholds from a capture (dsp/bus_level.c), the bus core's identity (dsp/bus_ident.h).
+$(BUILD_DIR)/test_bus_level: tests/test_bus_level.c src/dsp/bus_level.c src/dsp/bus_level.h src/dsp/bus_ident.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_level.c -o $@
+
+.PHONY: test-bus-level
+test-bus-level: $(BUILD_DIR)/test_bus_level
+	$(BUILD_DIR)/test_bus_level
 
 # drivers/fpga_core_regs.h must be what the capture core's package generates (fpga/core/rtl/core_pkg.sv).
 .PHONY: test-core-regs-header

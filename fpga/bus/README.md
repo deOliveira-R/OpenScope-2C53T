@@ -6,8 +6,11 @@ firmware records over SPI. Same pins, same PLL, same SPI framing as the capture 
 with the open tools (Yosys, nextpnr-himbaechel, Apicula).
 
 Status: tested in simulation against the firmware's C decoders (`bench/`) and checked on the unit by hand
-(`tools/bus_unit.py`). In the firmware: the generated protocol header and the record parser (`src/dsp/bus_rec.c`,
-host-tested on the bench's words); no bus mode yet.
+(`tools/bus_unit.py`). In the firmware: the generated protocol header, the record parser (`src/dsp/bus_rec.c`, host-tested on
+the bench's words), the register builder (`src/dsp/bus_cfg.c`, host-tested against the bench's case builders), the
+levels of a line (`src/dsp/bus_level.c`), and the driver (`src/drivers/fpga_bus.c`): the bench shell's `bus` command
+loads this core from the flash slot, measures a line's levels, configures a decoder, empties the FIFO every 1 ms and
+keeps the records in a ring (`bus read`, `bus stat`). No instrument or screen yet.
 
 ## What the core does
 
@@ -73,7 +76,9 @@ bit-identical. The build fails if either clock is missed.
 
 ## On the unit
 
-    python3 scripts/fpga_put.py fpga/bus/build/top.fs --name bus --load    # into the flash slot (boot off), then load it
+    python3 scripts/fpga_put.py fpga/bus/build/top.fs --name bus           # into the flash slot (boot off)
+    # then in the firmware's shell: bus on; bus level A; bus can A 500000; bus read 50; bus stat; bus off
+    # or by hand, without the driver (fpga_put.py ... --load, then):
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py ident
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py wave
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py uart A 2000 160 176 edge

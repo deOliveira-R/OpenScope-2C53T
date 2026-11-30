@@ -72,6 +72,7 @@ void cmd_fpga_diag_clear(void);
 void cmd_fpga_configbb(void);
 void cmd_fpga_slot(const char *args);
 void cmd_fpga_reload(const char *args);
+void cmd_bus(const char *args);          /* shell_bus.c: the bus analyser core (fpga_bus.h) */
 void cmd_fpga_meter_reinit(const char *args);
 void cmd_spi3_read(const char *args);
 void cmd_spi3_frame(void);
@@ -124,6 +125,9 @@ void cmd_spi3_seq(const char *args);
           "fpga selftest                   Precondition table: SPI3 clk, IDCODE anchor,\r\n" "                                USART2 state, every driven pin's mode+level\r\n"), \
     CMD_A("fpga slot", cmd_fpga_slot, 0, \
           "fpga slot [info|put <len> <crc32hex> <name> [force]|data <off> <hex>|pos|end|boot on|off|clear]\r\n" "                                FPGA design stored on the flash (scripts/fpga_put.py)\r\n"), \
+    CMD_A("bus", cmd_bus, 0, \
+          "bus on|off|stop|stat|read [n]   Bus analyser core: load it (flash slot) | the capture core again\r\n" \
+          "bus uart|kline|can|spi|i2c A|B ...  Configure a decoder (see shell_bus.c); bus level|th A|B ...\r\n"), \
     CMD_A("fpga reload", cmd_fpga_reload, 0, \
           "fpga reload [builtin|slot]      Power-cycle the FPGA (PC6) and load a design, no unit power cycle\r\n"), \
     CMD_V("fpga configbb", cmd_fpga_configbb, SC_EXACT, \

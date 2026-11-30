@@ -8,6 +8,8 @@
  */
 
 #include "fpga_internal.h"
+#include "fpga_boot.h"               /* fpga_core_kind */
+#include "fpga_bus.h"                /* the bus core's turn in the loop */
 
 fpga_acq_state_t acq;
 
@@ -972,6 +974,13 @@ void fpga_acq_task(void *pv)
         if (acq_pause_req) {
             acq_pause_ack = true;
             vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+
+        /* The bus analyser core (Bus mode): its driver's turn, not acquisition (fpga_bus.h). */
+        if (fpga_core_kind() == FPGA_CORE_BUS) {
+            was_holding = true;
+            fpga_bus_service();
             continue;
         }
 

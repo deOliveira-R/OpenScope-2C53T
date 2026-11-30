@@ -1,0 +1,56 @@
+/* A bus decoder's configuration -> the register writes of OpenScope's bus analyser core (fpga/bus), in the order
+ * the core's switching contract asks (fpga/bus/rtl/bus_pkg.sv, REG_EN): REG_EN = 0, the bus's registers, REG_EN.
+ * Thresholds are not here (they come from the signal: bus_level.h). Pure, host tested against the bus core's bench
+ * (tests/test_bus_cfg.c: the registers its cases write for the same settings). */
+#ifndef BUS_CFG_H
+#define BUS_CFG_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "fpga_bus_regs.h"
+
+typedef enum {
+    BUS_PROTO_UART = 1,   /* one UART on converter ch */
+    BUS_PROTO_UART2,      /* two UARTs: A at rate, B at rate_b */
+    BUS_PROTO_KLINE,      /* UART A on converter ch, with the K-line wake-up detector */
+    BUS_PROTO_SPI,        /* SCK on converter ch, data on the other */
+    BUS_PROTO_I2C,        /* SCL on converter ch, SDA on the other */
+    BUS_PROTO_CAN,        /* CAN on converter ch */
+} bus_proto_t;
+
+typedef enum { BUS_PARITY_NONE = 0, BUS_PARITY_ODD, BUS_PARITY_EVEN } bus_parity_t;
+
+typedef struct {
+    bus_proto_t  proto;
+    uint8_t      ch;          /* 0 = converter A, 1 = B */
+    uint8_t      sen_sh;      /* the decoders' sample tick: 2^sen_sh core clocks */
+    uint32_t     rate;        /* bit/s: UART, K-line, CAN */
+    uint32_t     rate_b;      /* BUS_PROTO_UART2: UART B's */
+    bus_parity_t parity;      /* UART */
+    uint8_t      data_bits;   /* UART: 8 or 7 */
+    bool         at_edge;     /* UART: start at the next falling edge, not after an idle frame */
+    uint8_t      spi_mode;    /* SPI: bit 1 = CPOL, bit 0 = CPHA */
+    bool         spi_lsb;     /* SPI: least significant bit first */
+    uint32_t     spi_gap_ns;  /* SPI: SCK still this long ends a frame */
+    uint8_t      i2c_glitch;  /* I2C: front-end glitch filter on both inputs, clocks */
+    bool         inv;         /* the bus's converter inverted after the threshold (CAN on CANH) */
+} bus_cfg_t;
+
+typedef struct { uint8_t reg, val; } bus_regw_t;
+
+/* CAN bit timing: BUS_CAN_TQ_PER_BIT time quanta (1 + SEG1 + SEG2), sample point at (1 + SEG1) / BUS_CAN_TQ_PER_BIT */
+#define BUS_CAN_TQ_PER_BIT  25u
+#define BUS_CAN_SEG1_TQ     16u    /* sample point 68 % */
+#define BUS_CAN_SEG2_TQ      8u
+#define BUS_CAN_SJW_TQ       4u
+
+#define BUS_CFG_REGS_MAX    16u
+
+/* The writes for c into out[] (BUS_CFG_REGS_MAX at most); the count, or 0 with *why set when the core cannot do it
+ * (a rate the timer cannot hold, a CAN rate with no whole time quantum, ...). */
+unsigned bus_cfg_regs(const bus_cfg_t *c, bus_regw_t *out, const char **why);
+
+/* round(num / den), halves to even (as the bench's Python does) */
+uint64_t bus_cfg_div_round(uint64_t num, uint64_t den);
+
+#endif

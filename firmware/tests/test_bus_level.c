@@ -1,0 +1,76 @@
+/* dsp/bus_level.c and dsp/bus_ident.h: the levels and thresholds of a bus line from a capture (the shapes of the
+ * captures taken on the unit), and the bus core's identity reply. */
+#include <stdio.h>
+#include <string.h>
+#include "bus_level.h"
+#include "bus_ident.h"
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
+
+#define N 1024u
+static uint8_t buf[2u * N];
+
+/* idle at a +/- 1 code, other at b +/- 1 for n_other samples spread over the capture, edges between */
+static void line(uint8_t *out, uint32_t stride, unsigned a, unsigned b, unsigned n_other)
+{
+    for (uint32_t i = 0; i < N; i++) out[i * stride] = (uint8_t)(a + (i % 3u) - 1u);
+    for (uint32_t k = 0; k < n_other; k++) {
+        const uint32_t i = (k * 7u) % N;
+        out[i * stride] = (uint8_t)(b + (k % 3u) - 1u);
+    }
+}
+
+static void check_between(bus_level_t r, unsigned lo, unsigned hi)
+{
+    CHECK(r.ok && r.th_lo < r.th_hi && r.th_lo > lo + 1u && r.th_hi < hi - 1u);
+    CHECK(r.th_hi - r.th_lo >= BUS_LEVEL_HYST_MIN);
+}
+
+int main(void)
+{
+    bus_level_t r;
+    /* CANL on the unit: recessive 185, dominant 150, a frame in the capture */
+    line(buf, 1, 185, 150, 300); r = bus_level_find(buf, N, 1);
+    CHECK(r.idle >= 184 && r.idle <= 186 && r.other >= 149 && r.other <= 151); check_between(r, 151, 184);
+    /* CANH: recessive 185, dominant 201 (a 16-code swing) */
+    line(buf, 1, 185, 201, 300); r = bus_level_find(buf, N, 1);
+    check_between(r, 186, 200);
+    CHECK(r.th_lo >= 191 && r.th_hi <= 196);                    /* what worked on the unit: 191 / 196 */
+    /* a UART idle high at 210, 0 V at 126, a few bytes only */
+    line(buf, 1, 210, 126, 40); r = bus_level_find(buf, N, 1);
+    CHECK(r.idle >= 209 && r.other <= 127); check_between(r, 127, 209);
+    /* every other byte of an interleaved capture (op 13 sends pairs A, B): stride 2 */
+    line(buf, 2, 120, 200, 200); line(buf + 1, 2, 60, 60, 0); r = bus_level_find(buf, N, 2);
+    CHECK(r.ok && r.idle >= 119 && r.idle <= 121);
+    r = bus_level_find(buf + 1, N, 2); CHECK(!r.ok);            /* the flat line: no second level */
+    /* noise alone: no level */
+    line(buf, 1, 128, 128, 0); r = bus_level_find(buf, N, 1); CHECK(!r.ok);
+    /* a second level with too few samples (one edge passing): none */
+    line(buf, 1, 185, 150, 2); r = bus_level_find(buf, N, 1); CHECK(!r.ok);
+    /* a swing just under the minimum: none; at the minimum: found */
+    line(buf, 1, 100, 100 + BUS_LEVEL_MIN_SWING - 1, 300); r = bus_level_find(buf, N, 1); CHECK(!r.ok || r.other - r.idle >= BUS_LEVEL_MIN_SWING);
+    memset(buf, 100, N); for (unsigned i = 0; i < 300; i++) buf[i * 3] = 100 + BUS_LEVEL_MIN_SWING;
+    r = bus_level_find(buf, N, 1); CHECK(r.ok && r.th_lo >= 100 && r.th_hi <= 100 + BUS_LEVEL_MIN_SWING);
+    CHECK(!bus_level_find(buf, N, 0).ok);
+
+    /* identity: what the bus core sent on the unit (2026-11-30) */
+    const uint8_t b0[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB0, 0x3F, 0x0A, 0x89 };
+    bus_ident_t id = bus_ident_parse(b0);
+    CHECK(id.valid && id.tag == 0xB0 && id.caps == FPGA_BUS_CAPS && id.depth_log2 == 10);
+    /* the capture core's reply (core D6): not the bus core */
+    const uint8_t d6[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD6, 0x1F, 0x0A, 0xDE };
+    CHECK(!bus_ident_parse(d6).valid);
+    uint8_t x[BUS_IDENT_REPLY_LEN];
+    for (unsigned i = 0; i < BUS_IDENT_REPLY_LEN; i++)            /* one wrong bit anywhere: refused */
+        for (unsigned bit = 0; bit < 8; bit++) {
+            memcpy(x, b0, sizeof x); x[i] ^= (uint8_t)(1u << bit);
+            CHECK(!bus_ident_parse(x).valid);
+        }
+    memset(x, 0xFF, sizeof x); CHECK(!bus_ident_parse(x).valid);
+    memset(x, 0x00, sizeof x); CHECK(!bus_ident_parse(x).valid);
+
+    if (fails) { printf("test_bus_level: %d FAILED\n", fails); return 1; }
+    printf("test_bus_level: all passed\n");
+    return 0;
+}

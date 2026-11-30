@@ -1,0 +1,257 @@
+/*
+ * OpenScope 2C53T - the bus analyser core's driver: see fpga_bus.h.
+ */
+#include "fpga_bus.h"
+#include <string.h>
+#include "fpga_internal.h"
+#include "fpga_boot.h"
+#include "watchdog.h"
+#include "../dsp/bus_ident.h"
+#include "../util/fpga_slot.h"
+
+/* ---- the ring: the acquisition task writes, any one consumer task reads */
+static bus_rec_t ring[FPGA_BUS_RING_RECORDS];
+static volatile uint32_t ring_head, ring_tail;
+
+/* ---- the acquisition task's state */
+static bus_rec_parser_t parser;
+static fpga_bus_stats_t st;
+static bus_regw_t cfg_regs[BUS_CFG_REGS_MAX];
+static unsigned cfg_n;
+static uint8_t th_lo[2], th_hi[2];
+static uint16_t level_hist[256];
+
+/* ---- requests from the caller's task, taken by the acquisition task */
+typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP } req_kind_t;
+static volatile req_kind_t req;
+static volatile bool req_ok;
+static uint8_t req_ch;
+static bus_level_t req_level;
+static bus_regw_t req_regs[BUS_CFG_REGS_MAX];
+static unsigned req_n;
+static uint8_t req_th_lo[2], req_th_hi[2];
+
+/* ---------------------------------------------------------------- SPI frames (acquisition task) */
+static void reg_write(uint8_t reg, uint8_t val)
+{
+    SPI3_CS_ASSERT();
+    (void)spi3_xfer(FPGA_BUS_OP_REG_WR);
+    (void)spi3_xfer(reg);
+    (void)spi3_xfer(val);
+    SPI3_CS_DEASSERT();
+}
+
+static void op(uint8_t code)
+{
+    SPI3_CS_ASSERT();
+    (void)spi3_xfer(code);
+    SPI3_CS_DEASSERT();
+}
+
+static void sink(void *ctx, const bus_rec_t *r)
+{
+    (void)ctx;
+    const uint32_t h = ring_head, next = (h + 1u) % FPGA_BUS_RING_RECORDS;
+    if (next == ring_tail) { st.ring_overflow++; return; }
+    ring[h] = *r;
+    __DMB();                                   /* the record before the index that publishes it */
+    ring_head = next;
+}
+
+/* thresholds, then the decoder's writes (REG_EN 0 first, REG_EN last: bus_cfg.c) */
+static void apply(void)
+{
+    reg_write(FPGA_BUS_REG_EN, 0);
+    reg_write(FPGA_BUS_REG_TH_HI_A, th_hi[0]); reg_write(FPGA_BUS_REG_TH_LO_A, th_lo[0]);
+    reg_write(FPGA_BUS_REG_TH_HI_B, th_hi[1]); reg_write(FPGA_BUS_REG_TH_LO_B, th_lo[1]);
+    op(FPGA_BUS_OP_FIFO_DROP);
+    bus_rec_init(&parser);
+    for (unsigned i = 0; i < cfg_n; i++) reg_write(cfg_regs[i].reg, cfg_regs[i].val);
+    st.running = cfg_n > 0u;
+}
+
+static void stop(void)
+{
+    reg_write(FPGA_BUS_REG_EN, 0);
+    st.running = false;
+}
+
+/* one read of everything the FIFO holds: its count, then exactly that many words */
+static void poll(void)
+{
+    const uint32_t c0 = DWT->CYCCNT;
+    const uint32_t bad0 = parser.bad_words, lost0 = parser.lost, rec0 = parser.records;
+    SPI3_CS_ASSERT();
+    (void)spi3_xfer(FPGA_BUS_OP_FIFO_RD);
+    const uint8_t chi = spi3_xfer(0xFF), clo = spi3_xfer(0xFF);
+    uint32_t n = ((uint32_t)chi << 8) | clo;
+    if (n > st.depth) { st.bad_counts++; n = 0; }    /* not a count the core can give: read nothing */
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t whi = spi3_xfer(0xFF), wlo = spi3_xfer(0xFF);
+        const uint16_t w = (uint16_t)((whi << 8) | wlo);
+        (void)bus_rec_feed(&parser, &w, 1u, sink, NULL);
+    }
+    SPI3_CS_DEASSERT();
+    st.polls++; st.words += n;
+    st.records += parser.records - rec0; st.lost += parser.lost - lost0;
+    if (n > st.max_words) st.max_words = n;
+    const uint32_t us = (DWT->CYCCNT - c0) / (system_core_clock / 1000000u);
+    if (n >= st.max_words && us > st.max_poll_us) st.max_poll_us = us;
+    if (parser.bad_words != bad0) {            /* a word no record starts with: out of step with the FIFO */
+        st.bad_words += parser.bad_words - bad0;
+        st.desyncs++;
+        apply();                               /* decoders off, FIFO dropped, parser reset, decoder on again */
+    }
+}
+
+/* converter ch's levels from a forced capture; the running decoder again after it */
+static bool level(uint8_t ch, bus_level_t *out)
+{
+    memset(level_hist, 0, sizeof level_hist);
+    reg_write(FPGA_BUS_REG_EN, 0);
+    reg_write(FPGA_BUS_REG_WAVE_TRIG, 0);
+    reg_write(FPGA_BUS_REG_WAVE_SH, FPGA_BUS_LEVEL_WAVE_SH);
+    reg_write(FPGA_BUS_REG_EN, 1u << FPGA_BUS_EN_WAVE);
+    vTaskDelay(pdMS_TO_TICKS(FPGA_BUS_LEVEL_FILL_MS));
+    op(FPGA_BUS_OP_WAVE_FORCE);
+    vTaskDelay(pdMS_TO_TICKS(FPGA_BUS_LEVEL_HOLD_MS));
+    SPI3_CS_ASSERT();
+    (void)spi3_xfer(FPGA_BUS_OP_WAVE_RD);
+    const uint8_t s1 = spi3_xfer(0xFF);
+    (void)spi3_xfer(0xFF);
+    const bool held = (s1 & FPGA_BUS_SEAM_VALID) != 0u;
+    for (uint32_t i = 0; held && i < (1u << FPGA_BUS_WAVE_AW); i++) {
+        const uint8_t a = spi3_xfer(0xFF), b = spi3_xfer(0xFF);  /* converter A first */
+        const uint8_t c = ch ? b : a;
+        if (level_hist[c] != UINT16_MAX) level_hist[c]++;
+    }
+    SPI3_CS_DEASSERT();
+    reg_write(FPGA_BUS_REG_EN, 0);
+    if (st.running) apply();
+    *out = held ? bus_level_from_hist(level_hist) : (bus_level_t){ false, 0u, 0u, 0u, 0u };
+    return held && out->ok;
+}
+
+void fpga_bus_service(void)
+{
+    switch (req) {
+    case REQ_APPLY:
+        memcpy(cfg_regs, req_regs, sizeof cfg_regs); cfg_n = req_n;
+        memcpy(th_lo, req_th_lo, sizeof th_lo); memcpy(th_hi, req_th_hi, sizeof th_hi);
+        apply(); req_ok = true; req = REQ_NONE; break;
+    case REQ_LEVEL:
+        req_ok = level(req_ch, &req_level); req = REQ_NONE; break;
+    case REQ_STOP:
+        stop(); req_ok = true; req = REQ_NONE; break;
+    default: break;
+    }
+    if (st.running) poll();
+    vTaskDelay(pdMS_TO_TICKS(FPGA_BUS_POLL_MS));
+}
+
+/* ---------------------------------------------------------------- the caller's side */
+static bool post(req_kind_t k, const char **why)
+{
+    if (fpga_core_kind() != FPGA_CORE_BUS) { *why = "the bus core is not loaded (bus on)"; return false; }
+    req_ok = false;
+    req = k;
+    for (uint32_t t = 0; t < FPGA_BUS_REQ_TIMEOUT_MS && req != REQ_NONE; t++) vTaskDelay(pdMS_TO_TICKS(1));
+    if (req != REQ_NONE) { req = REQ_NONE; *why = "the acquisition task did not take the request"; return false; }
+    if (!req_ok) *why = "the bus core did not do it";
+    return req_ok;
+}
+
+static bool slot_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
+{
+    (void)ctx;
+    return fslot_read(off, buf, n) == FSLOT_OK;
+}
+
+static void slot_tick(void)
+{
+    health_checkin_self();
+    vTaskDelay(1);
+}
+
+bool fpga_bus_enter(const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (fpga_core_kind() == FPGA_CORE_BUS) return true;
+    fslot_info_t info;
+    if (fslot_verify(&info, slot_tick) != FSLOT_OK) { *why = "no valid design in the flash slot (scripts/fpga_put.py)"; return false; }
+    fpga_reload_report_t rep;
+    const fpga_reload_status_t rs = fpga_reload(slot_payload, NULL, info.len, &rep);
+    if (rs == FPGA_RELOAD_OK && fpga_core_kind() == FPGA_CORE_BUS) {
+        uint8_t r[BUS_IDENT_REPLY_LEN];
+        for (unsigned i = 0; i < BUS_IDENT_REPLY_LEN; i++) r[i] = fboot.core_ident[i];
+        const bus_ident_t id = bus_ident_parse(r);
+        memset(&st, 0, sizeof st);
+        st.depth = (uint16_t)(1u << id.depth_log2); st.tag = id.tag;
+        ring_head = ring_tail = 0;
+        cfg_n = 0;
+        bus_rec_init(&parser);
+        return true;
+    }
+    *why = (rs != FPGA_RELOAD_OK) ? "the slot's design did not load" : "the slot's design is not the bus core";
+    if (rs != FPGA_RELOAD_NOT_EMPTY) (void)fpga_reload(NULL, NULL, 0, &rep);   /* the capture core back */
+    return false;
+}
+
+bool fpga_bus_exit(const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (fpga_core_kind() != FPGA_CORE_BUS) return true;
+    fpga_reload_report_t rep;
+    if (fpga_reload(NULL, NULL, 0, &rep) != FPGA_RELOAD_OK || fpga_core_kind() != FPGA_CORE_CAPTURE) {
+        *why = "the capture core did not come back (fpga reload builtin)"; return false;
+    }
+    st.running = false;
+    return true;
+}
+
+bool fpga_bus_active(void) { return fpga_core_kind() == FPGA_CORE_BUS; }
+
+bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t lo[2], const uint8_t hi[2], const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    req_n = bus_cfg_regs(cfg, req_regs, why);
+    if (req_n == 0u) return false;
+    for (unsigned c = 0; c < 2u; c++) {
+        if (lo[c] >= hi[c]) { *why = "a threshold pair must have lo < hi"; return false; }
+        req_th_lo[c] = lo[c]; req_th_hi[c] = hi[c];
+    }
+    return post(REQ_APPLY, why);
+}
+
+bool fpga_bus_level(uint8_t ch, bus_level_t *out, const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (ch > 1u) { *why = "converter A or B"; return false; }
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    req_ch = ch;
+    const bool ok = post(REQ_LEVEL, why);
+    *out = req_level;
+    if (!ok && req_level.ok == false) *why = "no second level in the capture (no traffic on that line?)";
+    return ok;
+}
+
+bool fpga_bus_stop(const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    return post(REQ_STOP, why);
+}
+
+uint32_t fpga_bus_take(bus_rec_t *out, uint32_t max)
+{
+    uint32_t n = 0;
+    while (n < max && ring_tail != ring_head) {
+        __DMB();                               /* the index before the record it publishes */
+        out[n++] = ring[ring_tail];
+        ring_tail = (ring_tail + 1u) % FPGA_BUS_RING_RECORDS;
+    }
+    return n;
+}
+
+void fpga_bus_stats(fpga_bus_stats_t *out) { *out = st; }

@@ -67,7 +67,7 @@ _ezw_pixel = .;
 
 /* Per record and ISR: every record of the acquisition task (fpga_acq_task,
  * its SPI read, the interleave merge, the trigger search, the roll FIFO, the
- * mask test) and every interrupt (FPGA data ready, key scan, SysTick, PendSV
+ * mask test; in Bus mode its poll of the bus core: fpga_bus.c, the record parser) and every interrupt (FPGA data ready, key scan, SysTick, PendSV
  * and the scheduler, the meter UART, USB transfers). */
     */fpga_acq.o(.text.EXINT0_IRQHandler .text.fpga_acq_auto_wait_get .text.fpga_acq_cfg_snapshot
                  .text.fpga_acq_post_edge_get .text.fpga_acq_rate_idx_get .text.fpga_acq_read_channel
@@ -94,6 +94,10 @@ _ezw_pixel = .;
     */port.o(.text.PendSV_Handler .text.SVC_Handler .text.SysTick_Handler .text.vPortEnterCritical
              .text.vPortExitCritical .text.vPortValidateInterruptPriority)
     */acq_cfg.o(.text .text*)
+    */fpga_boot.o(.text.fpga_core_kind)
+    */fpga_bus.o(.text .text*)
+    */bus_rec.o(.text .text*)
+    */bus_level.o(.text .text*)
     */queue.o(.text.prvCopyDataToQueue .text.xQueueGenericSendFromISR)
     */usb_cdc.o(.text.USBFS_L_CAN1_RX0_IRQHandler .text.usb_trace_add)
     */at32f403a_407_gpio.o(.text .text*)
