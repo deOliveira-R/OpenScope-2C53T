@@ -1,0 +1,17 @@
+rtl/bus_pkg.sv
+rtl/clkgen.sv
+rtl/adc_in.sv
+rtl/bus_front.sv
+rtl/ts_tick.sv
+rtl/bus_regs.sv
+rtl/uart_rx.sv
+rtl/kline_wake.sv
+rtl/spi_dec.sv
+rtl/i2c_dec.sv
+rtl/can_rx.sv
+rtl/rec_wr.sv
+rtl/wave_cap.sv
+rtl/spi_slave.sv
+rtl/bus_cmd.sv
+rtl/bus_sync.sv
+rtl/top.sv

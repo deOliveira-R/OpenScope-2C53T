@@ -1,0 +1,984 @@
+#!/usr/bin/env python3
+"""Bench cases for the bus core: the signal on the two converter inputs (edges), the register writes that set the
+core up, the C decoders' settings, and the truth: what the signal encodes. Shares no code with either decoder.
+  gen.py OUTDIR [CASE...]      writes OUTDIR/CASE.stim (for tb_bench.sv and cbench.c) and OUTDIR/CASE.json
+Stimulus lines, four integers each:  1 reg value 0 = register write;  2 0 0 0 = the signal starts here;
+  3 dt_ps codeA codeB = wait dt_ps, then put these codes on the inputs;  4 dt_ps 0 0 = wait (after the signal:
+  the end). Lines before the start (2) set the inputs' idle levels before the registers are written."""
+import json, os, random, sys
+from pkg import K
+
+CLK_HZ = K['CLK_HZ']
+HI, LO = 0xC0, 0x40              # converter codes of a logic 1 / 0 (the core's reset thresholds are A0 / 60)
+C_THRESHOLD = 0x80               # the C decoders' threshold: between the two
+SETTLE_PS = 30_000_000           # idle before the first bit (30 us: the registers have crossed, levels settled)
+TAIL_PS = 50_000_000             # idle after the last bit before the last FIFO read
+IDLE_BEFORE_SETUP_PS = 1_000_000 # the inputs at their idle levels this long before the registers are written
+
+def ticks_hz(sh): return CLK_HZ / (1 << sh)
+
+def uart_frame_bits(parity, data_bits=8): return 1 + data_bits + (parity is not None) + 1
+def uart_sync_ps(baud, parity, data_bits=8):
+    """a UART turned on waits for the line to be high for a whole frame (uart_rx U_SYNC, bus_pkg REG_EN)"""
+    return uart_frame_bits(parity, data_bits) * 1e12 / baud
+
+class Line:
+    """one converter input: a level over time (ps), from idle"""
+    def __init__(self, idle=1): self.ev = [(0, 0)] if idle == 0 else []; self.t = 0.0; self.lvl = idle
+    def hold(self, lvl, dur_ps):
+        if lvl != self.lvl: self.ev.append((round(self.t), lvl)); self.lvl = lvl
+        self.t += dur_ps
+
+def merge(a, b, end_ps):
+    """the two lines as stimulus edges (codes of both inputs at every change of either)"""
+    out, la, lb, tprev = [], 1, 1, 0
+    evs = sorted([(t, 0, v) for t, v in a.ev] + [(t, 1, v) for t, v in b.ev])
+    i = 0
+    while i < len(evs):
+        t = evs[i][0]
+        while i < len(evs) and evs[i][0] == t:
+            if evs[i][1] == 0: la = evs[i][2]
+            else: lb = evs[i][2]
+            i += 1
+        out.append((3, t - tprev, HI if la else LO, HI if lb else LO)); tprev = t
+    out.append((4, max(end_ps - tprev, 0), 0, 0))
+    return out
+
+def reg(name, v): return (1, K[name], v & 0xFF, 0)
+
+# ---------------------------------------------------------------- UART
+def uart_frame(line, byte, baud_hz, parity=None, bad_parity=False, stop=1, data_bits=8):
+    """start, data LSB first, parity, stop: appends to line; returns the start edge's time and the stop bit's middle"""
+    bt = 1e12 / baud_hz
+    t_start = line.t
+    line.hold(0, bt)
+    for i in range(data_bits): line.hold((byte >> i) & 1, bt)
+    if parity is not None:
+        p = bin(byte & ((1 << data_bits) - 1)).count('1') & 1
+        if parity == 'odd': p ^= 1
+        if bad_parity: p ^= 1
+        line.hold(p, bt)
+    t_mid = line.t + bt / 2
+    line.hold(stop, bt)
+    return t_start, t_mid
+
+def uart_case(name, baud, data, sh=0, parity=None, gap_bits=1.0, rate_err=0.0, faults=(), chan='A', other=None, drain_us=None,
+              gap_after=None, at_edge=False, lead=None, data_bits=8):
+    """data: bytes; faults: {index: 'parity'|'frame'|'break'}; chan: the converter; other: (baud, data) on the other;
+    gap_after: {index: bits} the line high after that byte instead of gap_bits; at_edge: UART_CFG_AT_EDGE;
+    lead: {channel: ps} more idle before that channel's first byte; data_bits: 8 or 7 (UART_CFG_DATA7)"""
+    mask = (1 << data_bits) - 1
+    tick = ticks_hz(sh)
+    bit_ticks = round(tick / baud)
+    lines = {'A': Line(), 'B': Line()}
+    slowest = min([baud] + ([other[0]] if other else []))
+    for ln in lines.values(): ln.hold(1, SETTLE_PS + uart_sync_ps(slowest, parity, data_bits))
+    for ch, d in (lead or {}).items(): lines[ch].hold(1, d)
+    truth = []
+    def send(ch, bd, dd, flt, src):
+        ln = lines[ch]; actual = bd * (1 + rate_err)
+        for i, b in enumerate(dd):
+            f = dict(flt).get(i)
+            if f == 'break':
+                t0 = ln.t
+                ln.hold(0, 13 * 1e12 / actual)                # low for longer than a frame, stop bit included
+                truth.append(dict(src=src, t_start_ps=t0, t_ps=t0 + (1.5 + data_bits + (parity is not None)) * 1e12 / actual,
+                                  byte=0, ferr=1, perr=0, brk=1))
+                ln.hold(1, 2e12 / actual); continue
+            stopv = 0 if f == 'frame' else 1
+            t0, t = uart_frame(ln, b, actual, parity, f == 'parity', stopv, data_bits=data_bits)
+            truth.append(dict(src=src, t_start_ps=t0, t_ps=t, byte=b & mask, ferr=int(stopv == 0), perr=int(f == 'parity'),
+                              brk=int(stopv == 0 and b & mask == 0)))
+            ln.hold(1, (gap_after or {}).get(i, gap_bits) * 1e12 / actual)
+    send(chan, baud, data, faults, 'UA' if chan == 'A' else 'UB')
+    if other: send('B', other[0], other[1], (), 'UB')
+    end = max(l.t for l in lines.values()) + TAIL_PS
+    cfg = 0
+    if parity: cfg |= 1 << K['UART_CFG_PAR']
+    if parity == 'odd': cfg |= 1 << K['UART_CFG_ODD']
+    if at_edge: cfg |= 1 << K['UART_CFG_AT_EDGE']
+    if data_bits == 7: cfg |= 1 << K['UART_CFG_DATA7']
+    bt_reg = bit_ticks - K['TIMER_OFS']
+    regs = [reg('REG_SEN_SH', sh)]
+    en = 0
+    if chan == 'A' or other: 
+        regs += [reg('REG_UA_BIT_LO', bt_reg), reg('REG_UA_BIT_HI', bt_reg >> 8), reg('REG_UA_CFG', cfg)]; en |= 1 << K['EN_UA']
+    if chan == 'B' or other:
+        ob = other[0] if other else baud
+        b2 = round(tick / ob) - K['TIMER_OFS']
+        regs += [reg('REG_UB_BIT_LO', b2), reg('REG_UB_BIT_HI', b2 >> 8), reg('REG_UB_CFG', cfg)]; en |= 1 << K['EN_UB']
+    regs.append(reg('REG_EN', en))
+    cdec = [dict(proto='uart', chan=chan, baud=baud, data_bits=data_bits, parity={None: 0, 'odd': 1, 'even': 2}[parity], stop_bits=1)]
+    if other: cdec.append(dict(proto='uart', chan='B', baud=other[0], data_bits=data_bits, parity=cdec[0]['parity'], stop_bits=1))
+    c = dict(name=name, proto='uart', sh=sh, sample_hz=tick, regs=regs, stim=merge(lines['A'], lines['B'], end),
+             truth=truth, cdec=cdec, at_edge=at_edge)
+    if drain_us is not None: c.update(drain_us=drain_us, cdec=[])    # FIFO overflow: the C decoders hold 64 frames
+    return c
+
+R = random.Random(1)
+def rbytes(n): return bytes(R.randrange(256) for _ in range(n))
+
+# ---------------------------------------------------------------- I2C (listen only)
+def i2c_case(name, rate, transactions, sh=0, scl_on_b=False, stretch=0.0, spikes=0, glitch=0):
+    """transactions: lists of ('S'|'Sr'|'P') and (byte, ack) items. stretch: SCL low lengthened by up to this many
+    half periods at random (clock stretching); spikes: that many SCL spikes of glitch-filter length - 1 clocks while
+    SCL is low (the front end filters them: REG_GLITCH = glitch)"""
+    tick = ticks_hz(sh); half = 0.5e12 / rate; clk_ps = 1e12 / CLK_HZ
+    scl, sda = Line(), Line()
+    for ln in (scl, sda): ln.hold(1, SETTLE_PS)
+    truth = []
+    rstart_next = start_next = addr_next = False; t_rise = 0.0
+    spike_left = spikes
+    for tr in transactions:
+        for it in tr:
+            if it in ('S', 'Sr'):
+                if it == 'Sr':                           # SCL low -> release SDA, SCL high, then SDA falls
+                    sda.hold(1, half / 2); scl.hold(scl.lvl, half / 2); scl.hold(1, half); sda.hold(1, half)
+                sda.hold(0, half); scl.hold(1, half)     # SDA falls while SCL high
+                scl.hold(0, half / 2); sda.hold(0, half / 2)
+                start_next, rstart_next, addr_next = it == 'S', it == 'Sr', True
+            elif it == 'P':
+                sda.hold(0, half / 2); scl.hold(0, half / 2)
+                scl.hold(1, half); sda.hold(0, half)     # SCL high, SDA low
+                sda.hold(1, half); scl.hold(1, half)     # SDA rises: STOP
+                truth.append(dict(kind='stop', t_ps=sda.ev[-1][0], t_start_ps=sda.ev[-1][0], byte=0, ack=0, start=0, rstart=0, addr=0))
+            else:
+                byte, ack = it
+                bits = [(byte >> i) & 1 for i in range(7, -1, -1)] + [0 if ack else 1]
+                t_first = None
+                for k, bv in enumerate(bits):
+                    low = half * (1 + (R.random() * stretch if stretch else 0))
+                    sda.hold(sda.lvl, low / 2); sda.hold(bv, low / 2)   # SDA changes in the middle of SCL low
+                    if spike_left and k == 3:                            # a spike on SCL inside the low half
+                        sp = max(glitch, 1) * clk_ps
+                        scl.hold(0, low / 4); scl.hold(1, sp); scl.hold(0, low * 3 / 4 - sp); spike_left -= 1
+                    else:
+                        scl.hold(0, low)
+                    t_rise = scl.t
+                    if t_first is None: t_first = t_rise
+                    scl.hold(1, half); sda.hold(sda.lvl, half)
+                    scl.hold(0, 0)
+                truth.append(dict(kind='byte', t_ps=t_rise, t_start_ps=t_first, byte=byte, ack=int(ack),
+                                  start=int(start_next), rstart=int(rstart_next), addr=int(addr_next)))
+                start_next = rstart_next = addr_next = False
+    end = max(scl.t, sda.t) + TAIL_PS
+    a, b = (sda, scl) if scl_on_b else (scl, sda)
+    regs = [reg('REG_SEN_SH', sh), reg('REG_I2C_CFG', int(scl_on_b)), reg('REG_GLITCH', glitch | (glitch << 4)),
+            reg('REG_EN', 1 << K['EN_I2C'])]
+    return dict(name=name, proto='i2c', sh=sh, glitch=glitch, sample_hz=tick, regs=regs, stim=merge(a, b, end), truth=truth,
+                cdec=[dict(proto='i2c', sda='A' if scl_on_b else 'B', scl='B' if scl_on_b else 'A')])
+
+def i2c_write(addr, data, nack_last=False):
+    return ['S', ((addr << 1), True)] + [(d, not (nack_last and i == len(data) - 1)) for i, d in enumerate(data)] + ['P']
+
+def i2c_read_reg(addr, reg_, n):
+    return ['S', ((addr << 1), True), (reg_, True), 'Sr', ((addr << 1) | 1, True)] + \
+           [(R.randrange(256), i < n - 1) for i in range(n)] + ['P']
+
+# ---------------------------------------------------------------- SPI (one data line, no chip select on the scope)
+def spi_case(name, rate, frames, cpol=0, cpha=0, lsb=False, sh=0, sck_on_b=False, frame_gap_us=20, gap_us=5):
+    """frames: lists of bytes, the last item may be ('bits', value, n) for a partial word (n bits).
+    The core ends a frame when SCK has been still for gap_us (REG_UB_BIT); the C decoder gets a chip select made
+    from the frames' extent (the scope has no third input: the C decoder needs one)."""
+    tick = ticks_hz(sh); half = 0.5e12 / rate
+    sck, sdi = Line(idle=cpol), Line()
+    for ln in (sck, sdi): ln.hold(ln.lvl, SETTLE_PS)
+    truth, cs = [], []
+    for fr in frames:
+        bits = []
+        for it in fr:
+            if isinstance(it, tuple): bits += [(it[1] >> (it[2] - 1 - i)) & 1 for i in range(it[2])] if not lsb else [(it[1] >> i) & 1 for i in range(it[2])]
+            else: bits += [(it >> i) & 1 for i in range(8)] if lsb else [(it >> i) & 1 for i in range(7, -1, -1)]
+        t_cs = sck.t
+        edges = []
+        def step(c, d, dur): sck.hold(c, dur); sdi.hold(d, dur)       # both lines, from the same moment
+        for bv in bits:
+            if cpha == 0:                                  # data in the idle half, sampled on the leading edge
+                step(cpol, bv, half); edges.append(sck.t); step(1 - cpol, bv, half)
+            else:                                          # leading edge, data changes after it, sampled on trailing
+                step(1 - cpol, sdi.lvl, half / 2); step(1 - cpol, bv, half / 2); edges.append(sck.t); step(cpol, bv, half)
+        step(cpol, sdi.lvl, half)
+        t_last = sck.ev[-1][0]                             # SCK's last change (any edge restarts the core's gap)
+        cs.append((t_cs, sck.t))
+        nfull = len(bits) // 8
+        for w in range(nfull):
+            v = sum(b << (7 - i) for i, b in enumerate(bits[8 * w:8 * w + 8])) if not lsb else sum(b << i for i, b in enumerate(bits[8 * w:8 * w + 8]))
+            truth.append(dict(kind='word', t_ps=edges[8 * w + 7], t_start_ps=edges[8 * w], data=v, nbits=8, first=int(w == 0), part=0))
+        rest = bits[8 * nfull:]
+        t_end = t_last + gap_us * 1e6                       # the frame ends when SCK has been still for the gap
+        if rest:                                              # the shift register as the core leaves it
+            v = 0
+            for b in rest: v = (((v << 1) | b) & 0xFF) if not lsb else ((v >> 1) | (b << 7))
+            truth.append(dict(kind='word', t_ps=t_end, t_start_ps=None, data=v, nbits=len(rest), first=int(nfull == 0), part=1))
+        else:
+            truth.append(dict(kind='end', t_ps=t_end, t_start_ps=None, data=0, nbits=0, first=0, part=0))
+        for ln in (sck, sdi): ln.hold(ln.lvl, frame_gap_us * 1e6)
+    end = max(sck.t, sdi.t) + TAIL_PS
+    gap_reg = round(gap_us * 1e-6 * tick) - K['TIMER_OFS']
+    cfg = (int(sck_on_b) << K['SPI_CFG_SCK_B']) | (cpol << K['SPI_CFG_CPOL']) | (cpha << K['SPI_CFG_CPHA']) | (int(lsb) << K['SPI_CFG_LSB'])
+    regs = [reg('REG_SEN_SH', sh), reg('REG_UB_BIT_LO', gap_reg), reg('REG_UB_BIT_HI', gap_reg >> 8), reg('REG_SPI_CFG', cfg),
+            reg('REG_EN', 1 << K['EN_SPI'])]
+    a, b = (sdi, sck) if sck_on_b else (sck, sdi)
+    return dict(name=name, proto='spi', sh=sh, sample_hz=tick, regs=regs, stim=merge(a, b, end), truth=truth, cs=cs,
+                gap_ps=gap_us * 1e6, bit_ps=1e12 / rate,
+                cdec=[dict(proto='spi', mosi='A' if sck_on_b else 'B', clk='B' if sck_on_b else 'A', cpol=cpol, cpha=cpha, lsb=int(lsb))])
+
+# ---------------------------------------------------------------- K-line (ISO 14230 fast init, KWP2000 messages)
+KL_BAUD = 10400
+KL_TICK_PS = (1 << K['KL_TICK_SH']) * 1e12 / CLK_HZ   # the wake detector's tick (bus_pkg KL_TICK_SH)
+
+def kwp(tgt, src, data):
+    m = [0x80 | len(data), tgt, src] + list(data)
+    return m + [sum(m) & 0xFF]
+
+KL_FI_LOW_MS = 25.0     # ISO 14230-2 fast init: TiniL, the low
+KL_FI_HIGH_MS = 25.0    # Twup - TiniL, the high after it
+
+def kline_case(name, messages, sh=4, t_low_ms=KL_FI_LOW_MS, t_high_ms=KL_FI_HIGH_MS, p1_ms=1.0, p2_ms=10.0):
+    """fast init (low t_low_ms, high t_high_ms), then messages (byte lists) at 10400 8N1 with P1 between bytes and
+    P2 between messages"""
+    tick = ticks_hz(sh)
+    ln, other = Line(), Line()
+    ln.hold(1, SETTLE_PS + uart_sync_ps(KL_BAUD, None)); other.hold(1, SETTLE_PS)   # UART A: high for a frame first
+    t_wake = ln.t
+    ln.hold(0, t_low_ms * 1e9); ln.hold(1, t_high_ms * 1e9)
+    truth = [dict(kind='break', t_ps=t_wake + 9.5e12 / KL_BAUD, t_start_ps=t_wake, fast=0, five=0, byte=0),   # UART A: the
+             dict(kind='wake', t_ps=ln.t, t_start_ps=t_wake, fast=1, five=0, low_ms=t_low_ms, high_ms=t_high_ms, byte=0)]  # init low is a break
+    for mi, m in enumerate(messages):
+        if mi: ln.hold(1, p2_ms * 1e9)
+        for b in m:
+            t0, t = uart_frame(ln, b, KL_BAUD)
+            truth.append(dict(kind='byte', t_ps=t, t_start_ps=t0, byte=b, fast=0, five=0))
+            ln.hold(1, p1_ms * 1e9)
+    end = ln.t + TAIL_PS
+    bt_reg = round(tick / KL_BAUD) - K['TIMER_OFS']
+    regs = [reg('REG_SEN_SH', sh), reg('REG_UA_BIT_LO', bt_reg), reg('REG_UA_BIT_HI', bt_reg >> 8), reg('REG_UA_CFG', 0),
+            reg('REG_EN', (1 << K['EN_UA']) | (1 << K['EN_KL']))]
+    return dict(name=name, proto='kline', sh=sh, sample_hz=tick, regs=regs, stim=merge(ln, other, end), truth=truth,
+                messages=messages, cdec=[dict(proto='kline', chan='A')])
+
+# ISO 9141-2 5-baud init: the tester sends the address at 5 baud (2 s), the ECU answers at 10400 with the sync byte
+# and two key bytes, the tester the second key byte inverted, the ECU the address inverted
+KL_5BAUD = 5
+KL_ADDR = 0x33                                # ISO 9141-2 init address
+KL_SYNC = 0x55
+KL_KB = (0x08, 0x08)                          # ISO 9141-2 key bytes
+KL_W1_MS = 100.0                              # address end -> sync (60..300 ms)
+KL_W2_MS = 10.0                               # sync -> KB1 (5..20)
+KL_W3_MS = 5.0                                # KB1 -> KB2 (0..20)
+KL_SH = 4                                     # the K-line cases' sample tick shift (10400 baud: 751 ticks a bit)
+KL_ADDR_2 = 0xC5                              # kline_5baud_2: another (odd) address, bit 7 high, its stop bit low
+KL_5BAUD_SLOW = 4.8                           # ... sent 4 % slow (ISO 9141-2: 5 baud +/- 5 %)
+KL_STRAY_MS = 50.0                            # ... after a lone 50 ms low (a wake-up of no kind)
+KL_STRAY_HIGH_MS = 300.0                      # and 300 ms high: past both windows, so its high is cut
+KL_W4_MS = 30.0                               # KB2 -> ~KB2 (tester), ~KB2 -> ~address (ECU) (25..50)
+
+def kline_5baud_case(name, addr=KL_ADDR, baud=KL_5BAUD, stop_low=False, stray_ms=None, rtl_only=False):
+    """5-baud init and its handshake. Truth from the contract (bus_pkg REC_KL_WAKE, kline_wake.sv): a start bit in
+    KL_FB makes the detector read the address byte at that bit's length; one wake record after the stop bit: five,
+    the address, the start bit's time, ADDR_FE if the stop bit was low; the lows inside the byte are no wake-ups.
+    UART A (10400) takes every low of the byte for a break, then the handshake bytes. The address must be odd: an
+    even one's bit 0 runs on from the start bit (one low of two bits, no 5-baud start bit to see). stray_ms: a lone
+    low that long first, then KL_STRAY_HIGH_MS high: a wake record, its high cut after both windows (KL_CAP)"""
+    assert addr & 1, 'a 5-baud address with bit 0 low has no start bit of its own'
+    # (the C leg: decode_kline.c's 5-baud frame, which says 0x33 without reading the byte; kline_5baud_2 is RTL only)
+    sh = KL_SH; tick = ticks_hz(sh)
+    ln, other = Line(), Line()
+    ln.hold(1, SETTLE_PS + uart_sync_ps(KL_BAUD, None)); other.hold(1, SETTLE_PS)
+    truth = []
+    if stray_ms:
+        t0 = ln.t; ln.hold(0, stray_ms * 1e9); ln.hold(1, KL_STRAY_HIGH_MS * 1e9)
+        truth += [dict(kind='break', t_ps=0, t_start_ps=t0, fast=0, five=0, byte=0),
+                  dict(kind='wake', t_ps=0, t_start_ps=t0, fast=0, five=0, low_ms=stray_ms, high_ms=KL_STRAY_HIGH_MS, byte=0)]
+    bits = [0] + [(addr >> i) & 1 for i in range(8)] + [0 if stop_low else 1]
+    t5 = 1e12 / baud
+    runs = []                                          # [level, bits] of the address byte
+    for b in bits:
+        if runs and runs[-1][0] == b: runs[-1][1] += 1
+        else: runs.append([b, 1])
+    t_init = ln.t
+    for b in bits: ln.hold(b, t5)
+    if stop_low: ln.hold(1, 0)
+    ln.hold(1, KL_W1_MS * 1e9)
+    truth += [dict(kind='break', t_ps=0, t_start_ps=0, fast=0, five=0, byte=0) for lvl, n in runs if lvl == 0]
+    truth.append(dict(kind='wake', t_ps=0, t_start_ps=t_init, fast=0, five=1, low_ms=t5 / 1e9, addr=addr, fe=int(stop_low), byte=0))
+                                                       # after the stop bit's middle: behind the byte's breaks
+    for b, gap in [(KL_SYNC, KL_W2_MS), (KL_KB[0], KL_W3_MS), (KL_KB[1], KL_W4_MS), (KL_KB[1] ^ 0xFF, KL_W4_MS), (addr ^ 0xFF, 0)]:
+        t0, tm = uart_frame(ln, b, KL_BAUD)
+        truth.append(dict(kind='byte', t_ps=tm, t_start_ps=t0, byte=b, fast=0, five=0))
+        ln.hold(1, gap * 1e9)
+    bt_reg = round(tick / KL_BAUD) - K['TIMER_OFS']
+    regs = [reg('REG_SEN_SH', sh), reg('REG_UA_BIT_LO', bt_reg), reg('REG_UA_BIT_HI', bt_reg >> 8), reg('REG_UA_CFG', 0),
+            reg('REG_EN', (1 << K['EN_UA']) | (1 << K['EN_KL']))]
+    return dict(name=name, proto='kline', sh=sh, sample_hz=tick, regs=regs, stim=merge(ln, other, ln.t + TAIL_PS), truth=truth,
+                messages=[], init='5baud', cdec=[] if rtl_only else [dict(proto='kline', chan='A')], rtl_only=rtl_only)
+
+KL_SW_ON_MS = 3.0       # kline_switch: the detector comes on this far into a fast init low (22 ms left: over KL_WMIN, so
+                        # it would be measured were the low's start not before the detector came on)
+KL_SW_H1_MS = 2.0       # the high after that low (nothing to measure)
+KL_SW_OFF_MS = 3.0      # the detector off this far into a measured low's high, on again KL_SW_GAP_MS later
+KL_SW_GAP_MS = 3.0
+KL_SW_H3_MS = 8.0       # that high, ended by the next fast init's low
+KL_SW_END_MS = 2.0      # a short low (under KL_WMIN: not measured) ends the last init's high, then high again
+
+def kline_switch():
+    """the wake detector switched under K-line traffic (bus_pkg REG_EN, "K-line wake"), detector alone: on inside a 25
+    ms low (not measured: it began before); a fast init's low measured, then off and on inside its high (dropped: no
+    record at the next low); the next fast init (25 + 25 ms) gives the only record"""
+    sh = 4; tick = ticks_hz(sh)
+    ln, other = Line(), Line()
+    ln.hold(1, SETTLE_PS); other.hold(1, SETTLE_PS)
+    t1 = ln.t; ln.hold(0, KL_FI_LOW_MS * 1e9); ln.hold(1, KL_SW_H1_MS * 1e9)
+    ln.hold(0, KL_FI_LOW_MS * 1e9); t3h = ln.t; ln.hold(1, KL_SW_H3_MS * 1e9)
+    t4 = ln.t; ln.hold(0, KL_FI_LOW_MS * 1e9); ln.hold(1, KL_FI_HIGH_MS * 1e9)
+    t5 = ln.t; ln.hold(0, KL_SW_END_MS * 1e9); ln.hold(1, KL_SW_END_MS * 1e9)
+    truth = [dict(kind='wake', t_ps=t5, t_start_ps=t4, fast=1, five=0, low_ms=KL_FI_LOW_MS, high_ms=KL_FI_HIGH_MS, byte=0)]
+    en = 1 << K['EN_KL']
+    c = dict(name='kline_switch', proto='kline', sh=sh, sample_hz=tick, regs=[reg('REG_SEN_SH', sh), reg('REG_EN', 0)],
+             stim=merge(ln, other, ln.t + TAIL_PS), truth=truth, messages=[], cdec=[], rtl_only=True)
+    return with_ops(c, [(t1 + KL_SW_ON_MS * 1e9, 1, K['REG_EN'], en), (t3h + KL_SW_OFF_MS * 1e9, 1, K['REG_EN'], 0),
+                        (t3h + (KL_SW_OFF_MS + KL_SW_GAP_MS) * 1e9, 1, K['REG_EN'], en)])
+
+# ---------------------------------------------------------------- CAN (ISO 11898-1, classic frames)
+# drift sweep: the transmitter off by these rates, so its edges land at every clock of a tq in turn (1 Mbit: a bit is
+# 125 clocks, 0.4-1.2 % moves an edge 0.5-1.5 clocks a bit); 1.25 Mbit: a tq of 4 clocks, near CAN_TQ_MIN_CLKS
+CAN_DRIFT_RATES = (1000000, 1250000)
+CAN_DRIFT_PCT = (-1.2, -0.8, -0.4, 0.4, 0.8, 1.2)
+CAN_TQ_PER_BIT = 25              # bench timing: 1 + SEG1 16 + SEG2 8 tq (sample point 68 %), SJW 4 tq
+CAN_TSEG1, CAN_TSEG2, CAN_SJW = 15, 7, 3
+
+def crc15(bits):
+    crc = 0
+    for b in bits:
+        nb = b ^ ((crc >> 14) & 1)
+        crc = ((crc << 1) & 0x7FFF) ^ (K['CAN_CRC_POLY'] if nb else 0)
+    return crc
+
+def can_bits(id_, ext, rtr, dlc, data):
+    """SOF .. data, unstuffed; returns (bits, index where DLC starts)"""
+    b = [0]
+    if ext:
+        base, x = id_ >> 18, id_ & 0x3FFFF
+        b += [(base >> i) & 1 for i in range(10, -1, -1)] + [1, 1] + [(x >> i) & 1 for i in range(17, -1, -1)] + [int(rtr), 0, 0]
+    else:
+        b += [(id_ >> i) & 1 for i in range(10, -1, -1)] + [int(rtr), 0, 0]
+    b += [(dlc >> i) & 1 for i in range(3, -1, -1)]
+    if not rtr:
+        for d in data[:min(dlc, 8)]: b += [(d >> i) & 1 for i in range(7, -1, -1)]
+    return b
+
+def stuff(bits):
+    out, run, last = [], 0, None
+    for x in bits:
+        out.append(x)
+        run = run + 1 if x == last else 1; last = x
+        if run == 5: out.append(1 - x); last = 1 - x; run = 1
+    return out
+
+def can_case(name, rate, frames, sh=0, rate_err=0.0, chan='A', inv=False, ifs_bits=3, idle_bits=20):
+    """frames: dicts id, ext, rtr, dlc, data, and fault: None | 'nak' | 'stuff' (an error flag inside the data) |
+    'crc' (a CRC bit flipped: nobody acknowledges, error flag after the ACK delimiter) | 'form' (dominant CRC
+    delimiter, error flag after it) | 'overload' (dominant last EOF bit, overload flag after it)"""
+    tick = ticks_hz(sh)
+    per_bit = tick / rate
+    tq = per_bit / CAN_TQ_PER_BIT
+    assert tq == int(tq) and tq >= K['CAN_TQ_MIN_CLKS'] * (1 << sh) / (1 << sh), (name, tq)
+    ln = Line(); other = Line()
+    bt = 1e12 / (rate * (1 + rate_err))
+    put = lambda v, n=1: ln.hold(v if not inv else 1 - v, n * bt)
+    if inv: ln.ev.append((0, 0)); ln.lvl = 0             # recessive = low from the start
+    ln.hold(1 if not inv else 0, SETTLE_PS)
+    truth = []
+    for fr in frames:
+        put(1, idle_bits if not truth else 0)
+        raw = can_bits(fr['id'], fr.get('ext', False), fr.get('rtr', False), fr['dlc'], fr.get('data', []))
+        crc = crc15(raw)
+        if fr.get('fault') == 'crc': crc ^= 1 << 3
+        seq = stuff(raw + [(crc >> i) & 1 for i in range(14, -1, -1)])
+        t_sof = ln.t
+        f = fr.get('fault')
+        nd = 0 if fr.get('rtr') else min(fr['dlc'], 8)
+        tr = dict(src='CAN', t_ps=t_sof, t_start_ps=t_sof, ext=int(fr.get('ext', False)), rtr=int(fr.get('rtr', False)),
+                  id=fr['id'], dlc=fr['dlc'], data=list(fr.get('data', [])[:nd]),
+                  stuff=0, crc=0, form=0, nak=0, cmp=['ext', 'rtr', 'id', 'dlc', 'data'])
+        if f == 'stuff':
+            cut = len(raw) + 4                                  # inside the data or the CRC (stuffed index)
+            for x in seq[:cut]: put(x)
+            put(0, 6); put(1, 8)                                # error flag, error delimiter
+            sent = seq[:cut] + [0] * 6                          # the stuff error: the 6th equal bit in a row (SOF on)
+            j = next(k for k in range(cut, len(sent)) if len(set(sent[k - 5:k + 1])) == 1)
+            tr.update(stuff=1, cmp=['ext', 'rtr', 'id'], t_err_ps=t_sof + j * bt)   # the start of that bit
+        else:
+            for x in seq: put(x)
+            if f == 'form':
+                put(0); put(0, 6); put(1, 8)                    # dominant CRC delimiter, error flag, delimiter
+                tr.update(form=1, cmp=['ext', 'rtr', 'id', 'dlc', 'data'])
+            else:
+                put(1); put(1 if f in ('nak', 'crc') else 0); put(1)  # CRC delimiter, ACK slot, ACK delimiter
+                if f == 'crc':
+                    put(0, 6); put(1, 8)                        # error flag from the first EOF bit
+                    tr.update(crc=1, nak=1, form=1)
+                elif f == 'overload':
+                    put(1, 6); put(0); put(0, 6); put(1, 8)     # EOF with a dominant last bit, overload flag
+                else:
+                    put(1, 7)
+                    if f == 'nak': tr.update(nak=1)
+        tr['t_ev_ps'] = ln.t                            # the frame (or its error or overload frame) has ended
+        truth.append(tr)
+        put(1, ifs_bits)
+    end = ln.t + TAIL_PS
+    t_reg = (int(tq) - K['TIMER_OFS']) | (CAN_TSEG1 << K['CAN_T_TSEG1']) | (CAN_TSEG2 << K['CAN_T_TSEG2']) | (CAN_SJW << K['CAN_T_SJW'])
+    regs = [reg('REG_SEN_SH', sh), reg('REG_UA_BIT_LO', t_reg), reg('REG_UA_BIT_HI', t_reg >> 8),
+            reg('REG_CAN_CFG', int(chan == 'B')), reg('REG_FE_INV', (int(inv) << (1 if chan == 'B' else 0))),
+            reg('REG_EN', 1 << K['EN_CAN'])]
+    a, b = (ln, other) if chan == 'A' else (other, ln)
+    return dict(name=name, proto='can', sh=sh, sample_hz=tick, regs=regs, stim=merge(a, b, end), truth=truth,
+                cdec=[dict(proto='can', chan=chan, rate=rate, polarity=0)])
+
+def rframe(ext=False, dlc=None, **kw):
+    d = R.randrange(9) if dlc is None else dlc
+    return dict(id=R.randrange(1 << 29) if ext else R.randrange(1 << 11), ext=ext, dlc=d,
+                data=list(rbytes(8)), **kw)
+
+# ---------------------------------------------------------------- switching decoders (RTL only)
+# One run, the decoders switched the way the firmware will (bus_pkg REG_EN: REG_EN = 0, the new decoder's registers,
+# REG_EN), each turned on and off at awkward moments: inside a byte, a word, a frame or a transaction, while its bus
+# is busy. What each must give follows from the contract in bus_pkg (REG_EN), worked out here from the signal:
+# after it comes on, a decoder takes the first unit (a byte, a frame, a transaction) that follows its bus's boundary
+# (the boundary seen only after the decoder came on), and every unit after; once off, nothing. A record whose event
+# came before the decoder went off goes out.
+# A write after the start may wait for a FIFO read to finish (tb_bench queues them): it lands up to LAND_TOL_PS late;
+# the plan is checked to give the same truth wherever in that window the writes land, and compare.py checks that
+# they landed in it.
+LAND_TOL_PS = 10_000_000         # a FIFO read of a few records takes ~1-5 us (16 ns SCLK half period, 32 bits a word)
+CFG_LEAD_PS = 50_000_000         # the new decoder's registers go this long before its REG_EN write
+SW_AFTER_PS = 20_000_000         # a decoder that ends its segment idle goes off this long after its last event
+REC_MARGIN_PS = 1_000_000        # an event this close to a write is too close to call (a record leaves a decoder some
+                                 # 10-20 clocks after its event: the front end, the input registers, the enables)
+SW_TYPES = {'uart': ['REC_UART_A', 'REC_UART_B'], 'can': ['REC_CAN'], 'i2c': ['REC_I2C_BYTE', 'REC_I2C_STOP'],
+            'spi': ['REC_SPI_WORD', 'REC_SPI_END']}
+
+def stim_lines(stim):
+    """a segment's stimulus as the two inputs' edges: ([(t, level)] for A, for B), and its length"""
+    t, out, last = 0, ([(0, 1)], [(0, 1)]), [1, 1]
+    for k, dt, ca, cb in stim:
+        if k not in (3, 4): continue
+        t += dt
+        if k == 3:
+            for i, c in enumerate((ca, cb)):
+                v = int(c == HI)
+                if v != last[i]: out[i].append((t, v)); last[i] = v
+    return out, t
+
+def level_at(ln, t):
+    v = ln[0][1]
+    for te, x in ln:
+        if te <= t: v = x
+        else: break
+    return v
+
+EDGE_EPS_PS = 1                  # the lines' edges are rounded to the ps; the truth's times are not
+
+def last_change_before(ln, t):
+    return max([te for te, _ in ln if te < t - EDGE_EPS_PS] + [0])
+
+def units(c, lines):
+    """the units of a segment: [(start, quiet before it, ...)] and the unit each truth event belongs to"""
+    p = c['proto']
+    if p in ('uart', 'can'):                             # a byte / a frame: its start edge (the line was high before)
+        ln = lines[c['cdec'][0]['chan'] == 'B']
+        us = sorted({t['t_start_ps'] for t in c['truth']})
+        return [(u, last_change_before(ln, u)) for u in us], lambda e: e['t_start_ps'], \
+               (uart_sync_ps(c['cdec'][0]['baud'], {0: None, 1: 'odd', 2: 'even'}[c['cdec'][0]['parity']], c['cdec'][0]['data_bits']) if p == 'uart'
+                else K['CAN_IDLE_BITS'] * 1e12 / c['cdec'][0]['rate'])
+    if p == 'spi':                                       # a frame: SCK's first edge after it was still for the gap
+        sck = lines[0]; gap = c['gap_ps']
+        us, prev = [], None
+        for te, _ in sck[1:]:
+            if prev is None or te - prev >= gap: us.append((te, prev if prev is not None else 0))
+            prev = te
+        starts = [u for u, _ in us]
+        return us, lambda e: max(u for u in starts if u <= e['t_ps']), gap
+    if p == 'i2c':                                       # a transaction: its START (SDA falls while SCL is high)
+        scl, sda = lines
+        us = [(te, te) for te, v in sda[1:] if v == 0 and level_at(scl, te) == 1]
+        starts = [u for u, _ in us]
+        return us, lambda e: max(u for u in starts if u <= e['t_ps']), 0
+    raise ValueError(p)
+
+def expected(c, lines, t_on, t_off):
+    if c.get('at_edge'): return uart_at_edge(c, lines[c['cdec'][0]['chan'] == 'B'], t_on, t_off)
+    us, unit_of, quiet = units(c, lines)
+    sync = next((u for u, q0 in us if u > t_on and u - max(q0, t_on) >= quiet), None)
+    return [e for e in c['truth'] if sync is not None and unit_of(e) >= sync and (t_off is None or t_event(e) < t_off)]
+
+SAMPLE_MARGIN_BITS = 0.25        # a sample this close to an edge is too close to call (the bit time is whole ticks)
+
+def uart_at_edge(c, ln, t_on, t_off):
+    """what a UART turned on with UART_CFG_AT_EDGE takes (bus_pkg REG_EN), from the line alone: the first falling edge
+    after the on starts a byte (a data bit's edge as well); half a bit on the line must still be low (else it waits for
+    the next falling edge); then each bit one bit time later, the stop bit last; after the stop bit's sample, the next
+    falling edge. Bytes of a misframed start come out as decoded, not as sent."""
+    d = c['cdec'][0]; bt = 1e12 / d['baud']; parity = {0: None, 1: 'odd', 2: 'even'}[d['parity']]
+    falls = [te for te, v in ln[1:] if v == 0]
+    edges = [te for te, _ in ln[1:]]
+    def at(t):
+        assert all(abs(t - te) > SAMPLE_MARGIN_BITS * bt for te in edges), (c['name'], 'a sample at an edge', t)
+        return level_at(ln, t)
+    out, t = [], t_on
+    while True:
+        f = next((x for x in falls if x > t), None)
+        if f is None: break
+        if at(f + bt / 2): t = f + bt / 2; continue
+        bits = [at(f + (1.5 + i) * bt) for i in range(d['data_bits'])]
+        byte = sum(b << i for i, b in enumerate(bits))
+        n = d['data_bits'] + (parity is not None)
+        perr = 0
+        if parity is not None: perr = (sum(bits) + at(f + (0.5 + n) * bt) + (parity == 'odd')) & 1
+        t_stop = f + (1.5 + n) * bt; stop = at(t_stop)
+        if t_off is not None and t_stop >= t_off: break
+        out.append(dict(src='U' + d['chan'], t_start_ps=f, t_ps=t_stop, byte=byte, ferr=1 - stop, perr=perr, brk=int(not stop and byte == 0)))
+        t = t_stop
+    return out
+
+def t_event(e):
+    """when the decoder has the event (CAN: its record's time is the SOF, the record goes at the frame's end)"""
+    return e.get('t_ev_ps', e['t_ps'])
+
+def switch_case(name, segs):
+    """segs: (case, t_on, t_off): a case from the builders above (its signal and its registers), and when its decoder
+    goes on and off, from its signal's start (t_off None: on to the end)"""
+    items, meta_segs, T, prev_off = [], [], 0, -1
+    for c, t_on, t_off in segs:
+        lines, dur = stim_lines(c['stim'])
+        lo = expected(c, lines, t_on, t_off)             # the same truth wherever in the landing window the writes land
+        hi = expected(c, lines, t_on + LAND_TOL_PS, None if t_off is None else t_off + LAND_TOL_PS)
+        assert lo == hi, (name, c['name'], 'truth depends on where the writes land')
+        if t_off is not None:
+            close = [e for e in expected(c, lines, t_on, None) if t_off - REC_MARGIN_PS <= t_event(e) <= t_off + LAND_TOL_PS + REC_MARGIN_PS]
+            assert not close, (name, c['name'], 'an event at the off write')
+        en = next(v for k, r, v, _ in c['regs'] if r == K['REG_EN'])
+        cfg = [(r, v) for k, r, v, _ in c['regs'] if r != K['REG_EN']]
+        t_cfg = T + t_on - CFG_LEAD_PS
+        assert t_cfg > prev_off, (name, c['name'], 'registers written before the last decoder went off')
+        for i, ln in enumerate(lines):
+            for te, v in ln: items.append((T + te, 0, i, v))
+        for r, v in cfg: items.append((t_cfg, 1, r, v))
+        items.append((T + t_on, 1, K['REG_EN'], en))
+        if t_off is not None: items.append((T + t_off, 1, K['REG_EN'], 0)); prev_off = T + t_off
+        shift = lambda e: dict(e, **{k: e[k] + T for k in ('t_ps', 't_start_ps', 't_ev_ps') if e.get(k) is not None})
+        meta_segs.append(dict(name=c['name'], proto=c['proto'], sh=c['sh'], glitch=c.get('glitch', 0), cdec=c['cdec'],
+                              types=[K[x] for x in SW_TYPES[c['proto']]], t_on_ps=T + t_on,
+                              t_off_ps=None if t_off is None else T + t_off, truth=[shift(e) for e in lo]))
+        T += dur
+    items.sort(key=lambda x: (x[0], x[1]))
+    stim, tprev, lv = [], 0, [1, 1]
+    for t, kind, a, b in items:
+        if kind == 0:
+            lv[a] = b
+            stim.append((3, round(t - tprev), HI if lv[0] else LO, HI if lv[1] else LO)); tprev = t
+        else:
+            if t > tprev: stim.append((3, round(t - tprev), HI if lv[0] else LO, HI if lv[1] else LO)); tprev = t
+            stim.append((1, a, b & 0xFF, 0))
+    stim.append((4, max(round(T - tprev), 0), 0, 0))
+    assert all(s[0] != 3 or s[1] >= 0 for s in stim)
+    return dict(name=name, proto='switch', sh=0, sample_hz=ticks_hz(0), regs=[reg('REG_SEN_SH', 0), reg('REG_EN', 0)],
+                stim=stim, truth=[], segs=meta_segs, cdec=[], land_tol_ps=LAND_TOL_PS)
+
+def sw_plan():
+    """UART 57600 on inside a 0x55 (a data bit's edge follows), off inside a later byte; I2C 40 kHz on with SCL high and
+    SDA low inside a byte (no START may be seen there), off inside a later byte; SPI 250 kHz on inside a word, off
+    inside a later frame; CAN 250 kbit/s on inside a frame with the next straight after the intermission (11 recessive
+    bits: ACK delimiter, EOF, intermission), off inside a later frame; I2C, SPI and CAN on again (inside a byte, a word, a frame) after their off inside a unit, off when idle; UART
+    115200 8E1 on again inside a byte, to the end"""
+    segs = []
+    u1 = uart_case('sw_uart_57600', 57600, b'\x0f\x55\x33\xa5\x5a\x81', gap_bits=12)
+    bt = 1e12 / 57600
+    segs.append((u1, u1['truth'][1]['t_start_ps'] + 1.1 * bt, u1['truth'][4]['t_start_ps'] + 4.5 * bt))
+    i1 = i2c_case('sw_i2c_40k', 40000, [i2c_write(0x50, [0x00, 0x12]), i2c_write(0x51, [0x34, 0x56]), i2c_write(0x52, [0x78, 0x9A, 0xBC])])
+    half = 0.5e12 / 40000
+    b1, b9a = i1['truth'][1], i1['truth'][10]
+    assert b1['byte'] == 0x00 and b9a['byte'] == 0x9A
+    segs.append((i1, b1['t_start_ps'] + 3 * 2 * half + 0.08 * half, b9a['t_start_ps'] + 3 * 2 * half + half / 2))
+    s1 = spi_case('sw_spi_250k', 250e3, [[0xC3, 0x3C, 0x99, 0x66], [0x01, 0x02], [0x10, 0x20, 0x30], [0xAA, 0x55, 0xAA, 0x55]])
+    sw = [e for e in s1['truth'] if e['kind'] == 'word']
+    segs.append((s1, sw[1]['t_start_ps'] + 3.3 * s1['bit_ps'], sw[11]['t_start_ps'] + 3.3 * s1['bit_ps']))
+    c1 = can_case('sw_can_250k', 250000, [rframe(dlc=8) for _ in range(4)])
+    cb = 1e12 / 250000
+    segs.append((c1, c1['truth'][0]['t_start_ps'] + 40 * cb, c1['truth'][3]['t_start_ps'] + 30 * cb))
+    # on again after an off inside a unit: the state an off leaves behind
+    i2 = i2c_case('sw_i2c_40k_again', 40000, [i2c_write(0x60, [0x00, 0x11]), i2c_write(0x61, [0x22])])
+    b1 = i2['truth'][1]
+    assert b1['byte'] == 0x00
+    segs.append((i2, b1['t_start_ps'] + 3 * 2 * half + 0.08 * half, i2['truth'][-1]['t_ps'] + SW_AFTER_PS))
+    s2 = spi_case('sw_spi_250k_again', 250e3, [[0x81, 0x42, 0x24], [0x18, 0x99]])
+    sw = [e for e in s2['truth'] if e['kind'] == 'word']
+    segs.append((s2, sw[1]['t_start_ps'] + 3.3 * s2['bit_ps'], s2['truth'][-1]['t_ps'] + SW_AFTER_PS))
+    c2 = can_case('sw_can_250k_again', 250000, [rframe(dlc=4) for _ in range(3)])
+    segs.append((c2, c2['truth'][0]['t_start_ps'] + 30 * cb, c2['truth'][-1]['t_ev_ps'] + SW_AFTER_PS))
+    u2 = uart_case('sw_uart_115200_8e1', 115200, b'\x55\x55\x55\x00\x01', parity='even', gap_bits=12)
+    segs.append((u2, u2['truth'][0]['t_start_ps'] + 1.2e12 / 115200, None))
+    return switch_case('switch_decoders', segs)
+
+WIDTH_LEAD_FRAMES = 2                         # more idle before a width segment's first byte than its UART waits for
+
+def widths_plan():
+    """8 and 7 data bits in one run (UART_CFG_DATA7 rewritten between decoders, bus_pkg REG_EN): UART A 8N1, 7E1, 8N1;
+    UART B 7N1, 8E1; each on while its line is idle, off after its last byte"""
+    segs = []
+    for k, (chan, bits, par, data) in enumerate([('A', 8, None, b'\xff\x80\x7f\x00\x55'), ('A', 7, 'even', b'\x7f\x00\x40\x2a\x55'),
+                                                ('A', 8, None, b'\xc3\x81\x7e'), ('B', 7, None, b'\x7f\x00\x41\x3c'),
+                                                ('B', 8, 'even', b'\xff\x00\xa5')]):
+        lead = WIDTH_LEAD_FRAMES * uart_sync_ps(57600, par, bits)
+        c = uart_case('width_%d_%s_%d%s' % (k, chan, bits, {None: 'n1', 'even': 'e1'}[par]), 57600, data, parity=par, chan=chan,
+                      gap_bits=2, data_bits=bits, lead={chan: lead})
+        segs.append((c, CFG_LEAD_PS + SETTLE_PS, c['truth'][-1]['t_ps'] + SW_AFTER_PS))   # its registers inside its own idle
+    return switch_case('uart_widths', segs)
+
+def modes_plan():
+    """UART_CFG_AT_EDGE against the default wait, 57600 8N1 (bus_pkg REG_EN). A gapless stream, a gap, more bytes: on
+    inside a byte just after a data bit's falling edge, the default takes nothing until the gap, then every byte;
+    at_edge takes the next falling edge (a data bit's) and gives misframed bytes, then the real ones after the gap. A
+    stream with gaps shorter than a frame: on inside a gap, at_edge takes every byte from the next one; the default
+    takes nothing (no frame of idle until the stream ends). The gapless stream again on UART B, 8E1, at_edge (the bit's
+    second copy, and the parity of misframed bytes)."""
+    bt = 1e12 / 57600
+    gapless = b'\x33\x6c\xc9\x0f\x93\x36'                 # LSB first: falling edges inside each byte
+    after = b'\xa5\x5a\x81'
+    short_gaps = b'\x12\x34\x56\x78\x9a'
+    GAP_BITS, SHORT_GAP_BITS = 12, 4                      # a frame is 10 bits: the gap realigns, the short ones do not
+    segs = []
+    for edge in (False, True):
+        c = uart_case('modes_gapless_' + ('edge' if edge else 'wait'), 57600, gapless + after, gap_bits=0,
+                      gap_after={len(gapless) - 1: GAP_BITS, len(gapless): 1, len(gapless) + 1: 1}, at_edge=edge)
+        b0 = c['truth'][0]['t_start_ps']
+        t_on = b0 + 1.5 * bt                                # 0x33: the next falling edge is data bit 2's, at 3 bit times
+        segs.append((c, t_on, c['truth'][-1]['t_ps'] + SW_AFTER_PS))
+    for edge in (True, False):
+        c = uart_case('modes_short_gaps_' + ('edge' if edge else 'wait'), 57600, short_gaps, gap_bits=SHORT_GAP_BITS, at_edge=edge)
+        t_on = c['truth'][0]['t_ps'] + (0.5 + SHORT_GAP_BITS / 2) * bt   # inside the gap after byte 0
+        segs.append((c, t_on, c['truth'][-1]['t_ps'] + SW_AFTER_PS))
+    c = uart_case('modes_gapless_edge_b_8e1', 57600, gapless + after, parity='even', chan='B', gap_bits=0,
+                  gap_after={len(gapless) - 1: GAP_BITS, len(gapless): 1, len(gapless) + 1: 1}, at_edge=True)
+    segs.append((c, c['truth'][0]['t_start_ps'] + 1.5 * bt, c['truth'][-1]['t_ps'] + SW_AFTER_PS))
+    c = uart_case('modes_gapless_edge_7n1', 57600, gapless + after, gap_bits=0, data_bits=7,
+                  gap_after={len(gapless) - 1: GAP_BITS, len(gapless): 1, len(gapless) + 1: 1}, at_edge=True)
+    segs.append((c, c['truth'][0]['t_start_ps'] + 1.5 * bt, c['truth'][-1]['t_ps'] + SW_AFTER_PS))
+    sc = switch_case('uart_start_modes', segs)
+    g_wait, g_edge, s_edge, s_wait, g_b, g_7 = [s['truth'] for s in sc['segs']]
+    sent = lambda i: {(e['byte'], round(e['t_ps'] / bt)) for e in segs[i][0]['truth']}
+    rel = lambda i, tr: [(e['byte'], round((e['t_ps'] - sc['segs'][i]['t_on_ps'] + segs[i][1]) / bt)) for e in tr]
+    assert [b for b, _ in rel(0, g_wait)] == list(after), 'the default: the bytes after the gap only'
+    ge = rel(1, g_edge)
+    assert any(x not in sent(1) for x in ge), 'at_edge in the gapless stream: no misframed byte'
+    assert ge[-len(after):] == rel(0, g_wait), 'at_edge: not realigned by the gap'
+    assert [b for b, _ in rel(2, s_edge)] == list(short_gaps[1:]), 'at_edge in a short gap: every byte from the next'
+    assert s_wait == [], 'the default with short gaps: nothing'
+    gb = rel(4, g_b)
+    assert any(x not in sent(4) for x in gb) and any(e['perr'] for e in g_b), 'B at_edge 8E1: no misframed byte with a parity error'
+    g7 = rel(5, g_7)
+    assert any(x not in sent(5) for x in g7) and [b for b, _ in g7[-len(after):]] == [b & 0x7f for b in after], '7N1 at_edge: misframed, then realigned'
+    assert all(x in sent(4) for x in gb[-len(after):]) and [b for b, _ in gb[-len(after):]] == list(after), 'B at_edge: not realigned by the gap'
+    return sc
+
+# ---------------------------------------------------------------- dense records, frequent reads
+# Records arriving close to the SPI read rate, the FIFO read every few us at a random time and phase (tb_bench), over
+# several seeds: the count snapshot and the read pointer crossing between the clocks, reads that end inside a record.
+# A read clocks ~4 words a us (16 bits at 62.5 MHz); the cases keep the records below that, so nothing may be lost.
+DENSE_READ_US, DENSE_JIT_NS = 2, 4000         # a read every 2 us + up to 4 us
+DENSE_SEEDS = list(range(1, 9))
+# Two UARTs whose bytes end ever closer, then cross: B 0.3 % slower gains ~10 ns (1.25 clocks) a byte on A, which
+# starts 1 us later: their stop bits meet near byte 100 of 200, so records wait for the writer, in both orders
+COLLIDE_RATE_OFS = 0.003
+COLLIDE_LEAD_PS = 1_000_000
+# the 2048-word FIFO (FIFO_BLOCKS = 2): SPI frames of 1-16 words (records of 4 and 3 words, so records straddle the
+# blocks) for ~7500 words: the writes pass word 1024 and wrap at 2048 three times or more, and reads run across both
+FIFO2_FRAMES = 200
+FIFO2_SEEDS = DENSE_SEEDS[:4]
+# overrun, then recovery: reads of at most OVR_READ_WORDS (~0.4 words a us) against UART A at 3 Mbaud (1.2 words a
+# us while gapless): each burst fills the FIFO and loses records; the sparse bytes after it come while it drains
+OVR_BAUD = 3000000
+OVR_BURST = 1500                              # bytes a burst: 5 ms: full after ~1.3 ms, half again ~1.3 ms later
+                                              # (losing: nothing goes in, the reads drain it), full ~0.6 ms after that
+OVR_SPARSE = 20                               # bytes after a burst, OVR_SPARSE_GAP_BITS apart
+OVR_SPARSE_GAP_BITS = 450                     # 150 us: the FIFO (1024 words at ~0.4 a us) empties within the sparse part
+OVR_READ_WORDS = 2
+OVR_EPISODES = 4                              # two gaps a burst at least
+OVR_MIN_RUN = 64                              # records kept between two gaps of one burst, at least (the hysteresis
+                                              # gives ~128: half the FIFO; without it a record or none)
+OVR_SEEDS = DENSE_SEEDS[:4]
+
+def overrun_case(name):
+    n = OVR_BURST + OVR_SPARSE
+    data = rbytes(2 * n)
+    gaps = {i: OVR_SPARSE_GAP_BITS for k in range(2) for i in range(k * n + OVR_BURST - 1, (k + 1) * n)}
+    c = dense(uart_case(name, OVR_BAUD, data, gap_bits=0, gap_after=gaps), OVR_READ_WORDS)
+    c['reads']['split'] = False
+    c.update(seeds=OVR_SEEDS, lossy=dict(min_episodes=OVR_EPISODES, min_run=OVR_MIN_RUN))
+    return c
+
+# a reader that polls: a read every POLL_US taking every word it finds (as the firmware will, at each tick), against
+# UART A at OVR_BAUD gapless: the FIFO fills in ~0.85 ms of each period, the read empties it. Every point to resume at
+# after a loss keeps the same records here (measured: room for one record, for it and its REC_LOST, 7/8 and half
+# full): a read that empties the FIFO passes any of them. (A reader that drains slowly is uart_overrun_recover.)
+POLL_US = 1000
+POLL_BYTES = 3000                             # 10 ms of signal
+POLL_EPISODES = 6                             # a gap in most periods
+POLL_MIN_RUN = 200                            # records kept between two gaps: most of a period's (~250)
+
+def poll_case(name):
+    c = uart_case(name, OVR_BAUD, rbytes(POLL_BYTES), gap_bits=0)
+    c.update(rtl_only=True, seeds=OVR_SEEDS, reads=dict(us=POLL_US, jit_ns=DENSE_JIT_NS, max=0, split=False,
+                                                       min_reads=int(stim_ps(c) / (POLL_US * 1e6)) // 2),
+             lossy=dict(min_episodes=POLL_EPISODES, min_run=POLL_MIN_RUN))
+    return c
+
+PARTIAL_READ_WORDS = 3                        # a read that takes at most this many words: less than a UART record (4)
+
+def tb_args(c):
+    """tb_bench's options for case c (its reads; a waveform case: the timestamp on converter A)"""
+    a = f" +drain_us={c['drain_us']}" if 'drain_us' in c else ''
+    if 'wave' in c: a += f" +ts_on_a={c['wave']['sh']}"
+    rd = c.get('reads')
+    if rd: a += f" +drain_us={rd['us']} +drain_jit_ns={rd['jit_ns']} +drain_max={rd['max']}"
+    return a
+
+def stim_ps(c): return sum(s[1] for s in c['stim'] if s[0] in (3, 4))
+
+def dense(c, max_words=0):
+    """c read densely over DENSE_SEEDS (RTL only: the C decoders hold 64 frames); at least half the reads the signal's
+    length allows must happen; with max_words some must end inside a record"""
+    per_ps = (DENSE_READ_US * 1e6 + DENSE_JIT_NS * 1e3)
+    c.update(rtl_only=True, seeds=DENSE_SEEDS, reads=dict(us=DENSE_READ_US, jit_ns=DENSE_JIT_NS, max=max_words,
+                                                   split=max_words > 0, min_reads=int(stim_ps(c) / per_ps) // 2))
+    return c
+
+# ---------------------------------------------------------------- waveform capture (ops 13, 14)
+# The bus on converter B; converter A carries the core's timestamp >> the waveform shift (tb_bench +ts_on_a), so every
+# sample names its own time: compare.py finds the ring order, the seam and the trigger sample from the samples alone.
+# Ops 13 (read) and 14 (hold) and register writes go in at set times (tb_bench queues them: a read holds SPI ~262 us).
+WAVE_SAMPLES = 1 << K['WAVE_AW']
+OP_READ, OP_FORCE = 5, 6                      # stimulus kinds (tb_bench)
+
+def with_ops(c, ops):
+    """ops: (t_ps from the signal's start, kind, reg, value) merged into c's stimulus"""
+    t, ev = 0, []
+    for s in c['stim']:
+        if s[0] in (3, 4): t += s[1]
+        ev.append((t, 0, s))
+    end = t
+    for top_, k, r, v in ops:
+        assert top_ < end, (c['name'], 'an op after the signal ends')
+        ev.append((top_, 1, (k, r, v, 0)))
+    ev.sort(key=lambda x: (x[0], x[1]))
+    out, tprev = [], 0
+    last_ab = (HI, HI)                                 # tb_bench's inputs before the first edge (its reset codes)
+    for tt, isop, s in ev:
+        if isop:
+            if tt > tprev: out.append((3, round(tt - tprev), last_ab[0], last_ab[1])); tprev = tt
+            out.append(s)
+        else:
+            if s[0] in (3, 4): out.append((s[0], round(tt - tprev), s[2], s[3])); tprev = tt
+            else: out.append(s)
+            if s[0] == 3: last_ab = (s[2], s[3])
+    c['stim'] = out
+    return c
+
+def wave_case(c, sh, trig, reads, ops):
+    """c: a case on converter B; sh: REG_WAVE_SH; trig: WTRIG_* names; reads: what each op 13 must find, in order:
+    dict(held, forced, trig=(kind, truth index) or None, after_prev=True: every sample newer than the previous read);
+    ops: (t_ps, OP_READ | OP_FORCE | 1, reg, value)"""
+    mask = sum(1 << K[t] for t in trig)
+    en = next(v for k, r, v, _ in c['regs'] if r == K['REG_EN']) | (1 << K['EN_WAVE'])
+    c['regs'] = [x for x in c['regs'] if x[1] != K['REG_EN']] + [reg('REG_WAVE_TRIG', mask), reg('REG_WAVE_SH', sh), reg('REG_EN', en)]
+    lines, _ = stim_lines(c['stim'])
+    c.update(wave=dict(sh=sh, trig=trig, reads=reads, line_b=lines[1], hi=HI, lo=LO), rtl_only=True)
+    return with_ops(c, ops)
+
+def wave_rec():
+    """WTRIG_REC at sample shift 3 (64 ns): a read after the first byte's capture (it re-arms); a byte inside the new
+    capture's first 512 samples (ignored) and the next one (the trigger); a read while not held (seam invalid, capture
+    undisturbed); the next byte's capture read"""
+    bt = 1e12 / 115200
+    c = uart_case('wave_rec_sh3', 115200, b'\x55\xa3\x0f\x3c\x81', chan='B', gap_bits=0,
+                  gap_after={0: 27, 1: 1, 2: 60, 3: 60})   # byte 1 inside the re-armed capture's first 512 samples
+    tr = c['truth']
+    rd = 262e6                                         # an op 13 read lasts ~262 us (2051 bytes at 62.5 MHz)
+    t1 = tr[0]['t_ps'] + 40e6
+    ops = [(t1, OP_READ, 0, 0), (tr[2]['t_ps'] + 40e6, OP_READ, 0, 0), (tr[3]['t_ps'] - 40e6, OP_READ, 0, 0),
+           (tr[4]['t_ps'] + 40e6, OP_READ, 0, 0)]
+    return wave_case(c, 3, ['WTRIG_REC'], [dict(held=True, forced=False, trig=('rec', 0)), dict(held=True, forced=False, trig=('rec', 2)),
+                                          dict(held=False), dict(held=True, forced=False, trig=('rec', 3))], ops)   # byte 3 came
+    # during the unheld read and held the capture: byte 4 is ignored
+
+WAVE_READ_AFTER_PS = 40_000_000              # a read this long after the trigger event: its 512 later samples are in
+                                              # (shift 3: 33 us; shift 4: 66 us, read later)
+
+def wave_uart_trig(name, sh, trig, kind, data, bad=None, parity=None):
+    """one byte's capture: WTRIG_REC (every byte records) or WTRIG_ERR (the faulty byte only)"""
+    c = uart_case(name, 57600, data, chan='B', gap_bits=30, parity=parity, faults=bad or {})
+    i = min(bad) if bad else 0
+    after = WAVE_READ_AFTER_PS * max(1, (1 << sh) // 8)
+    return wave_case(c, sh, [trig], [dict(held=True, forced=False, trig=(kind, i))], [(c['truth'][i]['t_ps'] + after, OP_READ, 0, 0)])
+
+def wave_can_trig(name, sh, trig, kind, frames, i):
+    c = can_case(name, 500000, frames, chan='B')
+    t = c['truth'][i]; t_ref = t['t_ps'] if kind == 'can_sof' else t['t_ev_ps']
+    after = WAVE_READ_AFTER_PS * max(1, (1 << sh) // 8)
+    return wave_case(c, sh, [trig], [dict(held=True, forced=False, trig=(kind, i))], [(t_ref + after, OP_READ, 0, 0)])
+
+def wave_force():
+    """mask 0: op 14 after the ring is full holds it at once; op 14 inside a new capture's first 1024 samples holds it
+    only when all of them are newer than the restart (the read before it re-armed): its oldest is after that read"""
+    c = uart_case('wave_force', 57600, b'\x5a', chan='B')
+    t0 = 200e6; rd = WAVE_READ_PS
+    ops = [(t0, OP_FORCE, 0, 0), (t0 + 5e6, OP_READ, 0, 0), (t0 + 5e6 + rd + 8e6, OP_FORCE, 0, 0), (t0 + 5e6 + rd + 70e6, OP_READ, 0, 0)]
+    c['stim'][-1] = (4, c['stim'][-1][1] + round(2 * rd), 0, 0)
+    return wave_case(c, 3, [], [dict(held=True, forced=True), dict(held=True, forced=True, after_prev=True)], ops)
+
+def wave_force_then_event():
+    """op 14 in a capture's first 512 samples, then a byte before the force could hold: the trigger wins (not forced)"""
+    c = uart_case('wave_force_then_event', 115200, b'\x5a', chan='B')
+    t_b = c['truth'][0]['t_ps']
+    ops = [(t_b - 54e6, 1, K['REG_WAVE_TRIG'], 1 << K['WTRIG_REC']),   # a waveform setting restarts the capture
+           (t_b - 44e6, OP_FORCE, 0, 0), (t_b + WAVE_READ_AFTER_PS, OP_READ, 0, 0)]
+    return wave_case(c, 3, ['WTRIG_REC'], [dict(held=True, forced=False, trig=('rec', 0))], ops)
+
+WAVE_GAP_BITS = 120                          # the line high between the bytes of the write cases: a read (~262 us) fits
+
+def wave_write_discards():
+    """the waveform's own settings while a capture is held and unread restart it (bus_pkg, REG_WAVE_SH): a REG_WAVE_TRIG
+    write, then EN_WAVE off and on again; each read finds nothing held, and the byte after each restart holds a capture"""
+    c = uart_case('wave_write_discards', 115200, b'\x5a\x3c\x81', chan='B', gap_bits=WAVE_GAP_BITS)
+    tr = c['truth']; a = WAVE_READ_AFTER_PS
+    en_dec = next(v for k, r, v, _ in c['regs'] if r == K['REG_EN']); en = en_dec | (1 << K['EN_WAVE'])
+    ops = [(tr[0]['t_ps'] + a, 1, K['REG_WAVE_TRIG'], 1 << K['WTRIG_REC']), (tr[0]['t_ps'] + a + 5e6, OP_READ, 0, 0),
+           (tr[1]['t_ps'] + a, 1, K['REG_EN'], en_dec), (tr[1]['t_ps'] + a + 2e6, 1, K['REG_EN'], en),
+           (tr[1]['t_ps'] + a + 5e6, OP_READ, 0, 0), (tr[2]['t_ps'] + a, OP_READ, 0, 0)]
+    return wave_case(c, 3, ['WTRIG_REC'], [dict(held=False), dict(held=False), dict(held=True, forced=False, trig=('rec', 2))], ops)
+
+def wave_write_keeps():
+    """other register writes while a capture is held leave it (bus_pkg, REG_WAVE_SH): REG_EN rewritten, two other
+    decoders' registers, and a decoder switch as the contract has it with EN_WAVE kept (REG_EN = EN_WAVE alone, then
+    all); the next byte would hold a new capture had a write restarted it: the read finds the first byte's"""
+    c = uart_case('wave_write_keeps', 115200, b'\x5a\x3c', chan='B', gap_bits=WAVE_GAP_BITS)
+    tr = c['truth']; a = WAVE_READ_AFTER_PS
+    en = next(v for k, r, v, _ in c['regs'] if r == K['REG_EN']) | (1 << K['EN_WAVE'])
+    ops = [(tr[0]['t_ps'] + a, 1, K['REG_EN'], en), (tr[0]['t_ps'] + a + 1e6, 1, K['REG_SPI_CFG'], 1),
+           (tr[0]['t_ps'] + a + 2e6, 1, K['REG_UA_CFG'], 1 << K['UART_CFG_DATA7']),
+           (tr[0]['t_ps'] + a + 3e6, 1, K['REG_EN'], 1 << K['EN_WAVE']), (tr[0]['t_ps'] + a + 4e6, 1, K['REG_EN'], en),
+           (tr[1]['t_ps'] + a, OP_READ, 0, 0)]
+    return wave_case(c, 3, ['WTRIG_REC'], [dict(held=True, forced=False, trig=('rec', 0))], ops)
+
+WAVE_READ_PS = 262_500_000                    # an op 13 read: 2051 bytes at 62.5 MHz SPI
+
+CASES = {
+    'wave_rec_sh3': wave_rec,
+    'wave_rec_sh0': lambda: wave_uart_trig('wave_rec_sh0', 0, 'WTRIG_REC', 'rec', b'\x5a\x96'),
+    'wave_err_sh0': lambda: wave_uart_trig('wave_err_sh0', 0, 'WTRIG_ERR', 'err', b'\x11\x22\x33\x44', bad={2: 'parity'}, parity='even'),
+    'wave_err_sh2': lambda: wave_uart_trig('wave_err_sh2', 2, 'WTRIG_ERR', 'err', b'\x11\x22\x33\x44', bad={2: 'parity'}, parity='even'),
+    'wave_can_sof_sh0': lambda: wave_can_trig('wave_can_sof_sh0', 0, 'WTRIG_CAN_SOF', 'can_sof', [rframe(dlc=2), rframe(dlc=1)], 0),
+    'wave_can_sof_sh4': lambda: wave_can_trig('wave_can_sof_sh4', 4, 'WTRIG_CAN_SOF', 'can_sof', [rframe(dlc=2), rframe(dlc=1)], 0),
+    'wave_can_err_sh0': lambda: wave_can_trig('wave_can_err_sh0', 0, 'WTRIG_CAN_ERR', 'can_err', [rframe(dlc=2), rframe(dlc=8, fault='stuff'), rframe(dlc=1)], 1),
+    'wave_can_err_sh4': lambda: wave_can_trig('wave_can_err_sh4', 4, 'WTRIG_CAN_ERR', 'can_err', [rframe(dlc=2), rframe(dlc=8, fault='stuff'), rframe(dlc=1)], 1),
+    'wave_force': wave_force,
+    'wave_force_then_event': wave_force_then_event,
+    'wave_write_discards': wave_write_discards,
+    'wave_write_keeps': wave_write_keeps,
+    'switch_decoders': sw_plan,
+    'uart_start_modes': modes_plan,
+    'uart_widths': widths_plan,
+    'uart_7n1': lambda: uart_case('uart_7n1', 115200, b'\x7f\x00' * 4 + rbytes(6), data_bits=7),
+    'uart_7e1': lambda: uart_case('uart_7e1', 57600, rbytes(12), parity='even', data_bits=7),
+    'uart_7o1_errors': lambda: uart_case('uart_7o1_errors', 38400, rbytes(10), parity='odd', faults={2: 'parity', 5: 'frame', 7: 'parity'},
+                                         gap_bits=2, data_bits=7),
+    'uart_7n1_break': lambda: uart_case('uart_7n1_break', 19200, b'\x7f\x40\x00\x15', faults={2: 'break'}, gap_bits=3, data_bits=7),
+    'uart_7e1_on_b': lambda: uart_case('uart_7e1_on_b', 115200, rbytes(8), parity='even', chan='B', data_bits=7),
+    'uart_115200_8n1': lambda: uart_case('uart_115200_8n1', 115200, b'Hello\x00\xff\x55\xaa\x80\x01'),
+    'uart_9600_8e1_sh3': lambda: uart_case('uart_9600_8e1_sh3', 9600, rbytes(12), sh=3, parity='even'),
+    'uart_57600_8o1_perr': lambda: uart_case('uart_57600_8o1_perr', 57600, rbytes(10), parity='odd', faults={3: 'parity', 7: 'parity'}),
+    'uart_115200_ferr': lambda: uart_case('uart_115200_ferr', 115200, rbytes(8), faults={2: 'frame', 5: 'frame'}, gap_bits=2),
+    'uart_19200_break': lambda: uart_case('uart_19200_break', 19200, b'\x11\x22\x00\x33', faults={2: 'break'}, gap_bits=3),
+    'uart_115200_fast_plus2pct': lambda: uart_case('uart_115200_fast_plus2pct', 115200, rbytes(16), rate_err=+0.02),
+    'uart_115200_slow_minus2pct': lambda: uart_case('uart_115200_slow_minus2pct', 115200, rbytes(16), rate_err=-0.02),
+    'uart_b2b_no_gap': lambda: uart_case('uart_b2b_no_gap', 230400, rbytes(20), gap_bits=0),
+    'uart_10400_sh4': lambda: uart_case('uart_10400_sh4', 10400, rbytes(8), sh=4),
+    'uart_a_and_b': lambda: uart_case('uart_a_and_b', 115200, rbytes(10), other=(38400, rbytes(6))),
+    'uart_fifo_overflow': lambda: uart_case('uart_fifo_overflow', 3000000, rbytes(300), gap_bits=0, drain_us=0),
+    'uart_on_b': lambda: uart_case('uart_on_b', 115200, rbytes(8), chan='B'),
+    'dense_uart_ab': lambda: dict(dense(uart_case('dense_uart_ab', 3000000, rbytes(200), gap_bits=0, lead={'A': COLLIDE_LEAD_PS},
+                                                  other=(round(3000000 * (1 - COLLIDE_RATE_OFS)), rbytes(200)))), collide=True),
+    'dense_uart_partial': lambda: dense(uart_case('dense_uart_partial', 1000000, rbytes(150), gap_bits=0), PARTIAL_READ_WORDS),
+    'fifo2_overflow': lambda: dict(uart_case('fifo2_overflow', 3000000, rbytes(600), gap_bits=0, drain_us=0), fifo_blocks=2),
+    'fifo2_dense_spi': lambda: dict(dense(spi_case('fifo2_dense_spi', 4e6, [list(rbytes(R.randrange(1, 17))) for _ in range(FIFO2_FRAMES)],
+                                                   frame_gap_us=8, gap_us=3)), fifo_blocks=2, seeds=FIFO2_SEEDS, cross=True),
+    'uart_overrun_recover': lambda: overrun_case('uart_overrun_recover'),
+    'uart_poll_overflow': lambda: poll_case('uart_poll_overflow'),
+    'dense_spi_4m': lambda: dense(spi_case('dense_spi_4m', 4e6, [list(rbytes(16)) for _ in range(12)], frame_gap_us=8, gap_us=3)),
+    'can_500k_std': lambda: can_case('can_500k_std', 500000, [rframe(dlc=d) for d in range(9)]),
+    'can_500k_ext': lambda: can_case('can_500k_ext', 500000, [rframe(ext=True) for _ in range(8)]),
+    'can_500k_rtr': lambda: can_case('can_500k_rtr', 500000, [rframe(rtr=True, dlc=0), rframe(rtr=True, dlc=4),
+                                     rframe(ext=True, rtr=True, dlc=8), rframe(dlc=2)]),
+    'can_500k_dlc_over_8': lambda: can_case('can_500k_dlc_over_8', 500000, [rframe(dlc=d) for d in (9, 12, 15)]),
+    'can_500k_nak': lambda: can_case('can_500k_nak', 500000, [rframe(fault='nak'), rframe(), rframe(ext=True, fault='nak')]),
+    'can_1m_plus1pct': lambda: can_case('can_1m_plus1pct', 1000000, [rframe(dlc=8), rframe(ext=True, dlc=8)] * 2, rate_err=0.01),
+    'can_1m_minus1pct': lambda: can_case('can_1m_minus1pct', 1000000, [rframe(dlc=8), rframe(ext=True, dlc=8)] * 2, rate_err=-0.01),
+    **{f'can_drift_{r // 1000}k_{p:+.1f}pct'.replace('.', 'p').replace('+', 'plus').replace('-', 'minus'):
+       (lambda r=r, p=p: can_case(f'can_drift_{r // 1000}k_{p:+.1f}pct'.replace('.', 'p').replace('+', 'plus').replace('-', 'minus'), r,
+                                  [rframe(dlc=8), rframe(ext=True, dlc=8)] * 2, rate_err=p / 100))
+       for r in CAN_DRIFT_RATES for p in CAN_DRIFT_PCT},
+    'can_125k_sh2': lambda: can_case('can_125k_sh2', 125000, [rframe(), rframe(ext=True), rframe()], sh=2),
+    'can_500k_back_to_back': lambda: can_case('can_500k_back_to_back', 500000, [rframe() for _ in range(6)]),
+    'can_500k_stuff_error': lambda: can_case('can_500k_stuff_error', 500000, [rframe(dlc=8), rframe(dlc=8, fault='stuff'), rframe(dlc=3)]),
+    'can_500k_crc_error': lambda: can_case('can_500k_crc_error', 500000, [rframe(dlc=4, fault='crc'), rframe(dlc=1)]),
+    'can_500k_form_error': lambda: can_case('can_500k_form_error', 500000, [rframe(dlc=5, fault='form'), rframe(dlc=2)]),
+    'can_500k_eof_overload': lambda: can_case('can_500k_eof_overload', 500000, [rframe(dlc=6, fault='overload'), rframe(dlc=2)]),
+    'i2c_100k_write': lambda: i2c_case('i2c_100k_write', 100000, [i2c_write(0x50, list(rbytes(6)))]),
+    'i2c_400k_read_rstart': lambda: i2c_case('i2c_400k_read_rstart', 400000, [i2c_read_reg(0x68, 0x3B, 6), i2c_write(0x68, [0x6B, 0x00])]),
+    'i2c_1m_nack_addr': lambda: i2c_case('i2c_1m_nack_addr', 1000000, [['S', (0x77 << 1, False), 'P'], i2c_write(0x20, list(rbytes(3)), nack_last=True)]),
+    'i2c_400k_stretch': lambda: i2c_case('i2c_400k_stretch', 400000, [i2c_read_reg(0x40, 0x01, 4)], stretch=3.0),
+    'i2c_100k_sh3': lambda: i2c_case('i2c_100k_sh3', 100000, [i2c_write(0x3C, list(rbytes(4)))], sh=3),
+    'i2c_400k_scl_on_b': lambda: i2c_case('i2c_400k_scl_on_b', 400000, [i2c_read_reg(0x1D, 0x0F, 2)], scl_on_b=True),
+    'i2c_400k_spikes': lambda: i2c_case('i2c_400k_spikes', 400000, [i2c_write(0x50, list(rbytes(5)))], spikes=5, glitch=3),
+    'spi_1m_mode0': lambda: spi_case('spi_1m_mode0', 1e6, [list(rbytes(4)), list(rbytes(2)), list(rbytes(6))]),
+    'spi_4m_mode1': lambda: spi_case('spi_4m_mode1', 4e6, [list(rbytes(5)), list(rbytes(3))], cpha=1),
+    'spi_2m_mode2_lsb': lambda: spi_case('spi_2m_mode2_lsb', 2e6, [list(rbytes(4)), list(rbytes(4))], cpol=1, lsb=True),
+    'spi_10m_mode3': lambda: spi_case('spi_10m_mode3', 10e6, [list(rbytes(8)), list(rbytes(8))], cpol=1, cpha=1, gap_us=2),
+    'spi_1m_partial': lambda: spi_case('spi_1m_partial', 1e6, [list(rbytes(2)) + [('bits', 0x5, 3)], [('bits', 0x2D, 6)], list(rbytes(1))]),
+    'spi_1m_sck_on_b_sh2': lambda: spi_case('spi_1m_sck_on_b_sh2', 1e6, [list(rbytes(3)), list(rbytes(3))], sck_on_b=True, sh=2),
+    'kline_fast_init_kwp': lambda: kline_case('kline_fast_init_kwp', [kwp(0x10, 0xF1, [0x81]), kwp(0xF1, 0x10, [0xC1, 0xEF, 0x8F]),
+                                                                    kwp(0x10, 0xF1, [0x21, 0x01]), kwp(0xF1, 0x10, [0x61, 0x01, 0x12, 0x34])]),
+    'can_250k_on_b_inverted': lambda: can_case('can_250k_on_b_inverted', 250000, [rframe(), rframe(ext=True)], chan='B', inv=True),
+    'kline_switch': kline_switch,
+    'kline_5baud': lambda: kline_5baud_case('kline_5baud'),
+    'kline_5baud_2': lambda: kline_5baud_case('kline_5baud_2', addr=KL_ADDR_2, baud=KL_5BAUD_SLOW, stop_low=True, stray_ms=KL_STRAY_MS,
+                                              rtl_only=True),
+}
+
+# cases that take Icarus more than a few minutes (simulated time: K-line wake-ups are tens of ms; ~10 ms a minute)
+SLOW = {'kline_fast_init_kwp', 'kline_switch', 'kline_5baud', 'kline_5baud_2'}
+VERILATOR_ONLY = {'kline_5baud', 'kline_5baud_2'}              # 2.5 s of bus time: hours in Icarus, ~a minute in Verilator (run.py SIM)
+
+def make(name):
+    """the case, with the random data seeded by its name (the same bytes whichever cases run)"""
+    R.seed(name)
+    return CASES[name]()
+
+def write_case(outdir, c):
+    with open(os.path.join(outdir, c['name'] + '.stim'), 'w') as f:
+        first = c['stim'][0]                             # the inputs' idle levels, before the core is set up
+        if first[0] == 3 and first[1] == 0: f.write('3 0 %d %d\n' % (first[2], first[3]))
+        f.write('4 %d 0 0\n' % IDLE_BEFORE_SETUP_PS)
+        for r in c['regs']: f.write('%d %d %d %d\n' % r)
+        f.write('2 0 0 0\n')
+        for s in c['stim']: f.write('%d %d %d %d\n' % s)
+    meta = {k: v for k, v in c.items() if k != 'stim'}
+    if 'cs' in c:                                        # the C SPI decoder's chip select (start_ps end_ps per frame)
+        with open(os.path.join(outdir, c['name'] + '.cs'), 'w') as f:
+            for s, e in c['cs']: f.write('%d %d\n' % (s, e))
+    meta['c_threshold'] = C_THRESHOLD
+    json.dump(meta, open(os.path.join(outdir, c['name'] + '.json'), 'w'), indent=1)
+
+if __name__ == '__main__':
+    out = sys.argv[1]; os.makedirs(out, exist_ok=True)
+    for n in (sys.argv[2:] or CASES): write_case(out, make(n))

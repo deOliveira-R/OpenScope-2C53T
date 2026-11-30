@@ -1,0 +1,87 @@
+# OpenScope bus analyser core for the FNIRSI 2C53T
+
+A second FPGA design for the scope's GW1N-UV2 (QN48), loaded in place of the capture core (`../core`) when the
+firmware enters a bus mode. It decodes serial buses from the two 8-bit converters in the FPGA and hands the
+firmware records over SPI. Same pins, same PLL, same SPI framing as the capture core; written in SystemVerilog, built
+with the open tools (Yosys, nextpnr-himbaechel, Apicula).
+
+Status: tested in simulation against the firmware's C decoders (`bench/`) and checked on the unit by hand
+(`tools/bus_unit.py`); the firmware has no bus mode for it yet.
+
+## What the core does
+
+- Converts each converter's 8-bit code to a logic level: a threshold with hysteresis and a glitch filter, optional
+  inversion (`rtl/bus_front.sv`).
+- Decoders, each turned on and off on its own (`REG_EN`), each waiting for its bus's own boundary when turned on
+  while the bus runs (the contract is in `rtl/bus_pkg.sv`, `REG_EN`):
+  - two UARTs (8 or 7 data bits, no/even/odd parity, framing errors, breaks; wait for an idle frame or start at the
+    next falling edge);
+  - the K-line wake-up patterns on UART A's converter (ISO 14230-2 fast init; ISO 9141-2 5-baud init with its
+    address byte read; the bytes themselves are UART A's);
+  - SPI (mode 0-3, MSB or LSB first; a frame ends on an SCK gap, the scope has no chip-select input);
+  - I2C (START, repeated START, STOP, ACK/NACK, clock stretching);
+  - CAN, listen only (standard and extended frames, RTR, stuff, CRC, form and ACK errors, resynchronisation).
+- Timestamps every record with the 125 MHz clock (32 bits) and writes it to a 1024-word FIFO (2048 with
+  `FIFO_BLOCKS=2`). When the FIFO is full, records are dropped and counted; one `REC_LOST` record with the count
+  goes out once it is half empty again.
+- Keeps a 1024-sample waveform of both converters, triggered by decoder events or held on request (ops 13, 14).
+- Says what it is: op E2 returns 'O' 'B', the protocol version, the build tag, capability bits and the FIFO depth.
+
+The protocol is specified in the header of `rtl/bus_cmd.sv`; every number is in `rtl/bus_pkg.sv`.
+
+## Files
+
+| File | Job |
+|---|---|
+| `rtl/bus_pkg.sv` | Opcodes, registers, record formats, timing windows, the decoders' contracts: every protocol number. |
+| `rtl/clkgen.sv` | PLL: 25 MHz -> 125 MHz, and the reset that holds the core until the PLL has locked. |
+| `rtl/adc_in.sv` | The two converters: their clocks out (125 MHz, in antiphase), their data in. |
+| `rtl/bus_front.sv` | One converter's code -> logic level: threshold with hysteresis, glitch filter, inversion. |
+| `rtl/ts_tick.sv` | A tick every 2^n clocks from the timestamp (sample tick, waveform tick). |
+| `rtl/bus_regs.sv` | The registers (125 MHz side). |
+| `rtl/uart_rx.sv` | UART receiver (two instances). |
+| `rtl/kline_wake.sv` | K-line wake-up patterns and the 5-baud address byte. |
+| `rtl/spi_dec.sv` | SPI decoder, one data line. |
+| `rtl/i2c_dec.sv` | I2C decoder, listen only. |
+| `rtl/can_rx.sv` | CAN 2.0 receiver, listen only; its record in a block RAM of its own. |
+| `rtl/rec_wr.sv` | Writes the decoders' records into the FIFO; drops and counts them when it is full. |
+| `rtl/wave_cap.sv` | The waveform ring and its trigger states. |
+| `rtl/spi_slave.sv` | SPI slave, mode 3 (SCLK side). |
+| `rtl/bus_cmd.sv` | The commands (SCLK side); the protocol's specification is its header. |
+| `rtl/bus_sync.sv` | Everything that crosses between the SPI clock and the core clock. |
+| `rtl/top.sv` | Pins, the decoders, the record writer, the memories. |
+| `pins.cst`, `clocks.sdc` | The capture core's, unchanged (every input with `PCI_CLAMP=OFF`). |
+| `build.sh` | Synthesis, place and route, pack: `build/top.fs`. |
+| `bench/` | The test bench: the RTL and the firmware's C decoders against a truth (see `bench/README.md`). |
+| `tools/io_same.py` | Compares the I/O of two placed designs: a design for this board must match the capture core's pins. |
+| `tools/bus_unit.py` | The core on the unit through the shell's raw SPI commands: identity, a forced waveform, a UART test. |
+
+The simulation models of the vendor cells are the capture core's (`../core/sim/cells_sim.sv`).
+
+## Build
+
+    sh build.sh
+
+Tools as `../core/README.md` (nextpnr `deOliveira-R/nextpnr` `gw1n2-alusel` `52c8e5fb` with `--vopt ff_sel`, Apicula
+`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Seed 29 (the largest margin over seeds 1..32): clk
+144.36 MHz against 125, SCLK 82.03 against 62.5; 1606 LUT4, 480 ALU, 996 DFF, 3 of 4 block RAMs. `build/top.fs` has
+sha256 `1468c567519b24191d132da6227c582b1fcec6c3618c219e1dedd76a01b6a625` (74,678-byte stream); a rebuild is
+bit-identical. The build fails if either clock is missed.
+
+## On the unit
+
+    python3 scripts/fpga_put.py fpga/bus/build/top.fs --name bus --load    # into the flash slot (boot off), then load it
+    uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py ident
+    uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py wave
+    uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py uart A 2000 160 176 edge
+
+The firmware asks a loaded design for its identity and acquires only from a capture core, so with this core in the
+FPGA it sends it nothing. `fpga reload builtin` (or a power cycle, with the slot's boot flag off) returns to the
+capture core. Checked on 2026-11-30: E2 and E0 as specified, both converters in the waveform, and the UART decoder on
+a 1 kHz square at 2 bits a period (`edge`: a square never gives an idle frame): 204 and 203 bytes of 0x55, no flags.
+
+## Open
+
+- A 5-baud address with bit 0 low gives no address record (see `bench/README.md`).
+- The minimum sample-tick shift and CAN prescaler are not enforced (CAN needs a time quantum of
+  `CAN_TQ_MIN_CLKS` clocks or more).
