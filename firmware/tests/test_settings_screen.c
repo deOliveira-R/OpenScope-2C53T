@@ -216,7 +216,7 @@ static void test_list_actions(void)
     CHECK("OK on Firmware Update: settings_env_fw_update, once",
           env_key(BTN_OK) == SCR_DRAW_FULL && E.fw == 1 && E.usb == 0 && E.reset == 0);
     boot();
-    CHECK("MENU on the list: Home, as one sys.mode set", env_key(BTN_MENU) == SCR_HANDLED && env_log_is("mode(4);") &&
+    CHECK("MENU on the list: Home, as one sys.mode set", env_key(BTN_MENU) == SCR_HANDLED && env_log_is("mode(5);") &&
                                                          screen_base() == SCR_HOME && E.left == 0);
     boot();
     env_mode_applies = false;

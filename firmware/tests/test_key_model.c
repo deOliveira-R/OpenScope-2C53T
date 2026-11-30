@@ -779,9 +779,13 @@ static uint8_t pre_b1_code(key_action_t a)
 static uint32_t km_grid(key_cmd_t (*fn)(const key_ctx_t *, button_id_t, bool), unsigned *count)
 {
     static const uint8_t openers[] = { BTN_NONE, BTN_PRM, BTN_TRIGGER, BTN_CH1, BTN_CH2, BTN_MENU };
+    /* The modes of the pinned grid, in the order it ran them (device_mode_t
+     * 0..4 then; Bus came later, between them: test_global checks it apart). */
+    static const device_mode_t grid_modes[] = { MODE_OSCILLOSCOPE, MODE_MULTIMETER, MODE_SIGNAL_GEN,
+                                                MODE_SETTINGS, MODE_HOME };
     uint32_t h = 2166136261u;
     unsigned n = 0;
-    for (int mode = 0; mode < MODE_COUNT; mode++)
+    for (unsigned gm = 0; gm < sizeof grid_modes / sizeof grid_modes[0]; gm++)
     for (int depth = 0; depth < 8; depth += 3)
     for (unsigned v = 0; v < sizeof k_grid_views; v++)
     for (int f = 0; f < KM_GRID_TIME_JOBS; f++)
@@ -795,7 +799,7 @@ static uint32_t km_grid(key_cmd_t (*fn)(const key_ctx_t *, button_id_t, bool), u
     for (int lng = 0; lng < 2; lng++) {
         key_ctx_t c;
         memset(&c, 0, sizeof c);
-        c.mode = (device_mode_t)mode; c.view = view_sel_mode(k_grid_views[v]);
+        c.mode = grid_modes[gm]; c.view = view_sel_mode(k_grid_views[v]);
         c.focus = (key_focus_t)f; c.cursors_on = cur; c.mask_present = mk; c.active_channel = (uint8_t)ach;
         c.osc_menu_open = op; c.osc_menu_locked = lk; c.osc_menu_opener = openers[o];
         const key_cmd_t k = fn(&c, (button_id_t)b, lng != 0);

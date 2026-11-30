@@ -1,0 +1,26 @@
+/*
+ * OpenScope 2C53T - the Bus instrument's share of the shared pool (shared_mem.h, SHMEM_OWNER_BUS)
+ *
+ * While the Bus posture is in, the bus holds the pool (the scope's spectrum and persistence give it up and come
+ * back when Bus is left: tasks/scope_apply.h). Today it holds the record ring the acquisition task fills from the
+ * bus core's FIFO (fpga_bus.c); the rest is room for what the Bus instrument adds (a catalog of IDs, a stream
+ * buffer). The pool is zeroed when it changes owner.
+ */
+#ifndef BUS_POOL_H
+#define BUS_POOL_H
+
+#include <stdint.h>
+#include "bus_rec.h"
+
+/* Records waiting for a consumer: about a quarter of a second of a 500 kbit/s CAN bus at full load (~4000 frames/s,
+ * the shortest frame ~110 bits with stuffing), so a consumer that reads once per display frame (50 ms) or per
+ * shell command never makes the ring the place records are lost. */
+#define BUS_POOL_RING_RECORDS  1024u
+
+typedef struct {
+    bus_rec_t ring[BUS_POOL_RING_RECORDS];
+} bus_pool_t;
+
+#define SHMEM_NEED_BUS  ((uint32_t)sizeof(bus_pool_t))
+
+#endif

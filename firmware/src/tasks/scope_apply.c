@@ -74,10 +74,36 @@ void scope_apply_fft_settings(void)
     fft_set_max_hold(prop_get(P(FFT_MAXHOLD)) != 0);
 }
 
+bool scope_apply_pool_lent(void)
+{
+    return shared_mem_get(SHMEM_OWNER_BUS) != NULL;
+}
+
+/* The FFT on the pool, with the fft.* properties. */
+static void fft_start(void)
+{
+    fft_config_t c;
+    c.window         = (fft_window_t)prop_get(P(FFT_WINDOW));
+    c.sample_rate_hz = 44100.0f;
+    c.ref_level_db   = 0.0f;
+    c.db_range       = 80.0f;
+    c.peak_count     = 4;
+    c.avg_count      = model_fft_avg_counts[prop_get(P(FFT_AVG))];
+    c.max_hold       = prop_get(P(FFT_MAXHOLD)) != 0;
+    c.zoom_start_bin = 1;
+    c.zoom_end_bin   = FFT_BINS - 1;
+    fft_init(&c);
+}
+
 void scope_view_select(scope_view_t v)
 {
     if ((unsigned)v >= (unsigned)SCOPE_VIEW_COUNT || v == scope_view) return;
 
+    if (scope_apply_pool_lent()) {      /* stored: the view takes its memory when the bus gives the pool back */
+        if (scope_view_uses_fft(v)) scope_apply_persist_off();
+        scope_view = v;
+        return;
+    }
     if (!scope_view_uses_fft(v)) {
         scope_view = v;                 /* stop drawing a spectrum before the pool goes */
         fft_deinit();                   /* no-op if the FFT does not hold it */
@@ -88,19 +114,28 @@ void scope_view_select(scope_view_t v)
         /* The pool is shared with persistence: hand it over cleanly instead
          * of leaving persistence drawing from a buffer the FFT now owns. */
         scope_apply_persist_off();
-        fft_config_t c;
-        c.window         = (fft_window_t)prop_get(P(FFT_WINDOW));
-        c.sample_rate_hz = 44100.0f;
-        c.ref_level_db   = 0.0f;
-        c.db_range       = 80.0f;
-        c.peak_count     = 4;
-        c.avg_count      = model_fft_avg_counts[prop_get(P(FFT_AVG))];
-        c.max_hold       = prop_get(P(FFT_MAXHOLD)) != 0;
-        c.zoom_start_bin = 1;
-        c.zoom_end_bin   = FFT_BINS - 1;
-        fft_init(&c);
+        fft_start();
     }
     scope_view = v;
+}
+
+void scope_apply_pool_lend(void)
+{
+    fft_deinit();                       /* no-op if the FFT does not hold it; scope_view stays */
+}
+
+void scope_apply_pool_restore(void)
+{
+    if (scope_apply_pool_lent()) return;
+    if (scope_view_uses_fft(scope_view)) {
+        if (!fft_is_initialized()) fft_start();
+    } else if (scope_view == SCOPE_VIEW_XY) {
+        xy_prepare();
+    } else if (persist_enabled && !persist_is_initialized()) {
+        const persist_mode_t m = persist_get_mode();
+        persist_init();                 /* clears the mode: put it back */
+        persist_set_mode(m);
+    }
 }
 
 void scope_view_half_enter(uint8_t view)
@@ -114,16 +149,23 @@ void scope_apply_persist_off(void)
 {
     if (!persist_enabled) return;
     persist_enabled = false;
-    persist_deinit();
+    persist_deinit();                   /* releases only a pool persistence holds */
     /* Persistence switched on and off again inside X-Y took the buffer its
-     * trail is drawn in: X-Y gets it back. */
-    if (scope_view == SCOPE_VIEW_XY) xy_prepare();
+     * trail is drawn in: X-Y gets it back (when the bus gives the pool back,
+     * if it holds it). */
+    if (scope_view == SCOPE_VIEW_XY && !scope_apply_pool_lent()) xy_prepare();
 }
 
 bool scope_apply_persist_on(persist_mode_t m)
 {
     if (persist_enabled) {
         persist_set_mode(m);
+        return true;
+    }
+    if (scope_apply_pool_lent()) {      /* stored: the buffer comes when the bus gives the pool back */
+        if (scope_view_uses_fft(scope_view)) scope_view_select(SCOPE_VIEW_TIME);   /* stores only */
+        persist_set_mode(m);
+        persist_enabled = true;
         return true;
     }
     if (scope_view_uses_fft(scope_view))

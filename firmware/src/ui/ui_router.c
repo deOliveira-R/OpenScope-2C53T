@@ -23,6 +23,7 @@
 #include "home_screen.h"
 #include "settings_screen.h"
 #include "siggen_screen.h"
+#include "bus_screen.h"
 #include "meter_screen.h"
 #include "scope_screen.h"
 #include "osc_menu_screen.h"
@@ -32,8 +33,8 @@
 
 _Static_assert((unsigned)SCR_COUNT <= (unsigned)(DCMD_DRAW_ACTIVE_END - DCMD_DRAW_ACTIVE),
                "every screen id fits the DCMD_DRAW_ACTIVE range");
-_Static_assert(MODE_OSCILLOSCOPE == 0 && MODE_MULTIMETER == 1 && MODE_SIGNAL_GEN == 2,
-               "a base screen's instrument id is its mode value (sys.instrument 0..2)");
+_Static_assert(MODE_OSCILLOSCOPE == 0 && MODE_MULTIMETER == 1 && MODE_SIGNAL_GEN == 2 && MODE_BUS == 3,
+               "a base screen's instrument id is its mode value (sys.instrument 0..3)");
 
 /* Per key (input task): set by the lock, which never ran the settings
  * service (a run notes its own changes when it ends). */
@@ -146,7 +147,7 @@ static const screen_hooks_t ur_hooks = {
 /* ── the table ─────────────────────────────────────────────────────── */
 
 static const screen_t *const ur_screens[] = {
-    &home_screen, &scope_screen, &meter_screen, &siggen_screen,
+    &home_screen, &scope_screen, &meter_screen, &siggen_screen, &bus_screen,
     &settings_screen, &settings_sound_screen, &settings_about_screen,
     &osc_menu_screen, &gallery_screen, &logo_screen, &power_prompt_screen,
 };

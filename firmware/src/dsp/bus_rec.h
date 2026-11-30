@@ -13,7 +13,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "fpga_bus_regs.h"
+#include "../drivers/fpga_bus_regs.h"
 
 typedef struct {
     uint8_t  type;                               /* FPGA_BUS_REC_* */

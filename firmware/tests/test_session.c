@@ -521,6 +521,14 @@ static uint16_t newest(model_session_info_t *info)     /* the newest record of t
     if (info) (void)model_session_parse(g_rec, (uint16_t)(n <= MODEL_SESSION_MAX_BYTES ? n : 0u), info);
     return (uint16_t)n;
 }
+/* The programs one log record costs: its header, then its payload in page pieces (FLASH_REGION_PAGE_SIZE): from
+ * ceil(payload / page) pieces up to one more when it does not start on a page. */
+static bool record_programs(uint32_t programs, uint32_t payload)
+{
+    const uint32_t lo = 1u + (payload + FLASH_REGION_PAGE_SIZE - 1u) / FLASH_REGION_PAGE_SIZE;
+    const uint32_t hi = 1u + (payload + FLASH_REGION_PAGE_SIZE - 2u) / FLASH_REGION_PAGE_SIZE + 1u;
+    return programs >= lo && programs <= hi;
+}
 static void append_raw(const uint8_t *b, uint32_t n)   /* as another firmware, or damage, would */
 {
     if (flash_region_append(FLASH_REGION_SESSION, b, n) != FLASH_REGION_OK) { printf("FATAL: append\n"); exit(2); }
@@ -881,7 +889,7 @@ static void test_other_tables(void)
     /* a table with properties this build does not have, one it lacks, values it cannot hold,
      * and entries this build leaves out on purpose */
     ent_find(e, n, PROP_ID_CH1_POS)->id = 0x01F0;                 /* "ch1.pos" left, an unknown id took its value */
-    e[n++] = (ent_t){ 0x0D01, 7 };                                /* a group that does not exist here */
+    e[n++] = (ent_t){ 0x0F01, 7 };                                /* a group that does not exist here */
     e[n++] = (ent_t){ 0x05F7, -3 };
     ent_find(e, n, PROP_ID_CH1_VDIV)->v = 200;                    /* enum out of range */
     ent_find(e, n, PROP_ID_TRIG_X)->v = 5000;                     /* int out of range: not clamped */
@@ -1327,7 +1335,7 @@ static void test_flash(void)
     const uint32_t sw = settings_store_get_status()->writes, sp = nor_programs[0];
     CHECK(session_snapshot_save());
     CHECK(session_snapshot_status()->saves == 1 && log_records() == 1);
-    CHECK(nor_programs[1] >= 2 && nor_programs[1] <= 3);        /* header + payload (+ a page crossing) */
+    CHECK(record_programs(nor_programs[1], newest(NULL)));       /* header + payload (+ a page crossing) */
     CHECK(memcmp(settings_was, region_bytes(FLASH_REGION_SETTINGS), sizeof settings_was) == 0);
     CHECK(settings_store_get_status()->writes == sw && nor_programs[0] == sp && nor_erases[0] == 0);
     /* the settings record is the 60-byte v5 one, as before */
@@ -1359,10 +1367,10 @@ static void test_flash(void)
         erases += nor_erases[1] - e0;
         if (st->compactions != moves) {                 /* + the bank header */
             CHECK(nor_erases[1] <= e0 + 1u && log_records() == 1);
-            CHECK(nor_programs[1] - pr >= 3u && nor_programs[1] - pr <= 4u);
+            CHECK(record_programs(nor_programs[1] - pr - 1u, newest(NULL)));
         } else {
             CHECK(nor_erases[1] == e0 && log_records() == recs + 1u);
-            CHECK(nor_programs[1] - pr >= 2u && nor_programs[1] - pr <= 3u);
+            CHECK(record_programs(nor_programs[1] - pr, newest(NULL)));
         }
         seq = st->save_seq;
         if (day % 30 == 0) {

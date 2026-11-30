@@ -1,0 +1,68 @@
+/*
+ * OpenScope 2C53T - what the Bus instrument is set to, and the decoder that follows from it
+ *
+ * The user says what each probe is on (bus.ch1, bus.ch2: CAN-L, CAN-H, a UART line, the K-line, SPI's clock or data,
+ * I2C's clock or data); the family, the converter the decoder reads and its inversion follow from that, so they are
+ * not settings of their own: one Bus instrument, with the decoder chosen by the probes. Next to it the bit rate, the UART frame, the SPI mode
+ * and the two thresholds per converter (codes; from `bus level` or by hand), and run.
+ *
+ * bus_setup is the owner of these values: the bus.* properties read and write it (model/props_bus.c), the posture
+ * applies it (model_hw_fw.c op_bus_apply). A property is checked on its own range when it is set; whether the
+ * whole set makes a decoder is asked here, at apply, so a load in table order never refuses a value because the
+ * next one has not landed yet. Pure, host tested (tests/test_bus_setup.c).
+ */
+#ifndef BUS_SETUP_H
+#define BUS_SETUP_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "bus_cfg.h"
+
+/* What a probe is on. CH1 feeds converter A, CH2 converter B. */
+typedef enum {
+    BUS_LINE_OFF = 0,
+    BUS_LINE_CANL,        /* CAN, low wire: dominant reads low */
+    BUS_LINE_CANH,        /* CAN, high wire: dominant reads high (the decoder inverts it) */
+    BUS_LINE_UART,        /* a UART line (TX or RX); a second one on the other probe: two UARTs at the rate */
+    BUS_LINE_KLINE,       /* the K-line (ISO 9141 / 14230): a UART with the wake-up detector */
+    BUS_LINE_SCK,         /* SPI clock */
+    BUS_LINE_SDATA,       /* SPI data (MOSI or MISO) */
+    BUS_LINE_SCL,         /* I2C clock */
+    BUS_LINE_SDA,         /* I2C data */
+    BUS_LINE_COUNT
+} bus_line_t;
+
+#define BUS_PROBES            2u
+#define BUS_RATE_MIN        100u        /* bit/s: below every bus the decoders know (K-line 10400, UART 300) */
+#define BUS_RATE_MAX    3000000u        /* the fastest UART the bus core's bench runs (3 Mbaud) */
+#define BUS_RATE_DEFAULT 500000u        /* CAN on the car's powertrain bus */
+#define BUS_BITS_MIN          7u        /* UART data bits */
+#define BUS_BITS_MAX          8u
+#define BUS_SPI_MODES         4u        /* bit 1 = CPOL, bit 0 = CPHA */
+#define BUS_SPI_GAP_NS     5000u        /* SPI: SCK still this long ends a frame (the bus core bench's default) */
+#define BUS_I2C_GLITCH_CLKS   0u        /* I2C: no glitch filter beyond the front end's (the bench's default) */
+
+typedef struct {
+    uint8_t  line[BUS_PROBES];          /* bus_line_t, per probe */
+    uint32_t rate;                      /* bit/s: CAN, UART, K-line */
+    uint8_t  parity;                    /* bus_parity_t: UART */
+    uint8_t  bits;                      /* UART data bits */
+    uint8_t  spi_mode;
+    bool     spi_lsb;
+    uint8_t  th_lo[BUS_PROBES];         /* converter codes: a line reads 1 at >= hi, 0 below lo */
+    uint8_t  th_hi[BUS_PROBES];
+    bool     run;                       /* decode while the Bus posture is in */
+} bus_setup_t;
+
+/* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */
+extern bus_setup_t bus_setup;
+
+/* The built-in defaults (model_table.h holds the same numbers: tests/test_bus_setup.c). */
+void bus_setup_defaults(bus_setup_t *s);
+
+/* The decoder s asks for, checked down to the bus core's registers (bus_cfg_regs). False with *why when it makes
+ * none: no probe on a bus, two families at once, half of SPI or I2C, a threshold pair the wrong way round, or
+ * bus_cfg_regs' own reason (a rate the core cannot hold, ...). */
+bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why);
+
+#endif

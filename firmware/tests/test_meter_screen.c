@@ -200,7 +200,7 @@ static void test_keys(void)
     CHECK("OK: meter.hold on",                           one(&OHM, BTN_OK, SCR_DRAW, "meter_flag(0,1);", "HOLD"));
     CHECK("AUTO: meter.func = auto",                     one(&OHM, BTN_AUTO, SCR_DRAW, "meter_func(11);", "AUTO"));
     CHECK("AUTO on Auto: set again (re-arms the SoC)",   one(&(mstate_t){ AUTO_F, 0, 0, 0, 6 }, BTN_AUTO, SCR_DRAW, "meter_func(11);", "AUTO"));
-    CHECK("MENU: Home, as one sys.mode set",             one(&OHM, BTN_MENU, SCR_HANDLED, "mode(4);", ""));
+    CHECK("MENU: Home, as one sys.mode set",             one(&OHM, BTN_MENU, SCR_HANDLED, "mode(5);", ""));
     CHECK("CH1, CH2: a full repaint and nothing else",
           one(&OHM, BTN_CH1, SCR_DRAW_FULL, "", "") && one(&FUSE, BTN_CH2, SCR_DRAW_FULL, "", ""));
     int ok = 1;
@@ -253,7 +253,7 @@ static void test_keys(void)
     env_mode_applies = false;
     (void)env_key(BTN_MENU);
     CHECK("... with the owner only logging: the screen wrote no mode itself",
-          env_log_is("mode(4);") && current_mode == MODE_MULTIMETER && screen_base() == SCR_METER);
+          env_log_is("mode(5);") && current_mode == MODE_MULTIMETER && screen_base() == SCR_METER);
 }
 
 static void test_fuse_keys(void)

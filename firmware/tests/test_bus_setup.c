@@ -1,0 +1,80 @@
+/* What each probe is on -> the bus decoder (dsp/bus_setup.c). make test-bus-setup */
+#include <stdio.h>
+#include <string.h>
+#include "bus_setup.h"
+
+static unsigned checks, fails;
+#define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static bus_setup_t s;
+static bus_cfg_t c;
+static const char *why;
+
+static void on(uint8_t l1, uint8_t l2) { bus_setup_defaults(&s); s.line[0] = l1; s.line[1] = l2; why = ""; }
+static bool ok(void) { return bus_setup_cfg(&s, &c, &why); }
+static bool refused(const char *text) { return !bus_setup_cfg(&s, &c, &why) && strcmp(why, text) == 0; }
+
+int main(void)
+{
+    on(BUS_LINE_OFF, BUS_LINE_OFF);
+    CHECK(refused("no probe on a bus"));
+    CHECK(memcmp(&s, &bus_setup, sizeof s) == 0);          /* the live values start on the defaults */
+
+    /* CAN: CAN-L decoded as it is, CAN-H inverted; CAN-L wins when both are on. */
+    on(BUS_LINE_CANL, BUS_LINE_OFF);
+    CHECK(ok() && c.proto == BUS_PROTO_CAN && c.ch == 0 && !c.inv && c.rate == BUS_RATE_DEFAULT);
+    on(BUS_LINE_OFF, BUS_LINE_CANH);
+    CHECK(ok() && c.proto == BUS_PROTO_CAN && c.ch == 1 && c.inv);
+    on(BUS_LINE_CANH, BUS_LINE_CANL);
+    CHECK(ok() && c.proto == BUS_PROTO_CAN && c.ch == 1 && !c.inv);
+    on(BUS_LINE_CANL, BUS_LINE_OFF); s.rate = 3000000u;    /* no whole time quantum */
+    CHECK(!ok() && strncmp(why, "CAN", 3) == 0);
+
+    /* UART: one line, or two at the same rate; the frame options pass through. */
+    on(BUS_LINE_OFF, BUS_LINE_UART); s.rate = 9600u; s.parity = BUS_PARITY_EVEN; s.bits = 7u;
+    CHECK(ok() && c.proto == BUS_PROTO_UART && c.ch == 1 && c.parity == BUS_PARITY_EVEN && c.data_bits == 7u);
+    on(BUS_LINE_UART, BUS_LINE_UART); s.rate = 115200u;
+    CHECK(ok() && c.proto == BUS_PROTO_UART2 && c.ch == 0 && c.rate == 115200u && c.rate_b == 115200u);
+
+    /* K-line: one probe. */
+    on(BUS_LINE_OFF, BUS_LINE_KLINE); s.rate = 10400u;
+    CHECK(ok() && c.proto == BUS_PROTO_KLINE && c.ch == 1);
+    on(BUS_LINE_KLINE, BUS_LINE_KLINE); s.rate = 10400u;
+    CHECK(refused("one K-line probe"));
+
+    /* SPI and I2C: the clock's converter, the data on the other; half a bus is refused. */
+    on(BUS_LINE_SDATA, BUS_LINE_SCK); s.spi_mode = 3u; s.spi_lsb = true;
+    CHECK(ok() && c.proto == BUS_PROTO_SPI && c.ch == 1 && c.spi_mode == 3u && c.spi_lsb &&
+          c.spi_gap_ns == BUS_SPI_GAP_NS);
+    on(BUS_LINE_SCK, BUS_LINE_OFF);
+    CHECK(refused("SPI: a clock + a data"));
+    on(BUS_LINE_SCK, BUS_LINE_SCK);
+    CHECK(refused("SPI: a clock + a data"));
+    on(BUS_LINE_SCL, BUS_LINE_SDA);
+    CHECK(ok() && c.proto == BUS_PROTO_I2C && c.ch == 0 && c.i2c_glitch == BUS_I2C_GLITCH_CLKS);
+    on(BUS_LINE_SDA, BUS_LINE_OFF);
+    CHECK(refused("I2C: SCL + SDA"));
+
+    /* One family at a time. */
+    on(BUS_LINE_CANL, BUS_LINE_UART);
+    CHECK(refused("two buses at once"));
+
+    /* Thresholds: the pair of a probe in use must be the right way round; an unused probe's is not looked at. */
+    on(BUS_LINE_CANL, BUS_LINE_OFF); s.th_lo[0] = 170u; s.th_hi[0] = 166u;
+    CHECK(refused("thresholds: lo >= hi"));
+    on(BUS_LINE_CANL, BUS_LINE_OFF); s.th_lo[1] = 200u; s.th_hi[1] = 100u;
+    CHECK(ok());
+
+    /* The registers the decoder gets are bus_cfg's for the same configuration (the bench-checked path). */
+    on(BUS_LINE_OFF, BUS_LINE_CANH);
+    bus_regw_t a[BUS_CFG_REGS_MAX], b[BUS_CFG_REGS_MAX];
+    const char *w = "";
+    bus_cfg_t manual = { .proto = BUS_PROTO_CAN, .ch = 1, .rate = BUS_RATE_DEFAULT, .inv = true, .data_bits = 8,
+                         .spi_gap_ns = BUS_SPI_GAP_NS };
+    CHECK(ok());
+    const unsigned na = bus_cfg_regs(&c, a, &w), nb = bus_cfg_regs(&manual, b, &w);
+    CHECK(na > 0u && na == nb && memcmp(a, b, na * sizeof a[0]) == 0);
+
+    printf("test_bus_setup: %u checks, %u failures\n", checks, fails);
+    return fails ? 1 : 0;
+}

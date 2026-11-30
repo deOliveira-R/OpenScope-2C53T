@@ -74,8 +74,8 @@ static void fpga_set_ch2_frontend_range(uint8_t range_idx)
  * CH1 is routed. */
 static uint8_t channel_mask_from_enables(const scope_state_t *ss)
 {
-    if (ss->ch1.enabled && ss->ch2.enabled) return 3u;
-    return ss->ch2.enabled ? 2u : 1u;
+    if (ss->ch1.enabled && ss->ch2.enabled) return FE_ROUTE_BOTH;
+    return ss->ch2.enabled ? FE_ROUTE_CH2 : FE_ROUTE_CH1;
 }
 
 /* Set the converter routing, then both channels' relays, from the stored

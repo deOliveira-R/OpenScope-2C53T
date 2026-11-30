@@ -23,9 +23,9 @@
  * INSTRUMENTS. A property carries a group (the epoch it bumps) and an
  * instrument membership mask (INST_*). An instrument is a const table entry:
  * its member bit, the mode it maps to and a list of default overrides on top
- * of the built-in defaults, so "Scope", "Meter", "Generator" and later
- * "CANscope" (CH1/CH2 as CAN_H/CAN_L with its own timebase defaults) are
- * data, not code. sys.instrument is the model's name for the active one;
+ * of the built-in defaults, so "Scope", "Meter", "Generator" and "Bus" (the
+ * bus analyser: what each probe is on, the rate, the thresholds; its own FPGA
+ * core) are data, not code. sys.instrument is the model's name for the active one;
  * sys.mode (the old mode enum, settings and home included) stays as an alias.
  *
  * SAVE FORMS. PF_PERSIST = in the user profile (the settings record, M3).
@@ -73,17 +73,17 @@ typedef enum { UNIT_NONE, UNIT_V, UNIT_MV, UNIT_HZ, UNIT_PCT, UNIT_PERMILLE, UNI
  * first '.' is the group's (prop_group_prefix), and the id's high byte is
  * PG_x + 1. */
 typedef enum { PG_CH1, PG_CH2, PG_TB, PG_TRIG, PG_VIEW, PG_GEN, PG_METER, PG_SYS,
-               PG_FFT, PG_IL, PG_MASK, PG_UI, PG_COUNT } prop_group_t;
+               PG_FFT, PG_IL, PG_MASK, PG_UI, PG_BUS, PG_COUNT } prop_group_t;
 
 /* Instrument membership (prop_desc_t.inst). 0 = belongs to no instrument
- * (system settings, UI state). INST_CANSCOPE is reserved: the CANscope
- * instrument reuses ch1/ch2/tb/trig with its own defaults once it has a
- * view and a posture. */
+ * (system settings, UI state). The Bus instrument's probes go through the
+ * scope's front end (chN.vdiv, chN.coupling set the range its thresholds are
+ * codes in), but those stay the scope's properties: Bus has only bus.*. */
 enum {
     INST_SCOPE    = 1u << 0,
     INST_METER    = 1u << 1,
     INST_GEN      = 1u << 2,
-    INST_CANSCOPE = 1u << 3,
+    INST_BUS      = 1u << 3,
 };
 
 enum {                                   /* prop_desc_t.flags */
@@ -549,6 +549,10 @@ typedef struct {
     /* After meter.layout changed: the Limits view takes its limits from the
      * reading when it has none for this function (meter_ui.c). */
     void    (*meter_layout)(uint8_t layout);
+    /* bus analyser: the bus.* values (dsp/bus_setup.h) into the bus core
+     * when the Bus posture is in (fpga_bus.c), else stored. A set that makes
+     * no decoder stops the decoder. false = the bus core did not take it. */
+    bool    (*bus_apply)(void);
     /* system */
     bool    (*mode)(uint8_t device_mode);              /* the mode switch (input_mode_switch);
                                                         * model_touch(PG_SYS / PG_UI) on landing */
@@ -596,6 +600,9 @@ const char *prop_last_deferred(void);
  * Stops at the first refusal (a park that failed once would fail again and
  * cost 1 s each): false, the rest not sent; the state stays. */
 bool        model_scope_reapply(void (*between)(void));
+/* Bus entry: the bus.* values into the bus core just loaded (the op
+ * bus_apply). Executor only. */
+bool        model_bus_apply(void);
 
 /* Bind the ops (NULL entries are allowed: the call is skipped and the setter
  * treats it as done, or as refused where it needs an answer). */
@@ -690,6 +697,13 @@ extern const char *const lbl_sys_theme[];
 extern const char *const lbl_sys_lang[];
 extern const char *const lbl_fft_window[];
 extern const char *const lbl_fft_avg[];
+
+/* props_bus.c */
+MODEL_PROP_FNS(bus_line)    MODEL_PROP_FNS(bus_rate)    MODEL_PROP_FNS(bus_parity)
+MODEL_PROP_FNS(bus_bits)    MODEL_PROP_FNS(bus_spimode) MODEL_PROP_FNS(bus_spilsb)
+MODEL_PROP_FNS(bus_thlo)    MODEL_PROP_FNS(bus_thhi)    MODEL_PROP_FNS(bus_run)
+extern const char *const lbl_bus_line[];
+extern const char *const lbl_bus_parity[];
 
 /* Shared by the setters (model.c). */
 void model_note(prop_note_t *note, const char *text);

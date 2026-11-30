@@ -86,7 +86,9 @@ before the match: 1606 LUT4, 31 of 32 seeds, seed 29 at 144.36 MHz.)
 ## On the unit
 
     python3 scripts/fpga_put.py fpga/bus/build/top.fs --name bus           # into the flash slot (boot off)
-    # then in the firmware's shell: bus on; bus level A; bus can A 500000; bus read 50; bus stat; bus off
+    # then in the firmware's shell (the Bus instrument, bus.* properties; describe bus.*):
+    #   set bus.ch1 canl; set bus.rate 500000; set sys.instrument bus; bus level 1; bus read 50; bus stat
+    #   set sys.instrument scope           (the capture core back)
     # or by hand, without the driver (fpga_put.py ... --load, then):
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py ident
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py wave
@@ -115,7 +117,7 @@ timestamp is 10 clocks after the line's edge on CANL at thresholds 166-170 (the 
 `REG_GLITCH` 3, - the 2 the waveform stores a sample late) and 14 on CANH at 191-196 (its slower edge crosses
 thresholds near the dominant level later than the mid level the measurement takes). Placing fields on the trace from
 the records is therefore good to a few clocks plus the edge's slope through the thresholds.
-The firmware driver (`bus on; bus level A; bus can A 500000; ...`) on B1: 2546 records in 5 s, none lost, no bad
+The firmware driver (then `bus on; bus level A; bus can A 500000`, now the Bus instrument) on B1: 2546 records in 5 s, none lost, no bad
 words, no resyncs; also when the core was loaded outside the driver (`fpga reload slot`, which the driver did not
 take before: it now takes a bus core once per load, `fpga_boot`'s `core_loads`).
 

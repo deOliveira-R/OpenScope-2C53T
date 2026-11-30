@@ -6,7 +6,10 @@
  */
 
 #include "shared_mem.h"
+#include "bus_pool.h"
 #include <string.h>
+
+_Static_assert(SHMEM_NEED_BUS <= SHMEM_POOL_SIZE, "the Bus instrument's records overflow the shared pool");
 
 /* The shared buffer lives in .bss. */
 static uint8_t pool[SHMEM_POOL_SIZE] __attribute__((aligned(4)));
@@ -26,6 +29,7 @@ static const char *owner_names[SHMEM_OWNER_COUNT] = {
     "Bode",
     "Module",
     "Display",
+    "Bus",
 };
 
 /* RAM needs per owner */
@@ -37,6 +41,7 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
     SHMEM_NEED_BODE,
     0, /* Module — variable, not known at compile time */
     SHMEM_NEED_DISPLAY,
+    SHMEM_NEED_BUS,
 };
 
 /* ═══════════════════════════════════════════════════════════════════

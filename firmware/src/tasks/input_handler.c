@@ -46,6 +46,10 @@
 #include "battery.h"
 #include "dfu_boot.h"
 #include "flash_regions.h"
+#include "fpga_bus.h"       /* the Bus posture: the bus core, its ring */
+#include "scope_frontend.h" /* ... and the converter routing it owns */
+#include "shared_mem.h"     /* ... in the shared pool */
+#include "scope_apply.h"    /* ... which the scope's views lend and take back */
 #include <stdio.h>
 #include <string.h>
 
@@ -337,6 +341,65 @@ static void send_cmd(QueueHandle_t q, uint8_t cmd)
  * current_mode follows there); this adds what a screen may not do itself:
  * the mode's hardware posture, the settings flush and the repaint. Nothing
  * but the gallery closing if it is the mode already. */
+/* ── The Bus posture ──────────────────────────────────────────────────
+ * The bus analyser core in the FPGA and the shared pool the Bus instrument's
+ * (fpga_bus.h, dsp/bus_pool.h). Taken on entering Bus, before the screen
+ * switches, so a core that cannot load leaves the mode where it was. Kept
+ * through Home and Settings, which touch neither the FPGA nor the pool (the
+ * records go on); given back on entering another instrument: the ring
+ * detached first (no record is written into a pool changing hands), the
+ * capture core loaded (the scope's stored registers follow it: fpga_bus_exit
+ * moves the posture generation), the scope's converter routing put back,
+ * then the scope's views take their memory again (scope_apply.h). A detach
+ * the acquisition task did not answer keeps the pool the bus's (the views
+ * keep storing) until the next leave. Each reload is ~2.3 s on this task.
+ *
+ * The routing is the posture's: the bus reads each probe on its own
+ * converter (CH1 -> A, CH2 -> B) whatever chN.enabled says; those store
+ * while the bus core is in (model_hw_fw.c). */
+static bool bus_posture_held(void)
+{
+    return shared_mem_get(SHMEM_OWNER_BUS) != NULL || fpga_bus_active();
+}
+
+static bool bus_posture_enter(void)
+{
+    const char *why = "";
+    if (fpga_bus_attached()) return true;
+    scope_show_popup("Loading the bus core");
+    scope_apply_pool_lend();
+    bus_pool_t *const pool = (bus_pool_t *)shared_mem_acquire(SHMEM_OWNER_BUS);
+    if (fpga_bus_enter(&why) && fpga_bus_attach(pool, &why)) {
+        fpga_set_channel_mask(FE_ROUTE_BOTH);
+        (void)model_bus_apply();
+        return true;
+    }
+    const char *exit_why = "";
+    (void)fpga_bus_exit(&exit_why);
+    shared_mem_release();
+    scope_apply_pool_restore();
+    scope_show_popup("Bus: core NOT loaded");
+    return false;
+}
+
+static void bus_posture_leave(void)
+{
+    const char *why = "";
+    if (!bus_posture_held()) return;
+    const bool detached = fpga_bus_detach(&why);
+    if (!fpga_bus_exit(&why)) scope_show_popup("Capture core NOT back");
+    (void)fpga_apply_channel_enables();              /* the scope's routing, from its settings */
+    if (!detached)                              scope_show_popup("Bus: memory kept (busy)");
+    else if (shared_mem_get(SHMEM_OWNER_BUS))   shared_mem_release();
+    scope_apply_pool_restore();
+}
+
+/* The instruments other than Bus: entering one gives the Bus posture back. */
+static bool takes_the_fpga(device_mode_t m)
+{
+    return m == MODE_OSCILLOSCOPE || m == MODE_MULTIMETER || m == MODE_SIGNAL_GEN;
+}
+
 bool input_mode_switch(device_mode_t m)
 {
     if ((unsigned)m >= (unsigned)MODE_COUNT || g_dq == NULL) return false;
@@ -345,6 +408,8 @@ bool input_mode_switch(device_mode_t m)
         return true;
     }
     meter_autoselect_cancel();
+    if (m == MODE_BUS && !bus_posture_enter()) return false;
+    if (takes_the_fpga(m)) bus_posture_leave();
     if (!ui_router_switch_mode(m)) return false;
     /* Only the meter has hardware to prepare on entry (the meter chip's
      * function). The scope and the generator need nothing: the FPGA and the

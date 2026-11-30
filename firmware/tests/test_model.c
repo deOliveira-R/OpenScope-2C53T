@@ -24,6 +24,7 @@
 #include "math_channel.h"
 #include "ui.h"
 #include "view_table.h"     /* the jobs ui.focus reports */
+#include "bus_setup.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -173,6 +174,7 @@ static bool f_busy(void)                         { return g_busy; }
 static bool f_shell_persist(void)                { return g_shell_persist; }
 static void f_note(void)                         { g_notes++; }
 static void f_fft_settings(void)                 { logf_("fft_settings;"); }
+static bool f_bus_apply(void)                    { logf_("bus_apply;"); return !nok(); }
 
 static void f_cursor_axes(struct scope_cursor_axes *ax);
 static const model_hw_ops_t k_fake = {
@@ -191,7 +193,7 @@ static const model_hw_ops_t k_fake = {
     .backlight = f_backlight, .autooff = f_autooff, .il_enable = f_il_en, .il_enabled = f_il_enabled,
     .il_corr_set = f_il_corr_set, .il_corr_get = f_il_corr_get, .il_knots = f_il_knots, .il_skew_set = f_il_skew_set,
     .il_skew_get = f_il_skew_get, .selfcal_busy = f_busy, .shell_persist = f_shell_persist,
-    .note_change = f_note, .fft_settings = f_fft_settings,
+    .note_change = f_note, .fft_settings = f_fft_settings, .bus_apply = f_bus_apply,
 };
 
 /* A device as a first boot leaves it, with the fake ops bound. */
@@ -204,6 +206,7 @@ static void fresh(void)
     sys_prefs_set_volume(SYS_VOL_DEFAULT);
     sys_prefs_set_autooff_mins(0);
     theme_init(THEME_DARK_BLUE);
+    bus_setup_defaults(&bus_setup);
     current_mode = MODE_MULTIMETER; startup_mode = STARTUP_METER; active_channel = 0;
     meter_submode = 0; meter_layout = 0; math_enabled = false; math_op = 0;
     persist_enabled = false; scope_view = SCOPE_VIEW_TIME; g_pmode = 0;
@@ -604,10 +607,13 @@ static void test_rules(void)
     CHECK(prop_set_local(P(SYS_INSTRUMENT), 0, ORIGIN_SHELL, &n) == PS_OK && current_mode == MODE_OSCILLOSCOPE);
     CHECK(strcmp(n.text, "posted") == 0 && prop_get(P(SYS_MODE)) == 0);
     CHECK(prop_set_local(P(SYS_MODE), MODE_HOME, ORIGIN_SHELL, &n) == PS_OK);
-    CHECK(prop_get(P(SYS_INSTRUMENT)) == 3 && strcmp(fmtv(P(SYS_INSTRUMENT), 3), "none") == 0);
-    CHECK(prop_set_local(P(SYS_INSTRUMENT), 3, ORIGIN_SHELL, &n) == PS_REFUSED);
+    CHECK(prop_get(P(SYS_INSTRUMENT)) == 4 && strcmp(fmtv(P(SYS_INSTRUMENT), 4), "none") == 0);
+    CHECK(prop_set_local(P(SYS_INSTRUMENT), 4, ORIGIN_SHELL, &n) == PS_REFUSED);
     CHECK(current_mode == MODE_HOME);
     CHECK(prop_get(P(UI_SCREEN)) == MODE_HOME);
+    CHECK(prop_set_local(P(SYS_INSTRUMENT), 3, ORIGIN_SHELL, &n) == PS_OK && current_mode == MODE_BUS);
+    CHECK(strcmp(fmtv(P(SYS_INSTRUMENT), 3), "bus") == 0 && prop_get(P(SYS_INSTRUMENT)) == 3);
+    CHECK(prop_set_local(P(SYS_MODE), MODE_HOME, ORIGIN_SHELL, &n) == PS_OK);
 
     /* il.gain and il.offset are one correction pair at the owner */
     CHECK(prop_set_local(P(IL_OFFSET), -60, ORIGIN_SHELL, &n) == PS_OK);
@@ -1073,14 +1079,51 @@ static void test_profile_write_and_defaults(void)
     }
 }
 
+/* bus.*: a set stores into bus_setup and hands the whole set to the bus core
+ * (op bus_apply); a boot load only stores; the core refusing puts the old
+ * value back; a pair that makes no decoder alone (CAN on CH1, then the rate)
+ * lands in either order, since a decoder is the apply's question. */
+static void test_bus_props(void)
+{
+    fresh();
+    prop_note_t n;
+    log_clear();
+    CHECK(prop_set_local(P(BUS_CH1), BUS_LINE_CANL, ORIGIN_BOOT, &n) == PS_OK && bus_setup.line[0] == BUS_LINE_CANL);
+    CHECK(g_log[0] == '\0');                                    /* boot: stored, nothing applied */
+    CHECK(prop_set_local(P(BUS_HI2), 200, ORIGIN_SHELL, &n) == PS_OK && bus_setup.th_hi[1] == 200);
+    CHECK(strcmp(g_log, "bus_apply;") == 0);
+    g_fail = true;
+    CHECK(prop_set_local(P(BUS_RATE), 250000, ORIGIN_SHELL, &n) == PS_NOT_SET && bus_setup.rate == BUS_RATE_DEFAULT);
+    g_fail = false;
+    {
+        const prop_pair_t pp[2] = { { PROP_ID_BUS_RATE, 125000 }, { PROP_ID_BUS_CH2, BUS_LINE_CANH } };
+        uint8_t failed = 0;
+        CHECK(prop_set_pairs_local(pp, 2, ORIGIN_PROFILE, &n, &failed) == PS_OK);
+        CHECK(bus_setup.rate == 125000u && bus_setup.line[1] == BUS_LINE_CANH);
+    }
+    CHECK(strcmp(fmtv(P(BUS_CH2), BUS_LINE_CANH), "canh") == 0 && strcmp(fmtv(P(BUS_PARITY), 2), "even") == 0);
+    /* a set that makes no decoder is stored, and its note says why */
+    CHECK(prop_set_local(P(BUS_CH2), BUS_LINE_UART, ORIGIN_SHELL, &n) == PS_OK && bus_setup.line[1] == BUS_LINE_UART);
+    CHECK(strcmp(n.text, "two buses at once") == 0);
+    CHECK(prop_set_local(P(BUS_CH2), BUS_LINE_OFF, ORIGIN_SHELL, &n) == PS_OK && n.text[0] == '\0');
+    bus_setup_t d;
+    bus_setup_defaults(&d);
+    CHECK(prop_default(P(BUS_RATE)) == (int32_t)d.rate && prop_default(P(BUS_LO1)) == d.th_lo[0] &&
+          prop_default(P(BUS_HI2)) == d.th_hi[1] && prop_default(P(BUS_BITS)) == d.bits &&
+          prop_default(P(BUS_RUN)) == (int32_t)d.run && prop_default(P(BUS_CH1)) == d.line[0]);
+}
+
 static void test_instruments(void)
 {
     fresh();
-    CHECK(model_instrument_count() == 3);
+    CHECK(model_instrument_count() == 4);
     const instrument_desc_t *sc = model_instrument_find("scope");
     const instrument_desc_t *me = model_instrument_find("meter");
     const instrument_desc_t *ge = model_instrument_find("gen");
-    CHECK(sc && me && ge && !model_instrument_find("can"));
+    const instrument_desc_t *bu = model_instrument_find("bus");
+    CHECK(sc && me && ge && bu && !model_instrument_find("can"));
+    CHECK(bu->mode == MODE_BUS && prop_in_instrument(P(BUS_RATE), bu) && !prop_in_instrument(P(CH1_VDIV), bu));
+    CHECK(strcmp(fmtv(P(SYS_INSTRUMENT), model_instrument_count()), "none") == 0);
     for (uint8_t i = 0; i < model_instrument_count(); i++) {
         const instrument_desc_t *in = model_instrument_at(i);
         /* value i is sys.instrument's label i, and maps to that mode */
@@ -1095,9 +1138,10 @@ static void test_instruments(void)
     CHECK(!prop_in_instrument(P(SYS_THEME), sc));                /* system-wide */
     CHECK(prop_instrument_default(P(TB_CODE), sc) == 10);
 
-    /* The structure carries a CANscope: the scope's properties with their
-     * own defaults (CH1/CH2 as CAN_H/CAN_L, 1.25 MS/s for a whole 500 kbit/s
-     * frame, can_scope.h). Starting it on defaults touches only its own. */
+    /* The structure carries default overrides: an instrument on the scope's
+     * properties with defaults of its own (here CH1/CH2 as CAN_H/CAN_L,
+     * 1.25 MS/s for a whole 500 kbit/s frame). Starting it on defaults
+     * touches only its own. */
     static const prop_pair_t can_defs[] = {
         { PROP_ID_TB_CODE, 0x0A }, { PROP_ID_CH1_VDIV, 6 }, { PROP_ID_TRIG_MODE, TRIG_NORMAL },
     };
@@ -1653,6 +1697,7 @@ int main(int argc, char **argv)
     test_profile_lines();
     test_profile_write_and_defaults();
     test_instruments();
+    test_bus_props();
     test_meter_link();
     test_display_pane();
     test_view_run();

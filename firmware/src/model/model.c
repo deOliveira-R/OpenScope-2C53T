@@ -61,7 +61,7 @@ static int prop_ids_unique(uint16_t id)
  * ═══════════════════════════════════════════════════════════════════ */
 
 static const char *const k_group_prefix[PG_COUNT] = {
-    "ch1", "ch2", "tb", "trig", "view", "gen", "meter", "sys", "fft", "il", "mask", "ui",
+    "ch1", "ch2", "tb", "trig", "view", "gen", "meter", "sys", "fft", "il", "mask", "ui", "bus",
 };
 static const char *const k_unit_symbol[UNIT_COUNT] = {
     "", "V", "mV", "Hz", "%", "permille", "px", "ms", "min", "ppm", "", "counts",
@@ -498,13 +498,12 @@ unsigned model_profile_write(uint16_t want, void (*emit)(const char *line, void 
 
 /* value = the sys.instrument value; mode = device_mode_t (props_sys.c
  * asserts both against ui.h). No default overrides yet: each instrument's
- * properties start on their built-in defaults. CANscope, when it exists,
- * is a fourth row reusing INST_SCOPE's channel/timebase/trigger properties
- * (it carries INST_CANSCOPE too) with overrides such as tb.code. */
+ * properties start on their built-in defaults. */
 static const instrument_desc_t k_instruments[] = {
     { "scope", 0, 0, INST_SCOPE, 0, NULL },
     { "meter", 1, 1, INST_METER, 0, NULL },
     { "gen",   2, 2, INST_GEN,   0, NULL },
+    { "bus",   3, 3, INST_BUS,   0, NULL },
 };
 #define N_INSTRUMENTS (sizeof k_instruments / sizeof k_instruments[0])
 

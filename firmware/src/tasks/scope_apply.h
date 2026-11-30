@@ -42,6 +42,19 @@ void scope_view_select(scope_view_t v);
 void scope_view_half_enter(uint8_t view);
 void scope_apply_fft_settings(void);   /* fft.window / fft.avg / fft.maxhold -> the live FFT */
 
+/* THE BUS HOLDS THE POOL. While the Bus instrument's posture is in, the
+ * shared pool is its (dsp/bus_pool.h): the scope's views and persistence keep
+ * their settings and give their memory up. scope_apply_pool_lend() runs just
+ * before the bus takes the pool (the FFT lets it go; persistence's buffer
+ * goes with the owner change, its mode stays), scope_apply_pool_restore()
+ * just after the bus gave it back (the view and persistence take what their
+ * settings say again). Meanwhile scope_view_select and the persistence calls
+ * below store only, with the same rules (a spectrum view and persistence
+ * still exclude each other), and the op says "stored". */
+bool scope_apply_pool_lent(void);
+void scope_apply_pool_lend(void);
+void scope_apply_pool_restore(void);
+
 /* Persistence on in mode m (or just the mode, if it is on already). The pool
  * is shared: a spectrum view goes back to the time view first. False (and
  * persistence off) if the pool could not be had. */

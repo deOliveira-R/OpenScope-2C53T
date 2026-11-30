@@ -109,9 +109,13 @@ uint32_t fpga_cfg_status(void)
 /* At boot, before the scheduler, no health timer feeds the watchdog, so the
  * upload does it between stages, never inside the open CS frame. A runtime
  * reload must not: the health timer alone decides there. */
+/* A progress point of a load. At boot (no tasks yet) the watchdog is fed by stage; at run time the task running the
+ * load (the shell's, or the input task entering or leaving Bus) checks in, so a reload (~2.3 s, longer than
+ * HEALTH_DEADLINE_MS) is never taken for a stalled task: no wait between two points comes near the deadline. */
 static void bb_boot_stage(int sched_running, const char *stage_done)
 {
     if (!sched_running) watchdog_boot_feed(stage_done);
+    else health_checkin_self();
 }
 
 uint8_t fpga_bitbang_config_sequence(void)
@@ -297,10 +301,13 @@ fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
     if (sched_running && acq_task_handle) vTaskSuspend(acq_task_handle);
 
     fpga_bus_release();                  /* no line into the FPGA is driven while its supply is off */
+    bb_boot_stage(sched_running, "fpga reload start");
     GPIOC->clr = PC6_MASK;               /* FPGA supply off */
     fpga_scope_delay_ms(FPGA_RELOAD_OFF_MS);
+    bb_boot_stage(sched_running, "fpga supply off");
     GPIOC->scr = PC6_MASK;               /* and on again */
     fpga_scope_delay_ms(FPGA_RELOAD_ON_MS);
+    bb_boot_stage(sched_running, "fpga supply on");
     fpga_spi3_bus_reacquire();
 
     bb_src_fn = fn; bb_src_ctx = ctx; bb_src_len = len;

@@ -47,6 +47,9 @@
 #include "screen.h"
 #include "osc_menu_screen.h"
 #include "scope_screen.h"
+#include "fpga_boot.h"       /* fpga_core_kind: which core the FPGA runs */
+#include "fpga_bus.h"
+#include "bus_setup.h"
 
 bool input_inject_button(button_id_t b);   /* main.c (the `btn` shell command's mailbox) */
 
@@ -69,7 +72,17 @@ bool input_inject_button(button_id_t b);   /* main.c (the `btn` shell command's 
  *   timebase/roll/trigger (SPI3 regs 0x01/0x06/0x08, parked acq task)
  *                                  live          DEFERRED ***  live * ***
  *   view/persist/mask/il (MCU state, the FFT/persistence pool, acq-task requests): live in every posture
+ *     but the Bus posture's (and Home/Settings while it is kept)
  *   generator (DAC2/PA5, TMR7, DMA2)                           live in every posture
+ *   bus.* (the bus core, fpga_bus.c)                           live in the Bus posture only
+ *
+ * The Bus posture (the bus core in the FPGA, the pool the bus's; taken on
+ * entering Bus, kept through Home and Settings, given back on entering
+ * another instrument: input_handler.c) adds: the SPI3 registers are
+ * DEFERRED (scope_regs_live; the capture core's return moves the posture
+ * generation and they are re-sent), the views' and persistence's pool too
+ * (stored; the pool given back brings them: scope_apply.h). The relays and
+ * DAC1 stay live: the bus reads the lines through them.
  *   meter_func (meter SoC function, USART2)  DEFERRED  live    DEFERRED
  *   state-only properties (probe, bw, meas, edge, x, soft, math, cursor, ...): no hardware
  *
@@ -134,6 +147,16 @@ static bool scope_fe_live(void)
     return current_mode != MODE_MULTIMETER && !fpga_meter_holds_fe();
 }
 
+/* The scope's SPI3 registers (timebase, roll, trigger source and level) go
+ * to the capture core: live when the front end is and the bus core is not in
+ * the FPGA (the Bus posture, fpga_bus.h). The relays and the offset outputs
+ * are GPIO and DAC, live under the bus core too: its thresholds are codes in
+ * the range chN.vdiv sets. */
+static bool scope_regs_live(void)
+{
+    return scope_fe_live() && fpga_core_kind() != FPGA_CORE_BUS;
+}
+
 /* SPI3 registers stored while the scope front end was not live (timebase,
  * roll, trigger source and level): re-sent from scope_state by
  * model_scope_reapply() on the executor (port_service) once the scope's
@@ -154,12 +177,12 @@ static void scope_regs_mark(void)
 static void scope_regs_defer(void)
 {
     scope_regs_mark();
-    model_hw_deferred("stored: scope FE off");
+    model_hw_deferred(fpga_core_kind() == FPGA_CORE_BUS ? "stored: bus core in" : "stored: scope FE off");
 }
 
 static void scope_regs_service(void)
 {
-    if (!g_scope_regs_stored || fpga_scope_posture_gen == g_scope_gen_seen || !scope_fe_live())
+    if (!g_scope_regs_stored || fpga_scope_posture_gen == g_scope_gen_seen || !scope_regs_live())
         return;
     g_scope_regs_stored = false;
     /* A park that fails leaves the registers as they were: try again on the
@@ -193,23 +216,34 @@ static bool op_coupling(uint8_t ch, uint8_t c)        { CTX(); return fpga_apply
  * not live that write is as unproven as a stored trigger set, so the
  * registers are re-sent on the scope's return too (the answer stays live:
  * the routing is). */
-static bool op_trigger_source_follow(void)            { CTX(); return fpga_apply_trigger_source(); }
+static bool op_trigger_source_follow(void)
+{
+    CTX();
+    if (fpga_core_kind() != FPGA_CORE_BUS) return fpga_apply_trigger_source();
+    scope_regs_mark();                         /* the bus core has no reg 0x06: sent on the capture core's return */
+    return true;
+}
 static bool op_channel_enables(void)
 {
     CTX();
-    const bool live = scope_fe_live();
+    if (fpga_core_kind() == FPGA_CORE_BUS) {   /* the routing is the Bus posture's: put back when it is left */
+        model_hw_deferred("stored: bus core in");
+        return true;
+    }
+    const bool live = scope_regs_live();
     if (!fpga_apply_channel_enables()) return false;
     if (!live) scope_regs_mark();
     return true;
 }
 static bool op_interleave_active(void)                { return fpga_interleave_active(); }
 static bool op_vpos(uint8_t ch, int16_t pos)          { CTX(); return scope_vpos_set((uint8_t)(ch + 1u), pos); }
-/* SPI3 regs 0x01 / 0x06 / 0x08: live when the scope front end is; else
- * stored (the setter keeps the state) and re-sent on scope entry. */
+/* SPI3 regs 0x01 / 0x06 / 0x08: live when the capture core takes them
+ * (scope_regs_live); else stored (the setter keeps the state) and re-sent
+ * when the scope's posture is back. */
 static bool op_timebase(uint8_t code)
 {
     CTX();
-    if (scope_fe_live()) return fpga_apply_timebase(code);
+    if (scope_regs_live()) return fpga_apply_timebase(code);
     if (code >= TIMEBASE_COUNT) return false;
     scope_regs_defer();
     return true;
@@ -217,21 +251,21 @@ static bool op_timebase(uint8_t code)
 static bool op_roll(void)
 {
     CTX();
-    if (scope_fe_live()) return fpga_apply_roll();
+    if (scope_regs_live()) return fpga_apply_roll();
     scope_regs_defer();
     return true;
 }
 static bool op_trigger_source(void)
 {
     CTX();
-    if (scope_fe_live()) return fpga_apply_trigger_source();
+    if (scope_regs_live()) return fpga_apply_trigger_source();
     scope_regs_defer();
     return true;
 }
 static bool op_trigger_level(int16_t level)
 {
     CTX();
-    if (scope_fe_live()) return fpga_apply_trigger_level(level);
+    if (scope_regs_live()) return fpga_apply_trigger_level(level);
     scope_regs_defer();
     return true;
 }
@@ -243,17 +277,24 @@ static uint8_t op_trigger_code(void)                  { return fpga_acq_trig_cod
 
 /* ═══ views and the shared pool (scope_apply.c) ══════════════════════ */
 
+/* While the Bus instrument holds the pool a view and persistence store only
+ * and take their memory when it is given back (scope_apply.h). */
+static void pool_note(void)
+{
+    if (scope_apply_pool_lent()) model_hw_deferred("stored: bus has the pool");
+}
 static bool op_view_select(uint8_t view)
 {
     CTX();
     if (view >= (uint8_t)SCOPE_VIEW_COUNT) return false;
     const scope_view_t was = scope_view;
+    pool_note();
     scope_view_select((scope_view_t)view);
     if (scope_view != was) scope_screen_view_changed();
     return scope_view == (scope_view_t)view;
 }
 static void    op_view_half_enter(uint8_t view) { CTX(); scope_view_half_enter(view); }
-static bool    op_persist_on(uint8_t mode) { CTX(); return scope_apply_persist_on((persist_mode_t)mode); }
+static bool    op_persist_on(uint8_t mode) { CTX(); pool_note(); return scope_apply_persist_on((persist_mode_t)mode); }
 static void    op_persist_off(void)        { CTX(); scope_apply_persist_off(); }
 static uint8_t op_persist_mode(void)       { return (uint8_t)persist_get_mode(); }
 static void    op_fft_settings(void)
@@ -402,6 +443,24 @@ static void op_meter_layout(uint8_t layout) { CTX(); meter_ui_layout_changed(lay
  * shell set and a long MOVE are one path. The gallery is closed first, also
  * when the mode is already the one asked for (ui_router_switch_mode): a
  * mode change hands the screen to the mode. */
+/* ═══ bus analyser (fpga_bus.c; the values: dsp/bus_setup.h) ═════════ */
+
+/* The bus.* values into the bus core: live while the Bus posture has the
+ * ring attached (fpga_bus.h), else stored for Bus entry (model_bus_apply,
+ * input_handler.c). A set that makes no decoder stops the decoder (the
+ * setter's note says why, props_bus.c); false only when the bus core did not
+ * take a request. */
+static bool op_bus_apply(void)
+{
+    CTX();
+    if (!fpga_bus_attached()) { model_hw_deferred("stored: Bus not in"); return true; }
+    const char *why = "";
+    if (!bus_setup.run) return fpga_bus_stop(&why);
+    bus_cfg_t c;
+    if (!bus_setup_cfg(&bus_setup, &c, &why)) return fpga_bus_stop(&why);   /* the setter's note says why */
+    return fpga_bus_configure(&c, bus_setup.th_lo, bus_setup.th_hi, &why);
+}
+
 static bool op_mode(uint8_t m)
 {
     CTX();
@@ -458,7 +517,7 @@ static const model_hw_ops_t k_fw_ops = {
     .gen_duty = op_gen_duty, .gen_out = op_gen_out, .gen_bootout = op_gen_bootout,
     .meter_func = op_meter_func, .meter_link_on = fpga_meter_link_on,
     .meter_flag_get = op_meter_flag_get, .meter_flag_set = op_meter_flag_set, .meter_layout = op_meter_layout,
-    .mode = op_mode, .backlight = op_backlight, .autooff = op_autooff,
+    .bus_apply = op_bus_apply, .mode = op_mode, .backlight = op_backlight, .autooff = op_autooff,
     .il_enable = op_il_enable, .il_enabled = op_il_enabled, .il_corr_set = op_il_corr_set,
     .il_corr_get = op_il_corr_get, .il_knots = op_il_knots, .il_skew_set = op_il_skew_set, .il_skew_get = op_il_skew_get,
     .selfcal_busy = op_selfcal_busy, .shell_persist = op_shell_persist,

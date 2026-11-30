@@ -1,0 +1,102 @@
+/*
+ * OpenScope 2C53T - what the Bus instrument is set to: see bus_setup.h.
+ */
+#include "bus_setup.h"
+#include <string.h>
+
+/* The built-in defaults, once: the live values start on them, bus_setup_defaults() hands them out. */
+#define BUS_SETUP_INIT {                                                                                   \
+    .line = { BUS_LINE_OFF, BUS_LINE_OFF }, .rate = BUS_RATE_DEFAULT, .parity = BUS_PARITY_NONE,             \
+    .bits = BUS_BITS_MAX, .spi_mode = 0u, .spi_lsb = false,                                                  \
+    .th_lo = { FPGA_BUS_RST_TH_LO, FPGA_BUS_RST_TH_LO }, .th_hi = { FPGA_BUS_RST_TH_HI, FPGA_BUS_RST_TH_HI }, \
+    .run = true,                                                                                             \
+}
+
+bus_setup_t bus_setup = BUS_SETUP_INIT;
+
+void bus_setup_defaults(bus_setup_t *s)
+{
+    *s = (bus_setup_t)BUS_SETUP_INIT;
+}
+
+typedef enum { FAM_NONE = 0, FAM_CAN, FAM_UART, FAM_KLINE, FAM_SPI, FAM_I2C } family_t;
+
+static family_t family(uint8_t line)
+{
+    switch (line) {
+    case BUS_LINE_CANL: case BUS_LINE_CANH: return FAM_CAN;
+    case BUS_LINE_UART:                      return FAM_UART;
+    case BUS_LINE_KLINE:                     return FAM_KLINE;
+    case BUS_LINE_SCK:  case BUS_LINE_SDATA: return FAM_SPI;
+    case BUS_LINE_SCL:  case BUS_LINE_SDA:   return FAM_I2C;
+    default:                                 return FAM_NONE;
+    }
+}
+
+/* The probe on `want`, or -1. */
+static int probe_on(const bus_setup_t *s, uint8_t want)
+{
+    for (unsigned i = 0; i < BUS_PROBES; i++) if (s->line[i] == want) return (int)i;
+    return -1;
+}
+
+/* A two-wire bus (SPI, I2C): the clock on one probe, the data on the other. The decoder's converter is the clock's. */
+static bool pair(const bus_setup_t *s, uint8_t clk, uint8_t data, bus_cfg_t *c)
+{
+    const int k = probe_on(s, clk), d = probe_on(s, data);
+    if (k < 0 || d < 0 || k == d) return false;
+    c->ch = (uint8_t)k;
+    return true;
+}
+
+bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    memset(c, 0, sizeof *c);
+    c->data_bits = s->bits;
+    c->parity = (bus_parity_t)s->parity;
+    c->spi_mode = s->spi_mode;
+    c->spi_lsb = s->spi_lsb;
+    c->spi_gap_ns = BUS_SPI_GAP_NS;
+    c->i2c_glitch = BUS_I2C_GLITCH_CLKS;
+    c->rate = c->rate_b = s->rate;
+    for (unsigned i = 0; i < BUS_PROBES; i++)
+        if (s->line[i] != BUS_LINE_OFF && s->th_lo[i] >= s->th_hi[i]) { *why = "thresholds: lo >= hi"; return false; }
+
+    const family_t f0 = family(s->line[0]), f1 = family(s->line[1]);
+    if (f0 == FAM_NONE && f1 == FAM_NONE) { *why = "no probe on a bus"; return false; }
+    if (f0 != FAM_NONE && f1 != FAM_NONE && f0 != f1) { *why = "two buses at once"; return false; }
+    switch (f0 != FAM_NONE ? f0 : f1) {
+    case FAM_CAN: {
+        /* One decoder: CAN-L when a probe is on it (the other probe only shows its wire), else CAN-H inverted. */
+        const int l = probe_on(s, BUS_LINE_CANL);
+        c->proto = BUS_PROTO_CAN;
+        c->ch = (uint8_t)(l >= 0 ? l : probe_on(s, BUS_LINE_CANH));
+        c->inv = s->line[c->ch] == BUS_LINE_CANH;
+        break;
+    }
+    case FAM_UART:
+        c->proto = (f0 == FAM_UART && f1 == FAM_UART) ? BUS_PROTO_UART2 : BUS_PROTO_UART;
+        c->ch = (uint8_t)probe_on(s, BUS_LINE_UART);
+        break;
+    case FAM_KLINE:
+        if (f0 == f1) { *why = "one K-line probe"; return false; }
+        c->proto = BUS_PROTO_KLINE;
+        c->ch = (uint8_t)probe_on(s, BUS_LINE_KLINE);
+        break;
+    case FAM_SPI:
+        if (!pair(s, BUS_LINE_SCK, BUS_LINE_SDATA, c)) { *why = "SPI: a clock + a data"; return false; }
+        c->proto = BUS_PROTO_SPI;
+        break;
+    case FAM_I2C:
+        if (!pair(s, BUS_LINE_SCL, BUS_LINE_SDA, c)) { *why = "I2C: SCL + SDA"; return false; }
+        c->proto = BUS_PROTO_I2C;
+        break;
+    default:
+        *why = "no probe on a bus"; return false;
+    }
+    bus_regw_t regs[BUS_CFG_REGS_MAX];
+    const char *cfg_why = "";
+    if (bus_cfg_regs(c, regs, &cfg_why) == 0u) { *why = cfg_why; return false; }
+    return true;
+}

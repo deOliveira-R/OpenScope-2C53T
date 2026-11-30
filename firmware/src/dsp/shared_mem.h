@@ -36,6 +36,7 @@ typedef enum {
     SHMEM_OWNER_BODE,
     SHMEM_OWNER_MODULE,      /* External loaded module */
     SHMEM_OWNER_DISPLAY,
+    SHMEM_OWNER_BUS,         /* the Bus instrument while its posture is in (bus_pool.h) */
     SHMEM_OWNER_COUNT
 } shmem_owner_t;
 

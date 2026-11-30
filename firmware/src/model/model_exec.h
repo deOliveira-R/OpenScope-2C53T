@@ -45,6 +45,9 @@
 #define MODEL_EXEC_POLL_MS     10u     /* the caller's poll step                   */
 #define MODEL_EXEC_TIMEOUT_MS  600u    /* a request with no PF_HW pair             */
 #define MODEL_EXEC_HW_TIMEOUT_MS 1500u /* one with PF_HW pairs (fpga_acq_pause ~1 s) */
+#define MODEL_EXEC_POSTURE_TIMEOUT_MS 4000u /* one with a sys.mode / sys.instrument pair: entering or leaving Bus
+                                             * reloads the FPGA (~2.3 s on unit #2: supply off 1 s, on 0.2 s, the
+                                             * upload and the start wait, fpga_boot.h) */
 
 /* One request, by value (72 bytes). seq 0 = posted: nobody waits for it. */
 typedef struct {

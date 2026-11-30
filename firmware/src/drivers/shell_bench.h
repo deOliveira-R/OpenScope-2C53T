@@ -126,8 +126,8 @@ void cmd_spi3_seq(const char *args);
     CMD_A("fpga slot", cmd_fpga_slot, 0, \
           "fpga slot [info|put <len> <crc32hex> <name> [force]|data <off> <hex>|pos|end|boot on|off|clear]\r\n" "                                FPGA design stored on the flash (scripts/fpga_put.py)\r\n"), \
     CMD_A("bus", cmd_bus, 0, \
-          "bus on|off|stop|stat|read [n]   Bus analyser core: load it (flash slot) | the capture core again\r\n" \
-          "bus uart|kline|can|spi|i2c A|B ...  Configure a decoder (see shell_bus.c); bus level|th A|B ...\r\n"), \
+          "bus level 1|2 | read [n] | stat  Bus analyser: a line's thresholds from a capture | records | counters\r\n" \
+          "                                (enter: set sys.instrument bus; settings: set bus.*)\r\n"), \
     CMD_A("fpga reload", cmd_fpga_reload, 0, \
           "fpga reload [builtin|slot]      Power-cycle the FPGA (PC6) and load a design, no unit power cycle\r\n"), \
     CMD_V("fpga configbb", cmd_fpga_configbb, SC_EXACT, \

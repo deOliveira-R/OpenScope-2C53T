@@ -849,7 +849,7 @@ static void test_mode_switch(void)
     g_log[0] = '\0';
     sh_reset(); model_shell_set("sys.mode home", collect);
     CHECKF(n_out == 1 && strcmp(out[0], "OK sys.mode=home ; posted") == 0, "%s", out[0]);
-    CHECK(strcmp(g_log, "mode(4);") == 0 && prop_get(P(SYS_INSTRUMENT)) == 3);
+    CHECK(strcmp(g_log, "mode(5);") == 0 && prop_get(P(SYS_INSTRUMENT)) == 4);
     g_log[0] = '\0';
     sh_reset(); model_shell_set("sys.instrument none", collect);
     CHECKF(n_out == 1 && starts(0, "REFUSED sys.instrument (not an instrument)"), "%s", out[0]);

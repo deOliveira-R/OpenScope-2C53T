@@ -146,11 +146,13 @@ void model_exec_test_reset(uint32_t first_seq)
 
 uint32_t prop_request_timeout(const prop_pair_t *pairs, uint8_t n)
 {
+    uint32_t t = MODEL_EXEC_TIMEOUT_MS;
     for (uint8_t i = 0; pairs && i < n; i++) {
+        if (pairs[i].id == PROP_ID_SYS_MODE || pairs[i].id == PROP_ID_SYS_INSTRUMENT) return MODEL_EXEC_POSTURE_TIMEOUT_MS;
         const prop_desc_t *p = prop_by_id(pairs[i].id);
-        if (p && (p->flags & PF_HW)) return MODEL_EXEC_HW_TIMEOUT_MS;
+        if (p && (p->flags & PF_HW)) t = MODEL_EXEC_HW_TIMEOUT_MS;
     }
-    return MODEL_EXEC_TIMEOUT_MS;
+    return t;
 }
 
 prop_status_t prop_request(const prop_pair_t *pairs, uint8_t n, uint8_t origin,

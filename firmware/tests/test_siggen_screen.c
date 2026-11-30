@@ -114,7 +114,7 @@ static void test_keys_editor_closed(void)
     CHECK("long AUTO: gen.bootout on",           one(NULL, 0, false, LONG(BTN_AUTO), SCR_DRAW, "gen_boot(1);"));
     CHECK("long AUTO again: off",                one(P(GEN_BOOTOUT), 1, false, LONG(BTN_AUTO), SCR_DRAW, "gen_boot(0);"));
     CHECK("PRM: opens the editor, no call",      one(NULL, 0, false, BTN_PRM, SCR_DRAW, ""));
-    CHECK("MENU: Home, as one sys.mode set",     one(NULL, 0, false, BTN_MENU, SCR_HANDLED, "mode(4);"));
+    CHECK("MENU: Home, as one sys.mode set",     one(NULL, 0, false, BTN_MENU, SCR_HANDLED, "mode(5);"));
     int ok = 1;
     static const uint8_t full[] = { BTN_CH1, BTN_CH2, BTN_TRIGGER, BTN_MOVE };
     for (unsigned i = 0; i < sizeof full; i++) ok &= one(NULL, 0, false, full[i], SCR_DRAW_FULL, "");
@@ -138,7 +138,7 @@ static void test_keys_editor_closed(void)
     env_mode_applies = false;
     (void)env_key(BTN_MENU);
     CHECK("... with the owner only logging: the screen wrote no mode itself",
-          env_log_is("mode(4);") && current_mode == MODE_SIGNAL_GEN && screen_base() == SCR_SIGGEN);
+          env_log_is("mode(5);") && current_mode == MODE_SIGNAL_GEN && screen_base() == SCR_SIGGEN);
 }
 
 static void test_keys_editor_open(void)
@@ -187,7 +187,7 @@ static void test_keys_editor_open(void)
           env_key(BTN_MENU) == SCR_DRAW && env_log_is("gen_freq(1000);") && G(P(GEN_FREQ)) == 1000 &&
           !ED()->active && current_mode == MODE_SIGNAL_GEN);
     env_log_clear();
-    CHECK("the next MENU opens Home", env_key(BTN_MENU) == SCR_HANDLED && env_log_is("mode(4);"));
+    CHECK("the next MENU opens Home", env_key(BTN_MENU) == SCR_HANDLED && env_log_is("mode(5);"));
 }
 
 static void test_through_the_model(void)

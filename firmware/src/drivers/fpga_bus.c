@@ -8,10 +8,16 @@
 #include "watchdog.h"
 #include "../dsp/bus_ident.h"
 #include "../util/fpga_slot.h"
+#include "scope_frontend.h"     /* fpga_scope_posture_gen: the capture core back is the scope's posture back */
 
-/* ---- the ring: the acquisition task writes, any one consumer task reads */
-static bus_rec_t ring[FPGA_BUS_RING_RECORDS];
+/* ---- the ring (in the shared pool while attached): the acquisition task writes, any one consumer task reads */
+static bus_rec_t *volatile ring;
 static volatile uint32_t ring_head, ring_tail;
+static volatile uint32_t ring_load;           /* the core load (fboot.core_loads) the ring was attached for */
+
+/* ---- the newest record: the acquisition task writes, any task reads (seq odd while it is being written) */
+static bus_rec_t last_rec;
+static volatile uint32_t last_seq;
 
 /* ---- the acquisition task's state */
 static bus_rec_parser_t parser;
@@ -22,7 +28,7 @@ static uint8_t th_lo[2], th_hi[2];
 static uint16_t level_hist[256];
 
 /* ---- requests from the caller's task, taken by the acquisition task */
-typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP } req_kind_t;
+typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP, REQ_ATTACH, REQ_DETACH } req_kind_t;
 static volatile req_kind_t req;
 static volatile bool req_ok;
 static uint8_t req_ch;
@@ -30,6 +36,7 @@ static bus_level_t req_level;
 static bus_regw_t req_regs[BUS_CFG_REGS_MAX];
 static unsigned req_n;
 static uint8_t req_th_lo[2], req_th_hi[2];
+static bus_pool_t *req_pool;
 
 /* ---------------------------------------------------------------- SPI frames (acquisition task) */
 static void reg_write(uint8_t reg, uint8_t val)
@@ -51,9 +58,16 @@ static void op(uint8_t code)
 static void sink(void *ctx, const bus_rec_t *r)
 {
     (void)ctx;
-    const uint32_t h = ring_head, next = (h + 1u) % FPGA_BUS_RING_RECORDS;
+    last_seq++;
+    __DMB();
+    last_rec = *r;
+    __DMB();
+    last_seq++;
+    bus_rec_t *const rg = ring;
+    if (!rg || ring_load != fboot.core_loads) { st.no_ring++; return; }
+    const uint32_t h = ring_head, next = (h + 1u) % BUS_POOL_RING_RECORDS;
     if (next == ring_tail) { st.ring_overflow++; return; }
-    ring[h] = *r;
+    rg[h] = *r;
     __DMB();                                   /* the record before the index that publishes it */
     ring_head = next;
 }
@@ -133,7 +147,7 @@ static bool level(uint8_t ch, bus_level_t *out)
 }
 
 /* Take the loaded bus core as this driver's: its FIFO depth and tag, an empty ring and parser, no configuration.
- * Once per load (fboot.core_loads), whoever loaded it: `bus on` here, or scripts/fpga_put.py --load through the
+ * Once per load (fboot.core_loads), whoever loaded it: the Bus posture here, or scripts/fpga_put.py --load through the
  * shell (before, a core loaded that way was never taken: depth 0, every count refused). In the acquisition task,
  * which owns this state, before any request. */
 static uint32_t adopted_load;
@@ -145,6 +159,7 @@ static void adopt_if_new(void)
     const bus_ident_t id = bus_ident_parse(r);
     memset(&st, 0, sizeof st);
     st.depth = (uint16_t)(1u << id.depth_log2); st.tag = id.tag;
+    ring = NULL;                               /* a ring belongs to one load: the posture attaches it again */
     ring_head = ring_tail = 0;
     cfg_n = 0;
     bus_rec_init(&parser);
@@ -163,6 +178,11 @@ void fpga_bus_service(void)
         req_ok = level(req_ch, &req_level); req = REQ_NONE; break;
     case REQ_STOP:
         stop(); req_ok = true; req = REQ_NONE; break;
+    case REQ_ATTACH:
+        ring_head = ring_tail = 0; ring_load = fboot.core_loads; ring = req_pool->ring;
+        req_ok = true; req = REQ_NONE; break;
+    case REQ_DETACH:
+        ring = NULL; ring_head = ring_tail = 0; req_ok = true; req = REQ_NONE; break;
     default: break;
     }
     if (st.running) poll();
@@ -172,7 +192,7 @@ void fpga_bus_service(void)
 /* ---------------------------------------------------------------- the caller's side */
 static bool post(req_kind_t k, const char **why)
 {
-    if (fpga_core_kind() != FPGA_CORE_BUS) { *why = "the bus core is not loaded (bus on)"; return false; }
+    if (fpga_core_kind() != FPGA_CORE_BUS) { *why = "the bus core is not loaded (set sys.instrument bus)"; return false; }
     req_ok = false;
     req = k;
     for (uint32_t t = 0; t < FPGA_BUS_REQ_TIMEOUT_MS && req != REQ_NONE; t++) vTaskDelay(pdMS_TO_TICKS(1));
@@ -216,6 +236,7 @@ bool fpga_bus_exit(const char **why)
         *why = "the capture core did not come back (fpga reload builtin)"; return false;
     }
     st.running = false;
+    fpga_scope_posture_gen++;                  /* the scope's settings stored meanwhile go to the core (model_hw_fw.c) */
     return true;
 }
 
@@ -253,15 +274,56 @@ bool fpga_bus_stop(const char **why)
     return post(REQ_STOP, why);
 }
 
+bool fpga_bus_attach(bus_pool_t *pool, const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (!pool) { *why = "no pool"; return false; }
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    req_pool = pool;
+    return post(REQ_ATTACH, why);
+}
+
+bool fpga_bus_detach(const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (fpga_core_kind() != FPGA_CORE_BUS) {   /* the acquisition task does not serve the bus: nothing writes */
+        ring = NULL; ring_head = ring_tail = 0;
+        return true;
+    }
+    /* A request in flight (a `bus level` from the shell) is let finish: the detach must not be refused. */
+    for (uint32_t t = 0; t < FPGA_BUS_REQ_TIMEOUT_MS && req != REQ_NONE; t++) vTaskDelay(pdMS_TO_TICKS(1));
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    return post(REQ_DETACH, why);
+}
+
+bool fpga_bus_attached(void)
+{
+    return ring != NULL && ring_load == fboot.core_loads && fpga_core_kind() == FPGA_CORE_BUS;
+}
+
 uint32_t fpga_bus_take(bus_rec_t *out, uint32_t max)
 {
+    const bus_rec_t *const rg = fpga_bus_attached() ? ring : NULL;
     uint32_t n = 0;
-    while (n < max && ring_tail != ring_head) {
+    while (rg && n < max && ring_tail != ring_head) {
         __DMB();                               /* the index before the record it publishes */
-        out[n++] = ring[ring_tail];
-        ring_tail = (ring_tail + 1u) % FPGA_BUS_RING_RECORDS;
+        out[n++] = rg[ring_tail];
+        ring_tail = (ring_tail + 1u) % BUS_POOL_RING_RECORDS;
     }
     return n;
+}
+
+bool fpga_bus_last(bus_rec_t *out, uint32_t *seq)
+{
+    for (unsigned tries = 0; tries < 3u; tries++) {
+        const uint32_t s0 = last_seq;
+        if (s0 & 1u) continue;
+        __DMB();
+        *out = last_rec;
+        __DMB();
+        if (last_seq == s0) { *seq = s0 / 2u; return s0 != 0u; }
+    }
+    return false;
 }
 
 void fpga_bus_stats(fpga_bus_stats_t *out) { *out = st; }

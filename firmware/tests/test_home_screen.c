@@ -187,7 +187,8 @@ static void test_ok_each_entry(void)
         one_op &= env_log_is(want);
         closed &= current_mode == (device_mode_t)t->mode && screen_base() == screen_base_for_mode(t->mode) &&
                   prop_get(P(SYS_MODE)) == t->mode &&
-                  prop_get(P(SYS_INSTRUMENT)) == (t->instrument != HOME_NO_INSTRUMENT ? t->instrument : 3);
+                  prop_get(P(SYS_INSTRUMENT)) == (t->instrument != HOME_NO_INSTRUMENT ? t->instrument
+                                                                                    : model_instrument_count());
     }
     CHECK("OK answers handled (the mode switch repaints, the screen asks for none)", ok);
     CHECK("each entry: exactly one owner call, the mode op with its mode", one_op);
@@ -220,7 +221,7 @@ static void test_open_and_back(void)
         { MODE_OSCILLOSCOPE, HOME_ITEM_SCOPE,    "mode(0);" },
         { MODE_MULTIMETER,   HOME_ITEM_METER,    "mode(1);" },
         { MODE_SIGNAL_GEN,   HOME_ITEM_SIGGEN,   "mode(2);" },
-        { MODE_SETTINGS,     HOME_ITEM_SETTINGS, "mode(3);" },
+        { MODE_SETTINGS,     HOME_ITEM_SETTINGS, "mode(4);" },
     };
     int pre = 1, back = 1;
     for (unsigned i = 0; i < sizeof T / sizeof T[0]; i++) {

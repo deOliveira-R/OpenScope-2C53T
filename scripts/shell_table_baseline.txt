@@ -7,7 +7,7 @@
 batt	cmd_batt	0x00	batt [test low CONFIRM|test off] Battery gauge: raw/resting mV, percent, external power\r\n
 bench restore	cmd_bench_restore	0x01	bench restore                   Put that saved pin posture back (hermetic tests)\r\n
 bench snapshot	cmd_bench_snapshot	0x01	bench snapshot                  Save frontend/FPGA pin modes+levels\r\n
-bus	cmd_bus	0x00	bus on|off|stop|stat|read [n]   Bus analyser core: load it (flash slot) | the capture core again\r\nbus uart|kline|can|spi|i2c A|B ...  Configure a decoder (see shell_bus.c); bus level|th A|B ...\r\n
+bus	cmd_bus	0x00	bus level 1|2 | read [n] | stat  Bus analyser: a line's thresholds from a capture | records | counters\r\n                                (enter: set sys.instrument bus; settings: set bus.*)\r\n
 buzzer test	cmd_buzzer_test	0x00	buzzer test [ms]                Force continuity buzzer briefly\r\n
 cal backup	cmd_cal_backup	0x01	cal backup                      Copy MCU factory-cal page to W25Q (safe)\r\n
 cal base	cmd_cal_base	0x00	cal base [clear]                Baseline-correction deltas held in RAM (long AUTO)\r\n

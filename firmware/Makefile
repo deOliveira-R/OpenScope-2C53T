@@ -54,6 +54,7 @@ C_SOURCES += src/ui/meter_screen.c
 C_SOURCES += src/ui/fuse_model.c
 C_SOURCES += src/ui/siggen_ui.c
 C_SOURCES += src/ui/siggen_screen.c
+C_SOURCES += src/ui/bus_screen.c src/ui/bus_ui.c
 C_SOURCES += src/ui/siggen_edit.c
 C_SOURCES += src/ui/settings_ui.c
 C_SOURCES += src/ui/settings_screen.c
@@ -93,6 +94,7 @@ C_SOURCES += src/drivers/fpga_acq.c
 C_SOURCES += src/drivers/fpga_bus.c
 C_SOURCES += src/dsp/bus_rec.c
 C_SOURCES += src/dsp/bus_cfg.c
+C_SOURCES += src/dsp/bus_setup.c
 C_SOURCES += src/dsp/bus_level.c
 C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
@@ -201,7 +203,7 @@ R1A_CONFIG_PERSIST_EXTRA = src/ui/meas_select.c
 # task drains), the real hardware ops (model_hw_fw.c) and the shell's
 # get/set/list/describe (model_shell.c). Host test: make test-model-exec.
 C_SOURCES += src/model/model.c src/model/props_scope.c src/model/props_gen.c
-C_SOURCES += src/model/props_meter.c src/model/props_sys.c src/model/model_session.c
+C_SOURCES += src/model/props_meter.c src/model/props_sys.c src/model/props_bus.c src/model/model_session.c
 C_SOURCES += src/model/session_shell.c
 C_SOURCES += src/model/model_exec.c src/model/model_hw_fw.c src/model/model_shell.c
 # The meter link policy (pure; host test: make test-meter-link-policy).
@@ -217,7 +219,8 @@ C_INCLUDES_M1 = -Isrc/model
 # defaults, random live states and random records) and test-config-persist.
 C_SOURCES += src/model/model_persist_v5.c
 M3_PERSIST_SRCS  = src/model/model_persist_v5.c src/model/model.c src/model/props_scope.c \
-                   src/model/props_gen.c src/model/props_meter.c src/model/props_sys.c src/model/model_session.c
+                   src/model/props_gen.c src/model/props_meter.c src/model/props_sys.c src/model/props_bus.c \
+                   src/model/model_session.c src/dsp/bus_setup.c src/dsp/bus_cfg.c
 M3_PERSIST_LINK  = src/ui/scope_measure.c src/ui/scope_cursor.c src/ui/key_model.c \
                    src/ui/osc_menu_model.c
 M3_CONFIG_PERSIST_EXTRA = $(M3_PERSIST_SRCS) $(M3_PERSIST_LINK)
@@ -1025,7 +1028,8 @@ test-units-c2-negative: tests/test_units_c2_negative.c $(UNITS_C2_NEG_HDRS) | $(
 # refusal, NOT_SET keeps the old value (every PF_HW property), profile lines,
 # defaults and instruments, on the real pure modules with fake hardware ops.
 MODEL_SRCS      = src/model/model.c src/model/props_scope.c src/model/props_gen.c \
-                  src/model/props_meter.c src/model/props_sys.c src/model/model_session.c
+                  src/model/props_meter.c src/model/props_sys.c src/model/props_bus.c src/model/model_session.c \
+                  src/dsp/bus_setup.c src/dsp/bus_cfg.c
 MODEL_TEST_LINK = src/ui/scope_state.c src/ui/scope_roll.c src/ui/scope_cal.c src/ui/scope_timebase.c \
                   src/ui/scope_measure.c src/ui/scope_cursor.c src/ui/meas_select.c src/ui/theme.c \
                   src/ui/key_model.c src/ui/osc_menu_model.c \
@@ -1700,6 +1704,14 @@ $(BUILD_DIR)/test_bus_level: tests/test_bus_level.c src/dsp/bus_level.c src/dsp/
 test-bus-level: $(BUILD_DIR)/test_bus_level
 	$(BUILD_DIR)/test_bus_level
 
+# What each probe is on -> the bus decoder (dsp/bus_setup.c: the Bus instrument's bus.* values).
+$(BUILD_DIR)/test_bus_setup: tests/test_bus_setup.c src/dsp/bus_setup.c src/dsp/bus_setup.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_setup.c src/dsp/bus_cfg.c -o $@
+
+.PHONY: test-bus-setup
+test-bus-setup: $(BUILD_DIR)/test_bus_setup
+	$(BUILD_DIR)/test_bus_setup
+
 # drivers/fpga_core_regs.h must be what the capture core's package generates (fpga/core/rtl/core_pkg.sv).
 .PHONY: test-core-regs-header
 test-core-regs-header:
@@ -1928,7 +1940,7 @@ check-owners:
 ROUTER_TEST_SCREENS = src/ui/ui_router.c src/ui/home_screen.c src/ui/home_model.c src/ui/settings_screen.c \
                       src/ui/siggen_screen.c src/ui/siggen_edit.c src/ui/meter_screen.c src/ui/softkey.c \
                       src/ui/fuse_model.c src/ui/scope_screen.c src/ui/osc_menu_screen.c src/ui/gallery_screen.c \
-                      src/ui/gallery_nav.c src/ui/overlay_screens.c
+                      src/ui/gallery_nav.c src/ui/overlay_screens.c src/ui/bus_screen.c
 $(BUILD_DIR)/test_screen_router: tests/test_screen_router.c tests/fw_screens_env.h $(ROUTER_TEST_SCREENS) src/ui/ui_router.h \
                                  src/ui/redraw_gate.h $(SCREEN_TEST_DEPS) | $(BUILD_DIR)
 	$(SCREEN_TEST_CC) $< $(ROUTER_TEST_SCREENS) src/ui/screen.c \

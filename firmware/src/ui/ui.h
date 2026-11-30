@@ -20,6 +20,7 @@ typedef enum {
     MODE_OSCILLOSCOPE = 0,
     MODE_MULTIMETER,
     MODE_SIGNAL_GEN,
+    MODE_BUS,           /* ours: the bus analyser (its own FPGA core, ui/bus_screen.h) */
     MODE_SETTINGS,
     MODE_HOME,          /* stock's mode-selection page (ms[0xF68] == 0), home_model.h */
     MODE_COUNT

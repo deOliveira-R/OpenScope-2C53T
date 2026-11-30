@@ -30,9 +30,9 @@
 
 #define HW model_hw()
 
-_Static_assert(MODE_OSCILLOSCOPE == 0 && MODE_MULTIMETER == 1 && MODE_SIGNAL_GEN == 2 &&
-               MODE_SETTINGS == 3 && MODE_HOME == 4 && MODE_COUNT == 5,
-               "sys.mode values = device_mode_t; sys.instrument 0..2 = the instrument modes");
+_Static_assert(MODE_OSCILLOSCOPE == 0 && MODE_MULTIMETER == 1 && MODE_SIGNAL_GEN == 2 && MODE_BUS == 3 &&
+               MODE_SETTINGS == 4 && MODE_HOME == 5 && MODE_COUNT == 6,
+               "sys.mode values = device_mode_t; sys.instrument 0..3 = the instrument modes");
 _Static_assert(STARTUP_SCOPE == 0 && STARTUP_METER == 1 && STARTUP_HOME == 2 &&
                STARTUP_SIGGEN == 3 && STARTUP_RESTORE == 4 && STARTUP_COUNT == 5,
                "sys.startup values = startup_mode_t");
@@ -47,9 +47,13 @@ _Static_assert(KF_COUNT == 7, "ui.focus 0..6");
 
 /* ═══ instrument / mode ══════════════════════════════════════════════ */
 
-#define INSTRUMENT_NONE 3
-const char *const lbl_sys_instrument[4] = { "scope", "meter", "gen", "none" };
-const char *const lbl_sys_mode[MODE_COUNT] = { "scope", "meter", "siggen", "settings", "home" };
+/* sys.instrument: an instrument's value is its mode's (model.c's table, checked by tests/test_model.c), and
+ * "none" (Home or Settings up) the value after the last instrument. Nothing stores the number: the session
+ * snapshot leaves sys.instrument out (model_session.c) and sys.mode is an alias. */
+#define INSTRUMENT_NONE MODE_SETTINGS
+_Static_assert(MODE_SETTINGS == MODE_BUS + 1, "the instrument modes come first, then Settings and Home");
+const char *const lbl_sys_instrument[INSTRUMENT_NONE + 1] = { "scope", "meter", "gen", "bus", "none" };
+const char *const lbl_sys_mode[MODE_COUNT] = { "scope", "meter", "siggen", "bus", "settings", "home" };
 
 /* While autoset or the baseline correction runs, a mode switch would pull
  * the front end out from under the servo: the long mode keys answer "Busy"
@@ -73,7 +77,7 @@ int32_t sys_instrument_get(const prop_desc_t *p)
 {
     (void)p;
     const device_mode_t m = current_mode;
-    return (m <= MODE_SIGNAL_GEN) ? (int32_t)m : INSTRUMENT_NONE;
+    return (m < INSTRUMENT_NONE) ? (int32_t)m : INSTRUMENT_NONE;
 }
 void sys_instrument_store(const prop_desc_t *p, int32_t v)
 {

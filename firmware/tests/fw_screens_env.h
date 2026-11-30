@@ -26,6 +26,8 @@
 #include "settings_screen.h"
 #include "siggen_screen.h"
 #include "siggen_edit.h"
+#include "bus_screen.h"
+#include "fpga_bus.h"
 #include "meter_screen.h"
 #include "scope_screen.h"
 #include "scope_cursor.h"
@@ -65,6 +67,12 @@ static int g_fw_paints;
 void home_ui_draw(uint8_t sel)                    { (void)sel; g_fw_paints++; }
 void home_ui_draw_selection(uint8_t sel)          { (void)sel; g_fw_paints++; }
 void siggen_ui_draw(void)                         { g_fw_paints++; }
+void bus_ui_draw(bool full)                       { (void)full; g_fw_paints++; }
+/* The bus driver as the Bus page reads it: no core, nothing decoded. */
+void fpga_bus_stats(fpga_bus_stats_t *out)        { memset(out, 0, sizeof *out); }
+bool fpga_bus_last(bus_rec_t *out, uint32_t *seq) { (void)out; *seq = 0; return false; }
+bool fpga_bus_active(void)                        { return false; }
+bool fpga_bus_attached(void)                      { return false; }
 void settings_ui_draw_list(uint8_t row)           { (void)row; g_fw_paints++; }
 void settings_ui_draw_reset_question(uint8_t row) { (void)row; g_fw_paints++; }
 void settings_ui_draw_sound(uint8_t sub)          { (void)sub; g_fw_paints++; }

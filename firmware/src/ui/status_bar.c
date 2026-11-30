@@ -110,6 +110,7 @@ static const char *title_for_mode(void)
     switch (current_mode) {
     case MODE_MULTIMETER: return "Multimeter";
     case MODE_SIGNAL_GEN: return "Signal Generator";
+    case MODE_BUS:        return "Bus Analyser";
     case MODE_SETTINGS:   return "Settings";
     case MODE_HOME:       return "Home";
     default:              return "";
