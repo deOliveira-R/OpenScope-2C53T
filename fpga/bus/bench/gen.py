@@ -375,8 +375,53 @@ def stuff(bits):
         if run == 5: out.append(1 - x); last = 1 - x; run = 1
     return out
 
-def can_case(name, rate, frames, sh=0, rate_err=0.0, chan='A', inv=False, ifs_bits=3, idle_bits=20):
-    """frames: dicts id, ext, rtr, dlc, data, and fault: None | 'nak' | 'stuff' (an error flag inside the data) |
+# ---------------------------------------------------------------- CAN match (can_match.sv; bus_pkg REG_CAN_M_*)
+MATCH_ALL = dict(id=0, idm=0, d=[0] * 8, dm=[0] * 8, kinds=0, clean=False)   # the registers' reset: every frame matches
+CAN_M_ERR_ORDER = ['stuff', 'crc', 'form', 'nak']    # REG_CAN_M_ERR bits 0..3 (F_CAN_STUFF .. F_CAN_ACK)
+
+def can_mword(id_, ext, rtr): return id_ | (int(ext) << K['CAN_MW_IDE']) | (int(rtr) << K['CAN_MW_RTR'])
+
+def match_filter(**kw):
+    m = dict(MATCH_ALL); m.update(kw)
+    m['d'] = list(m['d']) + [0] * (8 - len(m['d'])); m['dm'] = list(m['dm']) + [0] * (8 - len(m['dm']))
+    return m
+
+def can_match_regs(m):
+    """the match registers as the firmware writes them: the ID word and its mask (low byte first), the data and their
+    masks, REG_CAN_M_ERR last (it commits)"""
+    out = []
+    for base, v in (('REG_CAN_M_ID', m['id']), ('REG_CAN_M_IDM', m['idm'])):
+        out += [reg_at(K[base] + i, v >> (8 * i)) for i in range(4)]
+    out += [reg_at(K['REG_CAN_M_D'] + i, m['d'][i]) for i in range(8)] + [reg_at(K['REG_CAN_M_DM'] + i, m['dm'][i]) for i in range(8)]
+    return out + [reg('REG_CAN_M_ERR', m['kinds'] | (int(m['clean']) << K['CAN_M_ERR_CLEAN']))]
+
+def reg_at(addr, v): return (1, addr, v & 0xFF, 0)
+
+def can_truth_match(m, tr):
+    """the contract (bus_pkg, CAN match) applied to a frame's truth: 1 if it matches"""
+    if (can_mword(tr['id'], tr['ext'], tr['rtr']) ^ m['id']) & m['idm']: return 0
+    rx = tr['data_rx']                                   # the data bytes the receiver had whole when the frame ended
+    for i in range(8):
+        if m['dm'][i] and (i >= len(rx) or (rx[i] ^ m['d'][i]) & m['dm'][i]): return 0
+    fl = [tr[k] for k in CAN_M_ERR_ORDER]
+    if m['clean'] and any(fl): return 0
+    if m['kinds'] and not any(f for j, f in enumerate(fl) if (m['kinds'] >> j) & 1): return 0
+    return 1
+
+def rx_bits(sent):
+    """bits a receiver keeps from a stuffed sequence (stuff bits dropped)"""
+    kept, run, last, skip = 0, 0, None, False
+    for x in sent:
+        if skip: skip = False; last = x; run = 1; continue
+        kept += 1
+        run = run + 1 if x == last else 1; last = x
+        if run == 5: skip = True
+    return kept
+
+def can_case(name, rate, frames, sh=0, rate_err=0.0, chan='A', inv=False, ifs_bits=3, idle_bits=20, match=None):
+    """match: the CAN match registers (match_filter), written before REG_EN; every frame's truth says whether it matches
+    (with none, the reset: all do).
+    frames: dicts id, ext, rtr, dlc, data, and fault: None | 'nak' | 'stuff' (an error flag inside the data) |
     'crc' (a CRC bit flipped: nobody acknowledges, error flag after the ACK delimiter) | 'form' (dominant CRC
     delimiter, error flag after it) | 'overload' (dominant last EOF bit, overload flag after it)"""
     tick = ticks_hz(sh)
@@ -399,15 +444,17 @@ def can_case(name, rate, frames, sh=0, rate_err=0.0, chan='A', inv=False, ifs_bi
         f = fr.get('fault')
         nd = 0 if fr.get('rtr') else min(fr['dlc'], 8)
         tr = dict(src='CAN', t_ps=t_sof, t_start_ps=t_sof, ext=int(fr.get('ext', False)), rtr=int(fr.get('rtr', False)),
-                  id=fr['id'], dlc=fr['dlc'], data=list(fr.get('data', [])[:nd]),
+                  id=fr['id'], dlc=fr['dlc'], data=list(fr.get('data', [])[:nd]), data_rx=list(fr.get('data', [])[:nd]),
                   stuff=0, crc=0, form=0, nak=0, cmp=['ext', 'rtr', 'id', 'dlc', 'data'])
         if f == 'stuff':
-            cut = len(raw) + 4                                  # inside the data or the CRC (stuffed index)
+            cut = fr.get('stuff_at', len(raw) + 4)              # inside the data or the CRC (stuffed index)
             for x in seq[:cut]: put(x)
             put(0, 6); put(1, 8)                                # error flag, error delimiter
             sent = seq[:cut] + [0] * 6                          # the stuff error: the 6th equal bit in a row (SOF on)
             j = next(k for k in range(cut, len(sent)) if len(set(sent[k - 5:k + 1])) == 1)
             tr.update(stuff=1, cmp=['ext', 'rtr', 'id'], t_err_ps=t_sof + j * bt)   # the start of that bit
+            whole = max(0, rx_bits(sent[:j]) - (len(raw) - 8 * nd)) // 8          # data bytes whole before it
+            tr['data_rx'] = tr['data'][:min(whole, nd)]
         else:
             for x in seq: put(x)
             if f == 'form':
@@ -426,11 +473,12 @@ def can_case(name, rate, frames, sh=0, rate_err=0.0, chan='A', inv=False, ifs_bi
         tr['t_ev_ps'] = ln.t                            # the frame (or its error or overload frame) has ended
         truth.append(tr)
         put(1, ifs_bits)
+    for tr in truth: tr['match'] = can_truth_match(match or MATCH_ALL, tr)
     end = ln.t + TAIL_PS
     t_reg = (int(tq) - K['TIMER_OFS']) | (CAN_TSEG1 << K['CAN_T_TSEG1']) | (CAN_TSEG2 << K['CAN_T_TSEG2']) | (CAN_SJW << K['CAN_T_SJW'])
     regs = [reg('REG_SEN_SH', sh), reg('REG_UA_BIT_LO', t_reg), reg('REG_UA_BIT_HI', t_reg >> 8),
-            reg('REG_CAN_CFG', int(chan == 'B')), reg('REG_FE_INV', (int(inv) << (1 if chan == 'B' else 0))),
-            reg('REG_EN', 1 << K['EN_CAN'])]
+            reg('REG_CAN_CFG', int(chan == 'B')), reg('REG_FE_INV', (int(inv) << (1 if chan == 'B' else 0)))]
+    regs += (can_match_regs(match) if match else []) + [reg('REG_EN', 1 << K['EN_CAN'])]
     a, b = (ln, other) if chan == 'A' else (other, ln)
     return dict(name=name, proto='can', sh=sh, sample_hz=tick, regs=regs, stim=merge(a, b, end), truth=truth,
                 cdec=[dict(proto='can', chan=chan, rate=rate, polarity=0)])
@@ -821,8 +869,8 @@ def wave_uart_trig(name, sh, trig, kind, data, bad=None, parity=None):
     after = WAVE_READ_AFTER_PS * max(1, (1 << sh) // 8)
     return wave_case(c, sh, [trig], [dict(held=True, forced=False, trig=(kind, i))], [(c['truth'][i]['t_ps'] + after, OP_READ, 0, 0)])
 
-def wave_can_trig(name, sh, trig, kind, frames, i):
-    c = can_case(name, 500000, frames, chan='B')
+def wave_can_trig(name, sh, trig, kind, frames, i, match=None):
+    c = can_case(name, 500000, frames, chan='B', match=match)
     t = c['truth'][i]; t_ref = t['t_ps'] if kind == 'can_sof' else t['t_ev_ps']
     after = WAVE_READ_AFTER_PS * max(1, (1 << sh) // 8)
     return wave_case(c, sh, [trig], [dict(held=True, forced=False, trig=(kind, i))], [(t_ref + after, OP_READ, 0, 0)])
@@ -872,6 +920,64 @@ def wave_write_keeps():
 
 WAVE_READ_PS = 262_500_000                    # an op 13 read: 2051 bytes at 62.5 MHz SPI
 
+# CAN match cases: each a set of frames chosen around one filter, so some match and some miss for each reason
+MW_ID_STD = 0x7FF | (1 << K['CAN_MW_IDE'])            # a standard ID, exactly: its 11 bits and IDE (= 0)
+CAN_STD_DATA_AT = 19                                   # a standard frame's first data bit (SOF, 11 ID, RTR, IDE, r0, 4 DLC)
+MW_ID_EXT = 0x1FFFFFFF | (1 << K['CAN_MW_IDE'])
+ISOTP_EXT = 0x18DAF100                                 # an ISO 15765 physical address, the low byte any
+
+def fr(id_, dlc=8, data=None, **kw):
+    return dict(id=id_, dlc=dlc, data=list(data) if data is not None else list(rbytes(8)), **kw)
+
+def can_match_id_std():
+    f = match_filter(id=0x123, idm=MW_ID_STD)
+    return can_case('can_match_id_std', 500000, [fr(0x123, 2), fr(0x123, 2, ext=True), fr(0x124, 1), fr(0x123, 0, rtr=True),
+                                                  fr(0x523, 3), fr(0x123, 8)], match=f)
+
+def can_match_ext_mask():
+    f = match_filter(id=ISOTP_EXT | (1 << K['CAN_MW_IDE']), idm=(MW_ID_EXT & ~0xFF) | (1 << K['CAN_MW_RTR']))
+    return can_case('can_match_ext_mask', 500000, [fr(ISOTP_EXT | 0x10, 8, ext=True), fr(0x18DAF2F1, 8, ext=True), fr(0x100, 2),
+                                                    fr(ISOTP_EXT | 0xFF, 3, ext=True), fr(ISOTP_EXT, 0, ext=True, rtr=True),
+                                                    fr(ISOTP_EXT | 0x01, 8, ext=True, fault='nak')], match=f)
+
+def can_match_data():
+    """byte 2 = 0x5A and byte 5's bit 3 set, any ID: a short frame without byte 5, an RTR, a frame broken inside its data"""
+    f = match_filter(d=[0, 0, 0x5A, 0, 0, 0x08], dm=[0, 0, 0xFF, 0, 0, 0x08])
+    good = [0x11, 0x22, 0x5A, 0x33, 0x44, 0x0F, 0x66, 0x77]
+    return can_case('can_match_data', 500000, [fr(0x200, 8, good), fr(0x200, 8, good[:2] + [0x5B] + good[3:]),
+                                                fr(0x201, 8, good[:5] + [0xF7] + good[6:]), fr(0x202, 3, good), fr(0x203, 6, good),
+                                                fr(0x204, 8, good, rtr=True), fr(0x205, 8, good, fault='stuff'),
+                                                fr(0x207, 8, good, fault='stuff', stuff_at=CAN_STD_DATA_AT + 4 * 8),
+                                                fr(0x206, 8, [0x00, 0x00, 0x5A, 0x00, 0x00, 0x08, 0x00, 0x00])], match=f)
+
+def can_match_errors():
+    f = match_filter(kinds=(1 << K['F_CAN_STUFF']) | (1 << K['F_CAN_FORM']))
+    return can_case('can_match_errors', 500000, [fr(0x300, 4), fr(0x301, 8, fault='stuff'), fr(0x302, 4, fault='crc'),
+                                                  fr(0x303, 2, fault='nak'), fr(0x304, 5, fault='form'), fr(0x305, 1)], match=f)
+
+def can_match_clean():
+    f = match_filter(id=0x400, idm=0x700, clean=True)
+    return can_case('can_match_clean', 500000, [fr(0x410, 2), fr(0x411, 2, fault='nak'), fr(0x412, 8, fault='stuff'),
+                                                 fr(0x413, 3), fr(0x513, 3)], match=f)
+
+CAN_COMMIT_AFTER_BITS = 40       # the staging writes and the commit go this far into a frame (well inside it: the
+                                 # writes land within LAND_TOL_PS, 5 bits at 500 kbit/s)
+
+def can_match_commit():
+    """the filter changes while the bus runs: the new registers written inside frame 1 (no commit: frames 1-3 keep the
+    old filter), REG_CAN_M_ERR inside frame 3 (it still keeps the old: a commit takes effect at the next SOF), the new
+    filter from frame 4 on"""
+    x, y = 0x0A5, 0x15A
+    fa, fb = match_filter(id=x, idm=MW_ID_STD), match_filter(id=y, idm=MW_ID_STD)
+    c = can_case('can_match_commit', 500000, [fr(i, 8) for i in (x, y, x, y, x, y, x)], match=fa)
+    tr = c['truth']; bt = 1e12 / 500000
+    for k, t in enumerate(tr): t['match'] = can_truth_match(fa if k <= 3 else fb, t)
+    staged = can_match_regs(fb)
+    ops = [(tr[1]['t_ps'] + CAN_COMMIT_AFTER_BITS * bt, 1, r, v) for _, r, v, _ in staged[:-1]]
+    ops.append((tr[3]['t_ps'] + CAN_COMMIT_AFTER_BITS * bt, 1, staged[-1][1], staged[-1][2]))
+    c.update(rtl_only=True)                          # the C decoder has no match
+    return with_ops(c, ops)
+
 CASES = {
     'wave_rec_sh3': wave_rec,
     'wave_rec_sh0': lambda: wave_uart_trig('wave_rec_sh0', 0, 'WTRIG_REC', 'rec', b'\x5a\x96'),
@@ -881,6 +987,27 @@ CASES = {
     'wave_can_sof_sh4': lambda: wave_can_trig('wave_can_sof_sh4', 4, 'WTRIG_CAN_SOF', 'can_sof', [rframe(dlc=2), rframe(dlc=1)], 0),
     'wave_can_err_sh0': lambda: wave_can_trig('wave_can_err_sh0', 0, 'WTRIG_CAN_ERR', 'can_err', [rframe(dlc=2), rframe(dlc=8, fault='stuff'), rframe(dlc=1)], 1),
     'wave_can_err_sh4': lambda: wave_can_trig('wave_can_err_sh4', 4, 'WTRIG_CAN_ERR', 'can_err', [rframe(dlc=2), rframe(dlc=8, fault='stuff'), rframe(dlc=1)], 1),
+    'wave_can_match_id_sh0': lambda: wave_can_trig('wave_can_match_id_sh0', 0, 'WTRIG_CAN_MATCH', 'can_match',
+                                                   [fr(0x123, 2), fr(0x321, 8), fr(0x123, 1)], 1, match=match_filter(id=0x321, idm=MW_ID_STD)),
+    'wave_can_match_err_sh4': lambda: wave_can_trig('wave_can_match_err_sh4', 4, 'WTRIG_CAN_MATCH', 'can_match',
+                                                    [fr(0x10, 2), fr(0x11, 8, fault='stuff'), fr(0x12, 1)], 1,
+                                                    match=match_filter(kinds=1 << K['F_CAN_STUFF'])),
+    'wave_can_match_data_sh2': lambda: wave_can_trig('wave_can_match_data_sh2', 2, 'WTRIG_CAN_MATCH', 'can_match',
+                                                     [fr(0x7E8, 8, [0x03, 0x41, 0x0C, 0x1A, 0xF8, 0, 0, 0]),
+                                                      fr(0x7E8, 8, [0x03, 0x41, 0x0D, 0x32, 0, 0, 0, 0]),
+                                                      fr(0x7E8, 8, [0x03, 0x41, 0x0C, 0x1B, 0x00, 0, 0, 0])], 1,
+                                                     match=match_filter(id=0x7E8, idm=MW_ID_STD, d=[0, 0x41, 0x0D], dm=[0, 0xFF, 0xFF])),
+    'wave_can_match_data_sh0': lambda: wave_can_trig('wave_can_match_data_sh0', 0, 'WTRIG_CAN_MATCH', 'can_match',
+                                                     [fr(0x7E8, 8, [0x03, 0x41, 0x0C, 0x1A, 0xF8, 0, 0, 0]),
+                                                      fr(0x7E8, 8, [0x03, 0x41, 0x0D, 0x32, 0, 0, 0, 0]),
+                                                      fr(0x7E8, 8, [0x03, 0x41, 0x0C, 0x1B, 0x00, 0, 0, 0])], 1,
+                                                     match=match_filter(id=0x7E8, idm=MW_ID_STD, d=[0, 0x41, 0x0D], dm=[0, 0xFF, 0xFF])),
+    'can_match_id_std': can_match_id_std,
+    'can_match_ext_mask': can_match_ext_mask,
+    'can_match_data': can_match_data,
+    'can_match_errors': can_match_errors,
+    'can_match_clean': can_match_clean,
+    'can_match_commit': can_match_commit,
     'wave_force': wave_force,
     'wave_force_then_event': wave_force_then_event,
     'wave_write_discards': wave_write_discards,

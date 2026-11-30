@@ -8,6 +8,11 @@ build/top.fs --load); `fpga reload builtin` returns to the scope core.
                                     sample point 68 %), thresholds LO..HI; inv for CANH (dominant high); trig: also a
                                     waveform of both converters held at a frame's start (the bus's levels); prints the
                                     frames and checks the G431's can_out pattern (bench/g431_signal in the owner's bench)
+  bus_unit.py can CH RATE LO HI ... match ID [ext] [dN=VV/MM ...]   the CAN match (bus_pkg REG_CAN_M_*): ID exactly (hex,
+                                    standard unless ext), data byte N against VV under mask MM (hex); the waveform is
+                                    held by a match (REG_WAVE_SH = CAN_MATCH_WAVE_SH: the frame before the trigger); checks
+                                    every record's F_CAN_MATCH against the filter, and that the triggering frame's SOF,
+                                    placed on the trace by E0's time (ST_I_WTS), is the line's recessive-to-dominant edge
   bus_unit.py uart CH BAUD LO HI [edge] [count] [RUN_S]   UART on converter CH (A|B), thresholds LO..HI (codes), reads
                                     the FIFO; edge: UART_CFG_AT_EDGE (a stream with no idle frame, as a square, needs it);
                                     count: every byte must be one more than the one before (the G431's uart_out);
@@ -146,8 +151,26 @@ def read_records():
     return n, recs
 
 CAN_WAVE_SH = 3                                      # a sample every 64 ns: 1024 samples = 65 us from 33 us before a SOF
+CAN_MATCH_WAVE_SH = 6                                # 512 ns: the 512 samples before the trigger (262 us) hold a whole
+                                                     # 8-byte frame at 500 kbit/s (~130 bits = 260 us) before its end
+CAN_MATCH_RUN_S = 0.5
+SOF_EDGE_GUARD = 2                                   # samples either side of the placed SOF that must be recessive / dominant
 
-def can(ch, rate, lo, hi, inv=False, run_s=CAN_RUN_S, trig=False):
+def m_word(cid, ext): return cid | (int(ext) << K['CAN_MW_IDE'])
+
+def set_match(m):
+    """the match registers as the firmware will write them: REG_CAN_M_ERR last (it commits)"""
+    for base, v in (('REG_CAN_M_ID', m['id']), ('REG_CAN_M_IDM', m['idm'])):
+        for i in range(4): xfer(K['OP_REG_WR'], K[base] + i, (v >> 8 * i) & 0xFF)
+    for i in range(K['CAN_DATA_MAX']):
+        xfer(K['OP_REG_WR'], K['REG_CAN_M_D'] + i, m['d'][i]); xfer(K['OP_REG_WR'], K['REG_CAN_M_DM'] + i, m['dm'][i])
+    reg('REG_CAN_M_ERR', 0)
+
+def matches(m, f):
+    if (m_word(f['id'], f['ide']) ^ m['id']) & m['idm']: return False
+    return all(not m['dm'][i] or (i < len(f['data']) and not (f['data'][i] ^ m['d'][i]) & m['dm'][i]) for i in range(len(m['dm'])))
+
+def can(ch, rate, lo, hi, inv=False, run_s=CAN_RUN_S, trig=False, match=None):
     tq = CLK_HZ / rate / CAN_TQ_PER_BIT
     assert tq == int(tq), 'RATE must give a whole tq at 125 MHz'
     t = (int(tq) - K['TIMER_OFS']) | (CAN_TSEG1 << K['CAN_T_TSEG1']) | (CAN_TSEG2 << K['CAN_T_TSEG2']) | (CAN_SJW << K['CAN_T_SJW'])
@@ -158,11 +181,21 @@ def can(ch, rate, lo, hi, inv=False, run_s=CAN_RUN_S, trig=False):
     reg('REG_TH_HI_' + side, hi); reg('REG_TH_LO_' + side, lo)
     reg('REG_UA_BIT_LO', t); reg('REG_UA_BIT_HI', t >> 8); reg('REG_CAN_CFG', int(ch == 'B'))
     xfer(K['OP_FIFO_DROP'])
-    if trig: reg('REG_WAVE_TRIG', 1 << K['WTRIG_CAN_SOF']); reg('REG_WAVE_SH', CAN_WAVE_SH)
-    reg('REG_EN', (1 << K['EN_CAN']) | ((1 << K['EN_WAVE']) if trig else 0))
-    time.sleep(run_s)
-    if trig:                                         # both converters around a frame's start: the bus's levels
+    wsh = CAN_MATCH_WAVE_SH if match else CAN_WAVE_SH
+    if match: set_match(match)
+    if trig or match:
+        reg('REG_WAVE_TRIG', 1 << K['WTRIG_CAN_MATCH' if match else 'WTRIG_CAN_SOF']); reg('REG_WAVE_SH', wsh)
+    reg('REG_EN', (1 << K['EN_CAN']) | ((1 << K['EN_WAVE']) if (trig or match) else 0))
+    time.sleep(max(run_s, CAN_MATCH_RUN_S) if match else run_s)
+    wts = wave = None
+    if match:                                        # E0 before op 13 (op 13 re-arms a held capture at its end)
+        st = xfer(K['OP_STATUS'], *[0xFF] * (K['ST_I_WTS'] + K['ST_WTS_BYTES'] - 1))
+        wts = int.from_bytes(bytes(st[K['ST_I_WTS']:K['ST_I_WTS'] + K['ST_WTS_BYTES']]), 'big')
+    if trig or match:                                # both converters around a frame's start: the bus's levels
         hdr, d = opread(K['OP_WAVE_RD'], 2 * (1 << K['WAVE_AW']))
+        seam = ((hdr[1] & 3) << 8) | hdr[2]
+        wave = dict(held=bool(hdr[1] & K['SEAM_VALID']), forced=bool(hdr[1] & K['SEAM_FORCED']),
+                    v=(d[0::2], d[1::2]), seam=seam)
         print('op 13 header', ' '.join('%02X' % x for x in hdr), 'held' if hdr[1] & K['SEAM_VALID'] else 'NOT held')
         for nm, v in (('A', d[0::2]), ('B', d[1::2])):
             h = {}
@@ -181,7 +214,7 @@ def can(ch, rate, lo, hi, inv=False, run_s=CAN_RUN_S, trig=False):
         for j, w in enumerate(p[3:]): data += [w & 0xFF] if (nd % 2 and j == (nd - 1) // 2) else [w >> 8, w & 0xFF]
         data = data[:nd]
         errs = [f[6:] for f in CAN_FLAGS if r['flags'] >> K[f] & 1]
-        frames.append(dict(ide=ide, id=cid, dlc=dlc, data=data, errs=errs, ts=r['ts']))
+        frames.append(dict(ide=ide, id=cid, dlc=dlc, data=data, errs=errs, ts=r['ts'], match=r['flags'] >> K['F_CAN_MATCH'] & 1))
     print('FIFO %d words, %d records, %d CAN frames' % (n, len(recs), len(frames)))
     for f in frames[:8]:
         print('  %s %X dlc %d data %s%s' % ('ext' if f['ide'] else 'std', f['id'], f['dlc'], ' '.join('%02X' % x for x in f['data']),
@@ -197,14 +230,52 @@ def can(ch, rate, lo, hi, inv=False, run_s=CAN_RUN_S, trig=False):
         for e in f['errs']: errs[e] = errs.get(e, 0) + 1
     print('can_out pattern: std 0x123 %d (%d right, %d of %d steps +1), ext 0x18DAF110 %d (%d right); error flags %s; other %d'
           % (len(std), ok_std, steps, max(0, len(std) - 1), len(ext), ok_ext, errs or 'none', len(frames) - len(std) - len(ext)))
+    if match: can_match_check(match, frames, wave, wts, wsh, ch)
+
+def can_match_check(m, frames, wave, wts, sh, ch):
+    """F_CAN_MATCH on exactly the frames the filter takes; the capture held by one; that frame's SOF on the trace"""
+    want = [matches(m, f) for f in frames]
+    wrong = [k for k, f in enumerate(frames) if bool(f['match']) != want[k]]
+    print('match: %d of %d frames flagged, the filter takes %d; %d disagree%s' % (sum(f['match'] for f in frames), len(frames),
+          sum(want), len(wrong), (' (first: #%d)' % wrong[0]) if wrong else ''))
+    if not wave['held'] or wave['forced']:
+        print('waveform: NOT held by a match'); return
+    per = 1 << sh
+    t_trig = wts - (K['WAVE_POST_LAST'] + 1) * per   # the trigger sample's time (sample 512 of the ring, 511 before the newest)
+    hit = [f for f in frames if f['match'] and (f['ts'] - t_trig) % (1 << 32) > (1 << 31)]   # SOF before the trigger
+    if not hit: print('waveform: held, but no matching frame starts before its trigger'); return
+    f = hit[-1]
+    back = (wts - f['ts']) % (1 << 32)               # clocks from the SOF to the newest sample
+    k = (1 << K['WAVE_AW']) - 1 - back // per        # the SOF's sample in ring order (0 = oldest)
+    ring = list(wave['v'][0 if ch == 'A' else 1])
+    ring = ring[wave['seam']:] + ring[:wave['seam']]
+    mid = (min(ring) + max(ring)) / 2
+    head = ring[:max(1, k - 2 * SOF_EDGE_GUARD)]     # recessive: the level the line rests at before the frame
+    rec_hi = sum(1 for x in head if x > mid) * 2 > len(head)
+    before = ring[max(0, k - SOF_EDGE_GUARD - 1):max(0, k - 1)]
+    after = ring[k + 1:k + 1 + SOF_EDGE_GUARD]
+    ok = 0 < k < len(ring) - 1 and all((x > mid) == rec_hi for x in before) and all((x > mid) != rec_hi for x in after)
+    print('waveform: held by the match; frame %s %X at its SOF is sample %d of 1024 (trigger 512, %.1f us later); '
+          'the line there: %s | %s -> %s' % ('ext' if f['ide'] else 'std', f['id'], k, (t_trig - f['ts']) % (1 << 32) / CLK_HZ * 1e6,
+          ' '.join(str(x) for x in before), ' '.join(str(x) for x in after),
+          'the recessive-to-dominant edge, as placed' if ok else 'NOT the edge'))
 
 cmd = sys.argv[1]
 if cmd == 'ident': ident()
 elif cmd == 'wave': wave(int(sys.argv[2]) if len(sys.argv) > 2 else 15)
 elif cmd == 'can':
     extra = sys.argv[6:]
+    m = None
+    if 'match' in extra:                             # match ID [ext] [dN=VV/MM ...]
+        j = extra.index('match'); cid = int(extra[j + 1], 16); ext = 'ext' in extra[j + 2:]
+        m = dict(id=m_word(cid, ext), idm=((1 << 29) - 1 if ext else 0x7FF) | (1 << K['CAN_MW_IDE']),
+                 d=[0] * K['CAN_DATA_MAX'], dm=[0] * K['CAN_DATA_MAX'])
+        for x in extra[j + 2:]:
+            g = re.match(r'd(\d)=([0-9a-fA-F]{1,2})/([0-9a-fA-F]{1,2})$', x)
+            if g: m['d'][int(g.group(1))] = int(g.group(2), 16); m['dm'][int(g.group(1))] = int(g.group(3), 16)
+        extra = extra[:j]
     run_s = next((float(x) for x in extra if x.replace('.', '', 1).isdigit()), CAN_RUN_S)
-    can(sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), 'inv' in extra, run_s, 'trig' in extra)
+    can(sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), 'inv' in extra, run_s, 'trig' in extra, m)
 elif cmd == 'uart':
     extra = sys.argv[6:]
     run_s = next((float(x) for x in extra if x.replace('.', '', 1).isdigit()), UART_RUN_S)

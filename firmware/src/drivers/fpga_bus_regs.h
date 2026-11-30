@@ -4,7 +4,7 @@
 #ifndef FPGA_BUS_REGS_H
 #define FPGA_BUS_REGS_H
 
-#define FPGA_BUS_TAG                 0xB0u   /* the build this header was made with */
+#define FPGA_BUS_TAG                 0xB1u   /* the build this header was made with */
 
 /* opcodes (first byte of a frame) */
 #define FPGA_BUS_OP_REG_WR          0x10u    /* 10 aa vv  write register aa (REG_*) with vv */
@@ -31,6 +31,8 @@
 #define FPGA_BUS_ST_I_USED_LO       7u
 #define FPGA_BUS_ST_I_NLOST         8u       /* times the PLL lost lock (records dropped are in the REC_LOST records) */
 #define FPGA_BUS_ST_I_TAIL          9u
+#define FPGA_BUS_ST_I_WTS           10u      /* bytes 10-13 (high first): the timestamp of the waveform's newest */
+#define FPGA_BUS_ST_WTS_BYTES       4u
 
 /* identity (op E2): bytes 2..8 */
 #define FPGA_BUS_ID_MAGIC0          0x4Fu    /* 'O' */
@@ -49,7 +51,8 @@
 #define FPGA_BUS_CAP_I2C            0x08u
 #define FPGA_BUS_CAP_CAN            0x10u
 #define FPGA_BUS_CAP_WAVE           0x20u
-#define FPGA_BUS_CAPS               0x3Fu
+#define FPGA_BUS_CAP_CAN_MATCH      0x40u    /* the CAN match trigger (REG_CAN_M_*) and the waveform's time (E0) */
+#define FPGA_BUS_CAPS               0x7Fu
 
 /* clock and geometry */
 #define FPGA_BUS_CLK_HZ             125000000u /* 25 MHz reference x 5, as the capture core */
@@ -118,6 +121,19 @@
 #define FPGA_BUS_WTRIG_CAN_ERR      1u
 #define FPGA_BUS_WTRIG_ERR          2u
 #define FPGA_BUS_WTRIG_REC          3u
+#define FPGA_BUS_WTRIG_CAN_MATCH    4u       /* a CAN frame the match registers take, at its end (can_match.sv) */
+#define FPGA_BUS_WTRIG_W            5u
+#define FPGA_BUS_REG_CAN_M_ERR      0x27u    /* bits 3:0: error kinds (F_CAN_STUFF .. F_CAN_ACK), bit 4: CLEAN; commits */
+#define FPGA_BUS_REG_CAN_M_ID       0x28u    /* 4 bytes, low byte first (0x28 = bits 7:0 .. 0x2B = bits 30:24) */
+#define FPGA_BUS_REG_CAN_M_IDM      0x2Cu    /* 4 bytes, the ID word's mask */
+#define FPGA_BUS_REG_CAN_M_D        0x30u    /* 8 bytes: data byte 0 .. 7 */
+#define FPGA_BUS_REG_CAN_M_DM       0x38u    /* 8 bytes: their masks */
+#define FPGA_BUS_CAN_MW_W           31u      /* the ID word's width */
+#define FPGA_BUS_CAN_MW_IDE         29u
+#define FPGA_BUS_CAN_MW_RTR         30u
+#define FPGA_BUS_CAN_M_ERR_KINDS    4u
+#define FPGA_BUS_CAN_M_ERR_CLEAN    4u
+#define FPGA_BUS_CAN_M_LAT          2u       /* the match comes this many clocks after can_rx's frame end (registered) */
 #define FPGA_BUS_RST_TH_HI          0xA0u    /* mid-scale +/- a margin */
 #define FPGA_BUS_RST_TH_LO          0x60u
 #define FPGA_BUS_RST_UART_BIT       0x43Bu   /* 115200 baud at 125 MHz: 1085 cycles */
@@ -158,6 +174,7 @@
 #define FPGA_BUS_F_CAN_CRC          1u
 #define FPGA_BUS_F_CAN_FORM         2u
 #define FPGA_BUS_F_CAN_ACK          3u
+#define FPGA_BUS_F_CAN_MATCH        4u       /* the frame matched the CAN match registers */
 
 /* UART */
 #define FPGA_BUS_UART_DATA_BITS     8u

@@ -4,7 +4,8 @@
 // signal runs. Writes every FIFO word to the output file.
 //   vvp tb.vvp (or Verilator's Vtb_bench) +stim=CASE.stim +out=CASE.rtl [+seed=N] [+drain_us=N] [+drain_jit_ns=N] [+drain_max=N]
 // Output lines: "id B0 .. B8" (op E2's reply, before the setup), "wv TS S1 S0" per op 13 read (TS: the core's
-// timestamp when its chip select fell; S1 S0: the seam bytes) followed by "p HI LO" per pair (1024), "f TS" per op 14, "ts0 N" (the core's timestamp when the signal starts), "d N M" per FIFO read (the count, the words
+// timestamp when its chip select fell; S1 S0: the seam bytes), after a "wt N" (op E0's time of the newest sample, read
+// just before), followed by "p HI LO" per pair (1024), "f TS" per op 14, "ts0 N" (the core's timestamp when the signal starts), "d N M" per FIFO read (the count, the words
 // read), "w HHHH" per FIFO word, "r TS REG VALUE" per
 // register write after the start (TS: the core's timestamp when its chip select rose), "end".
 // Register writes before the start are made in line; after it they go to a queue that one process writes in order,
@@ -63,10 +64,14 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
     wq_h = wq_h + 1;
   end
   localparam integer WAVE_PAIRS = 1024;                // op 13: pairs after the seam (bus_pkg WAVE_AW)
-  task automatic wave_read;                            // op 13: seam, then every pair
-    reg [7:0] r, hi, lo; integer j;
+  localparam integer ST_WTS_AT = 10, ST_WTS_END = 14;   // bus_pkg ST_I_WTS, 4 bytes
+  task automatic wave_read;                            // op E0's time, then op 13: seam, then every pair
+    reg [7:0] r, hi, lo; integer j; reg [31:0] wts;
     begin
       wait (!spi_busy); spi_busy = 1;
+      cs = 0; #20; xfer(8'hE0, r);                     // E0 first: the newest sample's time (bus_pkg ST_I_WTS)
+      for (j = 1; j < ST_WTS_END; j = j + 1) begin xfer(8'hFF, r); if (j >= ST_WTS_AT) wts = {wts[23:0], r}; end
+      #20; cs = 1; #200; $fdisplay(fo, "wt %0d", wts);
       cs = 0; $fwrite(fo, "wv %0d", dut.ts); #20; xfer(8'h13, r); xfer(8'hFF, hi); xfer(8'hFF, lo); $fdisplay(fo, " %0d %0d", hi, lo);
       for (j = 0; j < WAVE_PAIRS; j = j + 1) begin xfer(8'hFF, hi); xfer(8'hFF, lo); $fdisplay(fo, "p %0d %0d", hi, lo); end
       $fflush(fo); #20; cs = 1; #200;

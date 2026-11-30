@@ -11,7 +11,7 @@ CASES = ['uart_115200_8n1', 'uart_57600_8o1_perr', 'uart_115200_ferr', 'uart_192
          'uart_on_b', 'kline_fast_init_kwp', 'kline_5baud', 'kline_5baud_2', 'spi_1m_mode0', 'spi_1m_partial', 'spi_10m_mode3',
          'i2c_100k_write', 'i2c_400k_read_rstart', 'i2c_1m_nack_addr', 'can_500k_std', 'can_500k_ext', 'can_500k_rtr',
          'can_500k_dlc_over_8', 'can_500k_nak', 'can_500k_stuff_error', 'can_500k_crc_error', 'can_500k_form_error',
-         'can_500k_eof_overload', 'switch_decoders', 'uart_fifo_overflow', 'dense_uart_partial.s1']
+         'can_500k_eof_overload', 'can_match_data', 'can_match_commit', 'switch_decoders', 'uart_fifo_overflow', 'dense_uart_partial.s1']
 
 def main():
     out = sys.argv[1]

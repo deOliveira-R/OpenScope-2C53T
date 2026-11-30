@@ -9,6 +9,7 @@ rtl/kline_wake.sv
 rtl/spi_dec.sv
 rtl/i2c_dec.sv
 rtl/can_rx.sv
+rtl/can_match.sv
 rtl/rec_wr.sv
 rtl/wave_cap.sv
 rtl/spi_slave.sv

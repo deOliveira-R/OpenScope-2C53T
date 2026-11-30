@@ -193,11 +193,11 @@ def can(meta, recs, cfr):
         got.append(dict(ext=p[0] >> 15, rtr=(p[0] >> 14) & 1, id=((p[0] & 0x1FFF) << 16) | p[1], dlc=dlc,
                         data=data[:nd], field=(p[2] >> 4) & 0x1F, t_ps=r['t_ps'], ovr=r['ovr'],
                         stuff=bit(r['flags'], 'F_CAN_STUFF'), crc=bit(r['flags'], 'F_CAN_CRC'),
-                        form=bit(r['flags'], 'F_CAN_FORM'), nak=bit(r['flags'], 'F_CAN_ACK')))
+                        form=bit(r['flags'], 'F_CAN_FORM'), nak=bit(r['flags'], 'F_CAN_ACK'), match=bit(r['flags'], 'F_CAN_MATCH')))
     clk_ps = NS_PER_CLK * 1000
     late = CAN_RTL_SOF_LATE_CLKS * clk_ps
     tr = [dict(t, t_late_ps=t['t_ps'] + late) for t in truth]                    # the expected record time
-    out['rtl CAN'] = match_sets(tr, got, ['stuff', 'crc', 'form', 'nak'], 't_late_ps', 't_ps', ((1 << meta['sh']) + 1) * clk_ps, clk_ps, 'clk')
+    out['rtl CAN'] = match_sets(tr, got, ['stuff', 'crc', 'form', 'nak', 'match'], 't_late_ps', 't_ps', ((1 << meta['sh']) + 1) * clk_ps, clk_ps, 'clk')
     if cfr is None: return out
     ts_ps = 1e12 / meta['sample_hz']
     cg = [dict(ext=int(bool(f['flags'] & 0x20)), rtr=int(bool(f['flags'] & 0x40)), id=f['id'], data=f['data'],
@@ -391,10 +391,11 @@ PS_PER_CLK = NS_PER_CLK * 1000
 
 def wave_reads(path):
     """op 13 reads: [dict(ts, s1, s0, pairs=[(hi, lo)] * 1024)]; op 14: [ts]"""
-    reads, forces = [], []
+    reads, forces, wts = [], [], None
     for ln in open(path):
         p = ln.split()
-        if p[0] == 'wv': reads.append(dict(ts=int(p[1]), s1=int(p[2]), s0=int(p[3]), pairs=[]))
+        if p[0] == 'wt': wts = int(p[1])
+        elif p[0] == 'wv': reads.append(dict(ts=int(p[1]), s1=int(p[2]), s0=int(p[3]), pairs=[], wts=wts))
         elif p[0] == 'p': reads[-1]['pairs'].append((int(p[1]), int(p[2])))
         elif p[0] == 'f': forces.append(int(p[1]))
     return reads, forces
@@ -428,6 +429,10 @@ def wave(meta, recs, path, ts0):
             t_ev = meta['truth'][idx]['t_ps']
             if kind == 'can_err':                  # the start of the error's bit (gen.py; the record's time is the SOF)
                 ref = ts0 + round(meta['truth'][idx]['t_err_ps'] / PS_PER_CLK)
+            elif kind == 'can_match':              # where the frame ended: its error's bit, or its last EOF bit
+                t = meta['truth'][idx]
+                t_end = t['t_err_ps'] if 't_err_ps' in t else t['t_ev_ps'] - 1e12 / meta['cdec'][0]['rate']
+                ref = ts0 + round(t_end / PS_PER_CLK)
             else:
                 rec = min((r for r in recs if r.get('typ') in srcs), key=lambda r: abs(r['t_ps'] - t_ev))
                 ref = ts0 + round(rec['t_ps'] / PS_PER_CLK)
@@ -452,9 +457,13 @@ def wave(meta, recs, path, ts0):
         out[leg + ' B'] = (bad == 0, '%d of %d samples differ from the line' % (bad, len(b)))
         if trig:
             d = (ticks[WAVE_TRIG_INDEX] << sh) - ref
-            lo_ = WAVE_TRIG_LAG_CLKS[kind] - (WAVE_TICK_PHASE_CLKS if sh else 0)
+            lo_ = WAVE_TRIG_LAG_CLKS[kind]          # + the wait for the next tick: 0 .. 2^sh - 1 clocks
             out[leg + ' trigger'] = (lo_ <= d < lo_ + (1 << sh), 'sample %d is %d clocks after the %s reference (bound %d..%d)' %
                                      (WAVE_TRIG_INDEX, d, kind, lo_, lo_ + (1 << sh) - 1))
+        if g.get('wts') is not None:               # E0's time of the newest sample (bus_pkg ST_I_WTS)
+            d = g['wts'] - (ticks[-1] << sh)
+            out[leg + ' time'] = (d == WAVE_WTS_LAG_CLKS, 'E0 time %d clocks after the newest sample\'s (exactly %d)' %
+                                  (d, WAVE_WTS_LAG_CLKS))
         if want.get('after_prev'):
             prev = reads[i - 1]['ts']
             out[leg + ' newer'] = ((ticks[0] << sh) >= prev, 'oldest sample %d clocks after the read before' % ((ticks[0] << sh) - prev))
@@ -472,9 +481,19 @@ WAVE_EDGE_GUARD_CLKS = 4                 # converter B compared away from the li
 #            the edge, the record's timestamp CAN_RTL_SOF_LATE_CLKS (9) after it: 170 - 9 + 1 - 2 = 160
 #   can_err: the same sample point after the bad bit's start (gen.py t_err_ps), plus the front end's lag (measured: 10
 #            clocks, CAN_RTL_SOF_LATE_CLKS and the hard sync's one): 170 + 10 + 1 - 2 = 179. Other bit timings move both
-WAVE_TRIG_LAG_CLKS = {'rec': 2, 'err': -6, 'can_sof': 160, 'can_err': 179}
-WAVE_TICK_PHASE_CLKS = 1                 # shift > 0: a sample holds the timestamp of the clock before its tick, which comes
-                                         # two clocks after timestamp bit sh-1 falls (ts_tick): ts = 1 mod 2^sh, floored away
+#   can_match: can_err's, + CAN_M_LAT (2: can_match registers the frame's end twice), from the bit where the frame
+#            ended (its error's, or its last EOF bit, whose sample point ends a good frame): 179 + 2 = 181
+# and every one a clock later since 2026-11-30: the trigger mask's OR is registered (top.sv hit), WAVE_HIT_REG_CLKS
+WAVE_HIT_REG_CLKS = 1
+WAVE_TRIG_LAG_CLKS = {k: v + WAVE_HIT_REG_CLKS for k, v in
+                      {'rec': 2, 'err': -6, 'can_sof': 160, 'can_err': 179, 'can_match': 179 + K['CAN_M_LAT']}.items()}
+WAVE_WTS_LAG_CLKS = 2                    # E0's time (bus_pkg ST_I_WTS) is the clock the newest sample was stored: its code
+                                         # was driven two clocks before (IDDRC, as above), with that clock's timestamp on A
+# shift > 0: the waveform tick comes two clocks after timestamp bit sh-1 falls (ts_tick: the bit is registered, then
+# its edge), so at ts = 2 mod 2^sh; the sample it stores was driven two clocks before, at ts = 0 mod 2^sh: converter A's
+# ts >> sh loses nothing, E0's time is exactly WAVE_WTS_LAG_CLKS after it, and the trigger sample comes 0 .. 2^sh - 1
+# clocks after the shift-0 lag (the wait for the next tick). Corrected 2026-11-30: the bound said -1 .. 2^sh - 2 (a
+# derivation that had a sample one clock earlier); no case had reached either end until wave_can_match_data_sh2 (+3 at sh 2)
 
 PROTO = {'uart': uart, 'can': can, 'i2c': i2c, 'spi': spi, 'kline': kline}
 

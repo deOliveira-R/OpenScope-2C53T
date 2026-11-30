@@ -38,6 +38,13 @@ module can_rx (
   output logic [3:0] nbytes,       // data bytes in the record: 0 for RTR, DLC above 8 counts as 8
   output logic       f_stuff, f_crc, f_form, f_ack,
   output bus_pkg::can_field_e field,   // where the frame ended (CF_EOF when complete)
+  // data bits for can_match, registered (one clock after the sample point): d_take (one clock) gives d_bit, and
+  // d_byte_end when it was a byte's last; d_idx (not registered) names the next data bit from the first, still
+  // between sample points (it has moved on when d_take comes)
+  output logic       d_take,
+  output logic       d_bit,
+  output logic       d_byte_end,
+  output wire  [5:0] d_idx,
   // record memory, write side
   output logic       ram_we,
   output logic [3:0] ram_wa,
@@ -233,6 +240,13 @@ module can_rx (
       end
     end
   end
+  initial begin d_take = 1'b0; d_bit = 1'b0; d_byte_end = 1'b0; end
+  always_ff @(posedge clk) begin
+    d_take     <= en && bit_ev && !stuff_nxt && in_f[bus_pkg::CF_DATA];
+    d_bit      <= bit_v;
+    d_byte_end <= (fc[2:0] == 3'd7);
+  end
+  assign d_idx = fc[5:0];
   // record memory writes: the SOF timestamp (two clocks) or a data word
   initial begin ram_we = 1'b0; ram_wa = 4'd0; ram_wd = 16'd0; end
   always_ff @(posedge clk) begin

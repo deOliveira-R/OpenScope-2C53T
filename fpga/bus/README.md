@@ -25,10 +25,17 @@ keeps the records in a ring (`bus read`, `bus stat`). No instrument or screen ye
   - SPI (mode 0-3, MSB or LSB first; a frame ends on an SCK gap, the scope has no chip-select input);
   - I2C (START, repeated START, STOP, ACK/NACK, clock stretching);
   - CAN, listen only (standard and extended frames, RTR, stuff, CRC, form and ACK errors, resynchronisation).
+- Matches CAN frames (`rtl/can_match.sv`): the identifier with IDE and RTR under a mask, up to 8 data bytes under a
+  per-bit mask, and the error kinds (any, one of stuff/CRC/form/ACK, or none at all). A frame that matches carries
+  `F_CAN_MATCH` and can trigger the waveform at its end, malformed frames included (a frame that broke counts with
+  what it carried). The registers are a staging copy committed by the last write and taken at the next start of frame,
+  so the match can change while the bus runs (stepping through identifiers) without a frame seeing half of it.
 - Timestamps every record with the 125 MHz clock (32 bits) and writes it to a 1024-word FIFO (2048 with
   `FIFO_BLOCKS=2`). When the FIFO is full, records are dropped and counted; one `REC_LOST` record with the count
   goes out once it is half empty again.
-- Keeps a 1024-sample waveform of both converters, triggered by decoder events or held on request (ops 13, 14).
+- Keeps a 1024-sample waveform of both converters, triggered by decoder events (a CAN match among them) or held on
+  request (ops 13, 14). Op E0 gives the time of its newest sample, so every sample has a time and a record's fields
+  can be placed on the trace.
 - Says what it is: op E2 returns 'O' 'B', the protocol version, the build tag, capability bits and the FIFO depth.
 
 The protocol is specified in the header of `rtl/bus_cmd.sv`; every number is in `rtl/bus_pkg.sv`.
@@ -48,6 +55,7 @@ The protocol is specified in the header of `rtl/bus_cmd.sv`; every number is in 
 | `rtl/spi_dec.sv` | SPI decoder, one data line. |
 | `rtl/i2c_dec.sv` | I2C decoder, listen only. |
 | `rtl/can_rx.sv` | CAN 2.0 receiver, listen only; its record in a block RAM of its own. |
+| `rtl/can_match.sv` | Which CAN frames match: identifier, data and error kinds; staging and commit. |
 | `rtl/rec_wr.sv` | Writes the decoders' records into the FIFO; drops and counts them when it is full. |
 | `rtl/wave_cap.sv` | The waveform ring and its trigger states. |
 | `rtl/spi_slave.sv` | SPI slave, mode 3 (SCLK side). |
@@ -69,10 +77,11 @@ The simulation models of the vendor cells are the capture core's (`../core/sim/c
     sh build.sh
 
 Tools as `../core/README.md` (nextpnr `deOliveira-R/nextpnr` `gw1n2-alusel` `52c8e5fb` with `--vopt ff_sel`, Apicula
-`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Seed 29 (the largest margin over seeds 1..32): clk
-144.36 MHz against 125, SCLK 82.03 against 62.5; 1606 LUT4, 480 ALU, 996 DFF, 3 of 4 block RAMs. `build/top.fs` has
-sha256 `1468c567519b24191d132da6227c582b1fcec6c3618c219e1dedd76a01b6a625` (74,678-byte stream); a rebuild is
-bit-identical. The build fails if either clock is missed.
+`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B1 (the CAN match): seed 1, the largest margin over
+seeds 1..32 (24 of them pass): clk 138.20 MHz against 125, SCLK 81.20 against 62.5; 1872 LUT4, 492 ALU, 1490 DFF, 3 of 4
+block RAMs. `build/top.fs` has sha256 `9f087e5e546259e7589696a76f1f93c64785b3e49cfea2bc09680abd5506b524` (74,678-byte
+stream); a rebuild is bit-identical. The build fails if either clock is missed. (B0, before the match: 1606 LUT4, 31 of
+32 seeds, seed 29 at 144.36 MHz.)
 
 ## On the unit
 
@@ -97,9 +106,17 @@ CAN at 500 kbit/s on a real bus (an STM32G431 sending a counting standard frame 
 `can B 500000 191 196 inv` with CANH on CH2: every frame right (identifiers, DLC, data, the count), no error flags,
 the other node's frames as well. Levels (triggered on SOF, `trig`): CANL recessive ~185, dominant ~150; CANH
 recessive ~185, dominant ~201 (a smaller swing: thresholds from a capture, not from nominal volts).
+The CAN match on the same bus (build B1, `can ... match ID [ext] [dN=VV/MM]`): standard 0x123; 0x123 with data byte 0's
+low nibble 0 (1 frame in 16); extended 0x18DAF110; and on CANH (`inv`) the other node's 0x4B0 with byte 0 = 0x80: each
+time every record's F_CAN_MATCH agreed with the filter (0 of 106-107 frames wrong), the waveform was held by a match,
+and the matching frame's SOF timestamp placed on the trace by E0's time fell on the line's recessive-to-dominant edge
+(CANL 185 -> 152, CANH 185 -> 202).
 
 ## Open
 
 - A 5-baud address with bit 0 low gives no address record (see `bench/README.md`).
 - The minimum sample-tick shift and CAN prescaler are not enforced (CAN needs a time quantum of
   `CAN_TQ_MIN_CLKS` clocks or more).
+- Timing margin: 24 of 32 seeds since the CAN match (81 % of the LUTs); the failing seeds' worst paths are older ones
+  (rec_wr, can_rx), crowded rather than new.
+- The firmware does not drive the CAN match yet (its registers are in `fpga_bus_regs.h`).

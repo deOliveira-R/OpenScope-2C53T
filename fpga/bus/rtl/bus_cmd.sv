@@ -9,7 +9,8 @@
 //   13        waveform: bytes 1-2 = seam (byte 1 = 0000 F V s9 s8: V = held, F = held by op 14), then 1024 pairs
 //             (converter A, converter B) from address 0. A frame that finds the waveform held re-arms it at its end.
 //   14        hold the waveform without a trigger.
-//   E0        status: B5, TAG, state (lock, 000, forced, 0, wave state), FIFO words (2), PLL losses, 5B.
+//   E0        status: B5, TAG, state (lock, 000, forced, 0, wave state), FIFO words (2), PLL losses, 5B, then the
+//             waveform's newest sample's timestamp (4 bytes, high first; bus_pkg ST_I_WTS).
 //   E2        identity: 'O', 'B', protocol version, TAG, capability bits, log2 FIFO depth, XOR of those six.
 `default_nettype none
 module bus_cmd #(
@@ -42,7 +43,8 @@ module bus_cmd #(
   input  wire  [FAW:0]           snap_used,
   input  wire  [bus_pkg::WAVE_AW-1:0] snap_wwp,
   input  wire  bus_pkg::wave_state_e  snap_wst,
-  input  wire                    snap_wforced
+  input  wire                    snap_wforced,
+  input  wire  [bus_pkg::TS_W-1:0] snap_wts
 );
   logic [7:0]  op = 8'd0;
   logic        half = 1'b0;                            // data phase: 0 = high byte / converter A, 1 = low byte / B
@@ -97,6 +99,10 @@ module bus_cmd #(
         4'(bus_pkg::ST_I_USED_LO): tx_byte = used16[7:0];
         4'(bus_pkg::ST_I_NLOST):   tx_byte = nlost;
         4'(bus_pkg::ST_I_TAIL):    tx_byte = bus_pkg::DBG_TAIL;
+        4'(bus_pkg::ST_I_WTS):     tx_byte = snap_wts[31:24];
+        4'(bus_pkg::ST_I_WTS + 1): tx_byte = snap_wts[23:16];
+        4'(bus_pkg::ST_I_WTS + 2): tx_byte = snap_wts[15:8];
+        4'(bus_pkg::ST_I_WTS + 3): tx_byte = snap_wts[7:0];
         default: tx_byte = 8'h00;
       endcase
     else if (op == bus_pkg::OP_IDENT) case (tx_byte_i)

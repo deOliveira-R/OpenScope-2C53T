@@ -31,6 +31,10 @@ package bus_pkg;
   localparam int ST_I_USED_LO = 7;
   localparam int ST_I_NLOST = 8;                // times the PLL lost lock (records dropped are in the REC_LOST records)
   localparam int ST_I_TAIL = 9;
+  localparam int ST_I_WTS = 10;                 // bytes 10-13 (high first): the timestamp of the waveform's newest
+                                                // sample (the clock it was stored), still while a capture is held:
+                                                // sample k after the seam was stored at WTS - (1023 - k) * 2^REG_WAVE_SH
+  localparam int ST_WTS_BYTES = 4;
 
   // ---- identity (op E2): bytes 2..8
   localparam logic [7:0] ID_MAGIC0 = 8'h4F;     // 'O'
@@ -49,7 +53,8 @@ package bus_pkg;
   localparam logic [7:0] CAP_I2C   = 8'h08;
   localparam logic [7:0] CAP_CAN   = 8'h10;
   localparam logic [7:0] CAP_WAVE  = 8'h20;
-  localparam logic [7:0] CAPS = CAP_UART | CAP_KLINE | CAP_SPI | CAP_I2C | CAP_CAN | CAP_WAVE;
+  localparam logic [7:0] CAP_CAN_MATCH = 8'h40;   // the CAN match trigger (REG_CAN_M_*) and the waveform's time (E0)
+  localparam logic [7:0] CAPS = CAP_UART | CAP_KLINE | CAP_SPI | CAP_I2C | CAP_CAN | CAP_WAVE | CAP_CAN_MATCH;
 
   // ---- clock and geometry
   localparam int CLK_HZ = 125000000;            // 25 MHz reference x 5, as the capture core
@@ -130,6 +135,26 @@ package bus_pkg;
   // SEG2 = tseg2 + 1 tq; SJW = sjw + 1 tq. 500 kbit/s at a sample tick of 1 clock: brp 8, 25 tq per bit.
   localparam int CAN_T_BRP = 0, CAN_T_BRP_W = 7, CAN_T_TSEG1 = 7, CAN_T_TSEG2 = 11, CAN_T_SJW = 14;
   localparam int WTRIG_CAN_SOF = 0, WTRIG_CAN_ERR = 1, WTRIG_ERR = 2, WTRIG_REC = 3;
+  localparam int WTRIG_CAN_MATCH = 4;           // a CAN frame the match registers take, at its end (can_match.sv)
+  localparam int WTRIG_W = 5;
+  // CAN match (can_match.sv): which frames set F_CAN_MATCH and fire WTRIG_CAN_MATCH. A frame matches when
+  //   ({RTR, IDE, id} ^ M_ID) & M_IDM == 0           (the ID word: id[28:0] as the record's, IDE bit 29, RTR bit 30)
+  //   every data bit whose M_DM bit is 1 came, and equals M_D's   (byte 0 = REG_CAN_M_D; a masked byte the frame
+  //                                                   does not carry, or did not finish, does not match)
+  //   and its errors: M_ERR kinds = 0 takes any (a malformed frame too), else one of those flags must be set;
+  //   M_ERR_CLEAN takes only frames with no error flag (with kinds as well: nothing).
+  // Reset: every mask 0, M_ERR 0: every frame matches. The registers are a staging copy: a write to REG_CAN_M_ERR
+  // (the firmware writes it last) commits them all, and they take effect at the next SOF (at once while CAN is off),
+  // so the match can change while the bus runs (stepping through IDs) without a frame seeing half of it.
+  localparam logic [5:0] REG_CAN_M_ERR = 6'h27; // bits 3:0: error kinds (F_CAN_STUFF .. F_CAN_ACK), bit 4: CLEAN; commits
+  localparam logic [5:0] REG_CAN_M_ID  = 6'h28; // 4 bytes, low byte first (0x28 = bits 7:0 .. 0x2B = bits 30:24)
+  localparam logic [5:0] REG_CAN_M_IDM = 6'h2C; // 4 bytes, the ID word's mask
+  localparam logic [5:0] REG_CAN_M_D   = 6'h30; // 8 bytes: data byte 0 .. 7
+  localparam logic [5:0] REG_CAN_M_DM  = 6'h38; // 8 bytes: their masks
+  localparam int CAN_MW_W = 31;                 // the ID word's width
+  localparam int CAN_MW_IDE = 29, CAN_MW_RTR = 30;
+  localparam int CAN_M_ERR_KINDS = 4, CAN_M_ERR_CLEAN = 4;
+  localparam int CAN_M_LAT = 2;                 // the match comes this many clocks after can_rx's frame end (registered)
 
   // reset values
   localparam logic [7:0] RST_TH_HI = 8'hA0;     // mid-scale +/- a margin
@@ -148,7 +173,7 @@ package bus_pkg;
     logic [3:0]  spi_cfg;
     logic        i2c_scl_b;
     logic        can_b;
-    logic [3:0]  wave_trig; logic [3:0] wave_sh;
+    logic [WTRIG_W-1:0] wave_trig; logic [3:0] wave_sh;
   } cfg_t;
 
   // ---- records in the FIFO: 16-bit words. Word 0 = {type, number of words, flags}, words 1-2 = timestamp
@@ -173,6 +198,7 @@ package bus_pkg;
   localparam int F_SPI_FIRST = 0, F_SPI_PART = 1;
   localparam int F_I2C_START = 0, F_I2C_RSTART = 1, F_I2C_ADDR = 2;
   localparam int F_CAN_STUFF = 0, F_CAN_CRC = 1, F_CAN_FORM = 2, F_CAN_ACK = 3;
+  localparam int F_CAN_MATCH = 4;               // the frame matched the CAN match registers
 
   // ---- UART
   localparam int UART_DATA_BITS = 8;

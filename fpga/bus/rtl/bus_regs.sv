@@ -33,7 +33,7 @@ module bus_regs (
     bus_pkg::REG_SPI_CFG:    cfg.spi_cfg <= data[3:0];
     bus_pkg::REG_I2C_CFG:    cfg.i2c_scl_b <= data[0];
     bus_pkg::REG_CAN_CFG:    cfg.can_b <= data[0];
-    bus_pkg::REG_WAVE_TRIG:  cfg.wave_trig <= data[3:0];
+    bus_pkg::REG_WAVE_TRIG:  cfg.wave_trig <= data[bus_pkg::WTRIG_W-1:0];
     bus_pkg::REG_WAVE_SH:    cfg.wave_sh <= data[3:0];
     default: ;
   endcase

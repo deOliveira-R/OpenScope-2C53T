@@ -57,7 +57,12 @@ int main(void)
     /* identity: what the bus core sent on the unit (2026-11-30) */
     const uint8_t b0[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB0, 0x3F, 0x0A, 0x89 };
     bus_ident_t id = bus_ident_parse(b0);
-    CHECK(id.valid && id.tag == 0xB0 && id.caps == FPGA_BUS_CAPS && id.depth_log2 == 10);
+    CHECK(id.valid && id.tag == 0xB0 && id.depth_log2 == 10);      /* build B0: before the CAN match */
+    CHECK(id.caps == (FPGA_BUS_CAPS & ~FPGA_BUS_CAP_CAN_MATCH) && !(id.caps & FPGA_BUS_CAP_CAN_MATCH));
+    /* build B1 (the CAN match and the waveform's time), on the unit the same day */
+    const uint8_t b1[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB1, 0x7F, 0x0A, 0xC8 };
+    id = bus_ident_parse(b1);
+    CHECK(id.valid && id.tag == FPGA_BUS_TAG && id.caps == FPGA_BUS_CAPS && id.depth_log2 == 10);
     /* the capture core's reply (core D6): not the bus core */
     const uint8_t d6[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD6, 0x1F, 0x0A, 0xDE };
     CHECK(!bus_ident_parse(d6).valid);

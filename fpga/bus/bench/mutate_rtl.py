@@ -25,7 +25,7 @@ MUTATIONS = [
                  # one more sample after the trigger: the trigger sample at 511, not 512
     ('wave_swapped', 'rtl/top.sv', '.DI({cha_q, chb_q})', '.DI({chb_q, cha_q})', 'wave_rec_sh3', None),
                  # the converters' bytes swapped (as before the fix): B sent first
-    ('wave_no_err', 'rtl/top.sv', 'wire [3:0] hits = {rec_ev, any_err, cn_err, cn_sof};', "wire [3:0] hits = {rec_ev, 1'b0, cn_err, cn_sof};", 'wave_err_sh0', 'wave_rec_sh0'),
+    ('wave_no_err', 'rtl/top.sv', '{cn_mev && cn_match, rec_ev, any_err, cn_err, cn_sof}', "{cn_mev && cn_match, rec_ev, 1'b0, cn_err, cn_sof}", 'wave_err_sh0', 'wave_rec_sh0'),
                  # WTRIG_ERR's bit dropped: nothing holds the error case's capture (the record trigger, the control, still does)
     ('no_hysteresis', 'rtl/rec_wr.sv', "room <= (used < (AW+1)'(LOST_RESUME));", "room <= (used <= (AW+1)'(FIT_MAX));", 'uart_overrun_recover', None),
                  # losing ends as soon as one record fits (as before the fix): a REC_LOST per freed slot, no kept runs
@@ -54,6 +54,32 @@ MUTATIONS = [
     ('can_no_resync', 'rtl/can_rx.sv', "wire do_rs   = edge_seen && !resynced && !hard_ok;", "wire do_rs   = 1'b0;", 'can_drift_1000k_plus1p2pct',
      'can_500k_std'),
                  # no resynchronisation inside a frame: a drifting transmitter's bits are sampled ever further off
+    # the CAN match (can_match.sv)
+    ('cm_bit_order', 'rtl/can_match.sv', 'wb[i] <= a_d[DB - 1 - 8*i - d_idx[2:0]];', 'wb[i] <= a_d[DB - 8 - 8*i + d_idx[2:0]];',
+     'can_match_data', 'can_match_id_std'),
+                 # each pattern byte's bits taken LSB first (the data comes MSB first)
+    ('cm_mask_ignored', 'rtl/can_match.sv', "if (mbit && (d_bit != wbit)) mis <= 1'b1;", "if (d_bit != wbit) mis <= 1'b1;", 'can_match_data',
+     None),
+                 # every data bit compared, masked or not (gross: every case with data compares it against zeros)
+    ('cm_no_ide', 'rtl/can_match.sv', 'wire [MW-1:0] word = {rtr, ide, id};', "wire [MW-1:0] word = {rtr, 1'b0, id};", 'can_match_id_std',
+     'can_match_data'),
+                 # IDE not compared: an extended frame with a standard frame's ID bits matches
+    ('cm_commit_now', 'rtl/can_match.sv', 'else if (pend && (sof || !en_can)) begin', 'else if (pend) begin', 'can_match_commit',
+     'can_match_id_std'),
+                 # a commit takes effect at once, inside the frame on the bus (it must wait for the next SOF)
+    ('cm_no_count', 'rtl/can_match.sv', 'cnt_ok <= (nbyte >= req);', "cnt_ok <= 1'b1;", 'can_match_data', 'can_match_id_std'),
+                 # a masked byte the frame did not carry (short DLC, broken frame) counts as matching
+    ('cm_kinds_ignored', 'rtl/can_match.sv', "(a_err[bus_pkg::CAN_M_ERR_KINDS-1:0] == '0 || err_kind)", "1'b1", 'can_match_errors',
+     'can_match_clean'),
+    ('cm_clean_ignored', 'rtl/can_match.sv', "(a_err[bus_pkg::CAN_M_ERR_CLEAN] ? !err_any : 1'b1)", "1'b1", 'can_match_clean',
+     'can_match_errors'),
+    ('cm_wave_no_match', 'rtl/top.sv', '{cn_mev && cn_match, rec_ev,', "{1'b0, rec_ev,", 'wave_can_match_id_sh0', 'wave_can_err_sh0'),
+                 # WTRIG_CAN_MATCH's bit dropped: nothing holds the capture (the CAN error trigger, the control, still does)
+    ('cm_mis_kept', 'rtl/can_match.sv', "if (sof) begin mis <= 1'b0; nbyte <= 4'd0; end", "if (sof) begin nbyte <= 4'd0; end",
+     'can_match_data', 'can_match_id_std'),
+                 # a data mismatch not cleared at the next SOF: every frame after a miss misses too
+    ('wts_running', 'rtl/top.sv', 'always_ff @(posedge clk) if (wwe) wts <= ts;', 'always_ff @(posedge clk) wts <= ts;', 'wave_rec_sh0', None),
+                 # E0's time runs on after the capture is held: it no longer names the newest sample
     ('block_stuck', 'rtl/top.sv', 'rsel <= rp[FAW-1];', "rsel <= 1'b0;", 'fifo2_dense_spi', None),
                  # FIFO_BLOCKS = 2: the read side always takes the first block's words
 ]

@@ -24,16 +24,18 @@ module bus_sync #(parameter int FAW = 10) (
   input  wire  [bus_pkg::WAVE_AW-1:0] wwp,
   input  wire  bus_pkg::wave_state_e  wst,
   input  wire                    wforced,
+  input  wire  [bus_pkg::TS_W-1:0] wts,
   output logic [FAW:0]           snap_wp,
   output logic [FAW:0]           snap_used,
   output logic [bus_pkg::WAVE_AW-1:0] snap_wwp,
   output bus_pkg::wave_state_e   snap_wst,
-  output logic                   snap_wforced
+  output logic                   snap_wforced,
+  output logic [bus_pkg::TS_W-1:0] snap_wts
 );
   logic [2:0] wr_s = 3'b000, cs_s = 3'b111, frc_s = 3'b000;
   logic [1:0] wp_s = 2'b00;
   initial begin rp_c = '0; ready_n = 1'b1; snap_wp = '0; snap_used = '0; snap_wwp = '0;
-                snap_wst = bus_pkg::WS_PRE; snap_wforced = 1'b0; end
+                snap_wst = bus_pkg::WS_PRE; snap_wforced = 1'b0; snap_wts = '0; end
   assign reg_wr = wr_s[2] ^ wr_s[1];
   assign reg_addr = wr_addr;
   assign reg_data = wr_data;
@@ -44,7 +46,7 @@ module bus_sync #(parameter int FAW = 10) (
     wp_s <= {wp_s[0], wave_pair};
     if (cs_s[2]) begin
       rp_c <= rp;
-      snap_wp <= wp; snap_used <= wp - rp_c; snap_wwp <= wwp; snap_wst <= wst; snap_wforced <= wforced;
+      snap_wp <= wp; snap_used <= wp - rp_c; snap_wwp <= wwp; snap_wst <= wst; snap_wforced <= wforced; snap_wts <= wts;
     end
     ready_n <= (wp == rp_c);
   end
