@@ -199,8 +199,10 @@ static void match(void)
     bus_setup_defaults(&s);
     bus_setup_match(&s, &m);
     CHECK(m.err == BUS_MATCH_ERR_NEVER);                                   /* off: clean and an error, no frame */
+    CHECK(m.wave_trig == (1u << FPGA_BUS_WTRIG_REC));                      /* ... the trace: any record */
     s.match = true; s.mid = 0x123u; s.merr = BUS_MERR_ANY;
     bus_setup_match(&s, &m);
+    CHECK(m.wave_trig == (1u << FPGA_BUS_WTRIG_CAN_MATCH));                /* on: the match's frames */
     CHECK(m.word == 0x123u && m.mask == CAN_KEY_MAX && m.err == 0u);        /* IDE compared, RTR not */
     CHECK(!(m.mask & (1u << FPGA_BUS_CAN_MW_RTR)) && (m.mask & (1u << FPGA_BUS_CAN_MW_IDE)));
     for (unsigned i = 0; i < FPGA_BUS_CAN_DATA_MAX; i++) CHECK(m.dm[i] == 0u);

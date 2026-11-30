@@ -30,6 +30,9 @@ _Static_assert(FPGA_BUS_RST_TH_LO == 96u && FPGA_BUS_RST_TH_HI == 160u,
 const char *const lbl_bus_line[BUS_LINE_COUNT] = { "off", "canl", "canh", "uart", "kline", "sck", "sdata", "scl", "sda" };
 const char *const lbl_bus_parity[BUS_PARITY_EVEN + 1] = { "none", "odd", "even" };
 const char *const lbl_bus_merr[BUS_MERR_COUNT] = { "any", "clean", "error", "stuff", "crc", "form", "ack" };
+const char *const lbl_bus_capture[BUS_CAPTURE_COUNT] = { "run", "single", "stop" };
+
+_Static_assert(BUS_CAPTURE_COUNT == 3, "bus.capture 0..2 (model_table.h)");
 
 _Static_assert(BUS_MERR_COUNT == 7, "bus.merr 0..6 (model_table.h)");
 _Static_assert(CAN_KEY_MAX == 1073741823u, "bus.mid 0..CAN_KEY_MAX (model_table.h)");
@@ -135,9 +138,26 @@ prop_status_t bus_merr_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop
     return match_applied(p, old, origin, note);
 }
 
+/* The waveform's run / single / stop into the bus core; set again (single again) it starts again. The core not
+ * taking it puts the old value back. */
+int32_t bus_capture_get(const prop_desc_t *p) { (void)p; return bus_setup.capture; }
+void    bus_capture_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.capture = (uint8_t)v; }
+prop_status_t bus_capture_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
+{
+    const int32_t old = bus_capture_get(p);
+    bus_capture_store(p, v);
+    if (origin != ORIGIN_BOOT && HW->bus_capture && !HW->bus_capture()) {
+        p->store(p, old);
+        model_note(note, "bus core: NOT set");
+        return PS_NOT_SET;
+    }
+    return PS_OK;
+}
+
 /* The match first: the core just loaded has its decoders off, so the match is taken at once and the decoder starts
  * with it (a fresh load's registers take every frame; a reload's would hold the last filter). */
 bool model_bus_apply(void)
 {
-    return (!HW->bus_match || HW->bus_match()) && (!HW->bus_apply || HW->bus_apply());
+    return (!HW->bus_match || HW->bus_match()) && (!HW->bus_apply || HW->bus_apply()) &&
+           (!HW->bus_capture || HW->bus_capture());
 }

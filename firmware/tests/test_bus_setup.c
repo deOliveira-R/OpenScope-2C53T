@@ -70,7 +70,8 @@ int main(void)
     bus_regw_t a[BUS_CFG_REGS_MAX], b[BUS_CFG_REGS_MAX];
     const char *w = "";
     bus_cfg_t manual = { .proto = BUS_PROTO_CAN, .ch = 1, .rate = BUS_RATE_DEFAULT, .inv = true, .data_bits = 8,
-                         .spi_gap_ns = BUS_SPI_GAP_NS };
+                         .spi_gap_ns = BUS_SPI_GAP_NS, .wave = true,
+                         .wave_sh = bus_cfg_wave_sh(BUS_PROTO_CAN, BUS_RATE_DEFAULT) };
     CHECK(ok());
     const unsigned na = bus_cfg_regs(&c, a, &w), nb = bus_cfg_regs(&manual, b, &w);
     CHECK(na > 0u && na == nb && memcmp(a, b, na * sizeof a[0]) == 0);

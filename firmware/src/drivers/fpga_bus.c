@@ -9,6 +9,7 @@
 #include "../dsp/bus_ident.h"
 #include "../util/fpga_slot.h"
 #include "scope_frontend.h"     /* fpga_scope_posture_gen: the capture core back is the scope's posture back */
+#include "../dsp/bus_setup.h"   /* bus_capture_t */
 
 /* ---- the ring (in the shared pool while attached): the acquisition task writes, one reader (the shell task: the
  * stream, `bus read`) takes. It fills only while a reader wants it (ring_want); every reset (attach, open, close)
@@ -35,6 +36,27 @@ static TickType_t last_rec_tick;              /* when the newest record came (it
 static can_catalog_t *volatile cat;
 static volatile uint32_t cat_seq;
 
+/* ---- waveforms (in the shared pool with the ring, attached and dropped with it). The acquisition task takes a held
+ * waveform from the bus core into a buffer nobody holds and publishes it (wave_pub); a reader holds the published one
+ * (wave_held[reader]) until it lets go. Both under a critical section, so a buffer published or held is never
+ * written. Between two captures the trigger rests (REG_WAVE_TRIG 0), so the records of the window a capture holds
+ * are still in hist (the newest BUS_WAVE_HIST) when it is seen held. */
+static bus_wave_t *volatile wbuf;
+static bus_rec_t *hist;
+static uint32_t hist_head, hist_n;
+static volatile int8_t wave_pub = -1;
+static volatile int8_t wave_held[BUS_POOL_WAVE_READERS] = { -1, -1 };
+_Static_assert(BUS_POOL_WAVE_READERS == 2u, "wave_held's initialiser: one -1 per reader");
+static volatile uint32_t wave_count;          /* waveforms published since the ring was attached */
+static volatile uint8_t wave_mode = BUS_CAPTURE_RUN;   /* bus_capture_t */
+static volatile bool wave_armed;              /* REG_WAVE_TRIG holds wave_trig (else: resting or stopped) */
+static volatile bool single_done;             /* BUS_CAPTURE_SINGLE: its waveform came */
+static bool wave_cfg;                         /* the configuration keeps a waveform (bus_cfg_t wave) */
+static uint8_t wave_sh, wave_trig = 1u << FPGA_BUS_WTRIG_REC;
+static bool wave_auto;                        /* no waveform since the trigger was armed: one forced is allowed */
+static TickType_t wave_t_arm, wave_t_take;
+static uint8_t dec_ch, fe_inv;                /* the decoder's converter and the front end's inversion */
+
 /* ---- the newest record: the acquisition task writes, any task reads (seq odd while it is being written) */
 static bus_rec_t last_rec;
 static volatile uint32_t last_seq;
@@ -52,7 +74,7 @@ static unsigned match_n;
 
 /* ---- requests from the caller's task, taken by the acquisition task */
 typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP, REQ_ATTACH, REQ_DETACH, REQ_MATCH, REQ_CAT_CLEAR,
-               REQ_MARK } req_kind_t;
+               REQ_MARK, REQ_CAPTURE } req_kind_t;
 static volatile req_kind_t req;
 static volatile bool req_ok;
 static uint8_t req_ch;
@@ -63,6 +85,9 @@ static uint8_t req_th_lo[2], req_th_hi[2];
 static bus_pool_t *req_pool;
 static bus_regw_t req_match[BUS_MATCH_REGS];
 static unsigned req_match_n;
+static uint8_t req_wave_trig, req_capture;
+static bool req_wave_cfg;
+static uint8_t req_wave_sh, req_dec_ch, req_fe_inv;
 
 /* ---------------------------------------------------------------- SPI frames (acquisition task) */
 static void reg_write(uint8_t reg, uint8_t val)
@@ -167,6 +192,11 @@ static void sink(void *ctx, const bus_rec_t *r)
     last_seq++;
     last_rec_tick = xTaskGetTickCount();
     if (!ring || ring_load != fboot.core_loads) { st.no_ring++; return; }
+    if (hist) {                                /* for the next waveform */
+        hist[hist_head] = *r;
+        hist_head = (hist_head + 1u) % BUS_WAVE_HIST;
+        if (hist_n < BUS_WAVE_HIST) hist_n++;
+    }
     can_catalog_t *const c = cat;              /* attached with the ring, for the same load */
     if (c) { cat_begin(); can_catalog_feed(c, r); cat_end(); }
     ring_put(r);
@@ -177,6 +207,120 @@ static void write_match(void)
 {
     if (!(caps & FPGA_BUS_CAP_CAN_MATCH)) return;
     for (unsigned i = 0; i < match_n; i++) reg_write(match_regs[i].reg, match_regs[i].val);
+}
+
+/* ---- waveforms (acquisition task) */
+static bool wave_on(void) { return wbuf != NULL && wave_cfg && st.running && (caps & FPGA_BUS_CAP_WAVE) != 0u; }
+
+static bool wave_holders(void);
+
+/* the trigger wanted now: running, or a single not taken yet */
+static bool wave_wanted(void)
+{
+    return wave_mode == BUS_CAPTURE_RUN || (wave_mode == BUS_CAPTURE_SINGLE && !single_done);
+}
+
+/* REG_WAVE_TRIG: the trigger, or none (a rest, a stop). Either restarts the capture, dropping a held one. */
+static void wave_arm(bool on)
+{
+    reg_write(FPGA_BUS_REG_WAVE_TRIG, on ? wave_trig : 0u);
+    wave_armed = on;
+    wave_auto = on;
+    wave_t_arm = xTaskGetTickCount();
+}
+
+/* E0: is the waveform held? *wts: its newest sample's timestamp */
+static bool wave_held_now(uint32_t *wts)
+{
+    uint8_t b[FPGA_BUS_ST_I_WTS + FPGA_BUS_ST_WTS_BYTES];
+    SPI3_CS_ASSERT();
+    b[0] = spi3_xfer(FPGA_BUS_OP_STATUS);
+    for (unsigned i = 1; i < sizeof b; i++) b[i] = spi3_xfer(0xFF);
+    SPI3_CS_DEASSERT();
+    *wts = 0;
+    for (unsigned i = 0; i < FPGA_BUS_ST_WTS_BYTES; i++) *wts = (*wts << 8) | b[FPGA_BUS_ST_I_WTS + i];
+    return (b[FPGA_BUS_ST_I_STATE] & FPGA_BUS_ST_WAVE_STATE_MASK) == FPGA_BUS_WS_HELD;
+}
+
+/* a buffer neither published nor held; -1: none (the waveform stays held for the next turn) */
+static int8_t wave_free(void)
+{
+    int8_t w = -1;
+    taskENTER_CRITICAL();
+    for (int8_t i = 0; i < (int8_t)BUS_POOL_WAVES && w < 0; i++) {
+        bool busy = i == wave_pub;
+        for (unsigned r = 0; r < BUS_POOL_WAVE_READERS; r++) busy = busy || i == wave_held[r];
+        if (!busy) w = i;
+    }
+    taskEXIT_CRITICAL();
+    return w;
+}
+
+/* The held waveform into a free buffer, with the records whose frames fall in it, then published. Op 13 re-arms the
+ * capture in the core; the trigger then rests (run: until FPGA_BUS_WAVE_REST_MS have passed; single: for good). */
+static void wave_take(uint32_t wts)
+{
+    const int8_t wi = wave_free();
+    if (wi < 0) return;
+    bus_wave_t *const w = &wbuf[wi];
+    SPI3_CS_ASSERT();
+    (void)spi3_xfer(FPGA_BUS_OP_WAVE_RD);
+    const uint8_t s1 = spi3_xfer(0xFF), s0 = spi3_xfer(0xFF);
+    const bool valid = (s1 & FPGA_BUS_SEAM_VALID) != 0u;
+    const uint32_t seam = ((uint32_t)(s1 & FPGA_BUS_SEAM_HI_MASK) << 8) | s0;
+    for (uint32_t a = 0; valid && a < BUS_WAVE_N; a++) {   /* address a holds the sample (a - seam) after the oldest */
+        const uint32_t k = (a - seam) & (BUS_WAVE_N - 1u);
+        w->code[0][k] = spi3_xfer(0xFF);
+        w->code[1][k] = spi3_xfer(0xFF);
+    }
+    SPI3_CS_DEASSERT();
+    if (!valid) return;                        /* restarted meanwhile (a resync's apply): nothing held */
+    int64_t now;
+    w->t_last = est_now(&now) ? now + (int32_t)(wts - (uint32_t)now) : (int64_t)wts;
+    w->sh = wave_sh;
+    w->forced = (s1 & FPGA_BUS_SEAM_FORCED) != 0u;
+    memcpy(w->th_lo, th_lo, sizeof w->th_lo);
+    memcpy(w->th_hi, th_hi, sizeof w->th_hi);
+    w->inv = fe_inv;
+    w->dec_ch = dec_ch;
+    /* the records whose SOF is within one window before the first sample (a frame that began off the left edge)
+     * up to the newest sample: the newest BUS_WAVE_RECS of them, in arrival order */
+    const int64_t span = (int64_t)BUS_WAVE_N << wave_sh;
+    const int64_t from = w->t_last - 2 * span;
+    uint32_t pick[BUS_WAVE_RECS], np = 0;
+    for (uint32_t j = 0; j < hist_n && np < BUS_WAVE_RECS; j++) {
+        const uint32_t i = (hist_head + BUS_WAVE_HIST - 1u - j) % BUS_WAVE_HIST;
+        if (hist[i].ts_ext >= from && hist[i].ts_ext <= w->t_last) pick[np++] = i;
+    }
+    w->nrec = (uint8_t)np;
+    for (uint32_t j = 0; j < np; j++) w->rec[j] = hist[pick[np - 1u - j]];
+    w->num = wave_count + 1u;
+    taskENTER_CRITICAL();
+    wave_pub = wi;
+    wave_count = w->num;
+    taskEXIT_CRITICAL();
+    wave_t_take = xTaskGetTickCount();
+    if (wave_mode == BUS_CAPTURE_SINGLE) single_done = true;
+    wave_arm(false);                           /* rest */
+}
+
+/* run: the rest over, the trigger again; nothing since it was armed for FPGA_BUS_WAVE_AUTO_MS: one forced waveform
+ * (the line as it is), then waiting for a real trigger */
+static void wave_tick(void)
+{
+    const TickType_t now = xTaskGetTickCount();
+    if (!wave_armed && wave_wanted() && now - wave_t_take >= pdMS_TO_TICKS(FPGA_BUS_WAVE_REST_MS)) wave_arm(true);
+    else if (wave_armed && wave_auto && wave_mode == BUS_CAPTURE_RUN && wave_count == 0u &&
+             now - wave_t_arm >= pdMS_TO_TICKS(FPGA_BUS_WAVE_AUTO_MS)) {
+        op(FPGA_BUS_OP_WAVE_FORCE);
+        wave_auto = false;
+    }
+}
+
+static void wave_detach(void)
+{
+    wbuf = NULL; hist = NULL; hist_n = hist_head = 0;
+    wave_pub = -1; wave_count = 0;
 }
 
 /* thresholds, the match, then the decoder's writes (REG_EN 0 first, REG_EN last: bus_cfg.c) */
@@ -193,6 +337,7 @@ static void apply(void)
     ring_put(&g);                              /* ... and the reader is told where */
     for (unsigned i = 0; i < cfg_n; i++) reg_write(cfg_regs[i].reg, cfg_regs[i].val);
     st.running = cfg_n > 0u;
+    if (wave_on()) wave_arm(wave_wanted());    /* the sample period went in with the decoder; the trigger now */
 }
 
 static void stop(void)
@@ -277,6 +422,8 @@ static void adopt_if_new(void)
     caps = id.caps;
     ring = NULL;                               /* a ring belongs to one load: the posture attaches it again */
     cat = NULL;
+    wave_detach();
+    wave_cfg = false; wave_armed = false;
     ring_open = false;
     ring_head = ring_tail = 0;
     cfg_n = 0;
@@ -291,6 +438,7 @@ void fpga_bus_service(void)
     case REQ_APPLY:
         memcpy(cfg_regs, req_regs, sizeof cfg_regs); cfg_n = req_n;
         memcpy(th_lo, req_th_lo, sizeof th_lo); memcpy(th_hi, req_th_hi, sizeof th_hi);
+        wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; dec_ch = req_dec_ch; fe_inv = req_fe_inv;
         apply(); req_ok = true; req = REQ_NONE; break;
     case REQ_LEVEL:
         req_ok = level(req_ch, &req_level); req = REQ_NONE; break;
@@ -299,20 +447,36 @@ void fpga_bus_service(void)
     case REQ_ATTACH:                           /* the ring was NULL: no reader can be inside it */
         cat_begin(); can_catalog_clear(&req_pool->catalog); cat_end();
         ring_load = fboot.core_loads; ring = req_pool->ring; cat = &req_pool->catalog;
+        wave_pub = -1; wave_count = 0; hist_n = hist_head = 0;
+        hist = req_pool->hist; wbuf = req_pool->wave;
         (void)ring_reset(ring_want);
         req_ok = true; req = REQ_NONE; break;
     case REQ_DETACH:                           /* fpga_bus_detach saw the reader out and keeps it out */
-        ring = NULL; cat = NULL; ring_open = false; ring_head = ring_tail = 0; req_ok = true; req = REQ_NONE; break;
-    case REQ_MATCH:
+        ring = NULL; cat = NULL; ring_open = false; ring_head = ring_tail = 0; wave_detach();
+        req_ok = true; req = REQ_NONE; break;
+    case REQ_MATCH:                            /* a held waveform of the old match is dropped with the new trigger */
         memcpy(match_regs, req_match, sizeof match_regs); match_n = req_match_n;
-        write_match(); req_ok = true; req = REQ_NONE; break;
+        write_match();
+        wave_trig = req_wave_trig;
+        if (wave_on() && wave_armed) wave_arm(true);
+        req_ok = true; req = REQ_NONE; break;
+    case REQ_CAPTURE:                          /* run, a new single, or stop (a held waveform is dropped) */
+        wave_mode = req_capture; single_done = false;
+        if (wave_on()) wave_arm(wave_wanted());
+        req_ok = true; req = REQ_NONE; break;
     case REQ_CAT_CLEAR:
         if (cat) { cat_begin(); can_catalog_clear(cat); cat_end(); }
         req_ok = cat != NULL; req = REQ_NONE; break;
     default: break;
     }
     if (ring && ring_want != ring_open) (void)ring_reset(ring_want);   /* a reader came or went */
+    /* E0 before the poll: a waveform seen held has every record of its window in the FIFO, so the poll puts them in
+     * hist before the waveform is taken */
+    uint32_t wts = 0;
+    const bool held = wave_on() && wave_armed && wave_held_now(&wts);
     if (st.running) poll();
+    if (held && wave_on()) wave_take(wts);     /* (a resync in the poll restarted it: op 13 then finds nothing) */
+    if (wave_on()) wave_tick();
     if (req == REQ_MARK) {                     /* after the poll: behind every record the core had at the press */
         const bus_rec_t m = synth(BUS_REC_MARK, BUS_MARK_F_EST, req_mark_num, req_mark_src, 2u);
         ring_put(&m);
@@ -380,6 +544,8 @@ bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t lo[2], const uint8_t
     if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
     req_n = bus_cfg_regs(cfg, req_regs, why);
     if (req_n == 0u) return false;
+    req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_dec_ch = cfg->ch;
+    req_fe_inv = cfg->inv ? (uint8_t)(1u << cfg->ch) : 0u;
     for (unsigned c = 0; c < 2u; c++) {
         if (lo[c] >= hi[c]) { *why = "a threshold pair must have lo < hi"; return false; }
         req_th_lo[c] = lo[c]; req_th_hi[c] = hi[c];
@@ -421,11 +587,11 @@ bool fpga_bus_detach(const char **why)
     /* The reader out first, and kept out: it reads the pool, which goes back after this. */
     ring_closing = true;
     __DMB();
-    for (uint32_t t = 0; t < FPGA_BUS_READER_WAIT_MS && reader_busy; t++) vTaskDelay(pdMS_TO_TICKS(1));
-    if (reader_busy) { ring_closing = false; *why = "the ring's reader did not leave"; return false; }
+    for (uint32_t t = 0; t < FPGA_BUS_READER_WAIT_MS && (reader_busy || wave_holders()); t++) vTaskDelay(pdMS_TO_TICKS(1));
+    if (reader_busy || wave_holders()) { ring_closing = false; *why = "a reader of the ring or a waveform did not leave"; return false; }
     bool ok;
     if (fpga_core_kind() != FPGA_CORE_BUS) {   /* the acquisition task does not serve the bus: nothing writes */
-        ring = NULL; cat = NULL; ring_open = false; ring_head = ring_tail = 0;
+        ring = NULL; cat = NULL; ring_open = false; ring_head = ring_tail = 0; wave_detach();
         ok = true;
     } else {
         /* A request in flight (a `bus level` from the shell) is let finish: the detach must not be refused. */
@@ -435,6 +601,12 @@ bool fpga_bus_detach(const char **why)
     }
     ring_closing = false;                      /* the ring is NULL now (or kept, with the pool) */
     return ok;
+}
+
+static bool wave_holders(void)
+{
+    for (unsigned r = 0; r < BUS_POOL_WAVE_READERS; r++) if (wave_held[r] >= 0) return true;
+    return false;
 }
 
 bool fpga_bus_attached(void)
@@ -522,7 +694,45 @@ bool fpga_bus_match(const bus_match_t *m, const char **why)
     const char *dummy; if (!why) why = &dummy;
     if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
     req_match_n = bus_cfg_match_regs(m, req_match);
+    req_wave_trig = m->wave_trig;
     return post(REQ_MATCH, why);
+}
+
+bool fpga_bus_capture(uint8_t mode, const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (mode >= BUS_CAPTURE_COUNT) { *why = "run, single or stop"; return false; }
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    req_capture = mode;
+    return post(REQ_CAPTURE, why);
+}
+
+const bus_wave_t *fpga_bus_wave_hold(unsigned reader)
+{
+    const bus_wave_t *w = NULL;
+    if (reader >= BUS_POOL_WAVE_READERS) return NULL;
+    taskENTER_CRITICAL();
+    bus_wave_t *const b = wbuf;
+    if (!ring_closing && b && wave_pub >= 0 && ring_load == fboot.core_loads) {
+        wave_held[reader] = wave_pub;
+        w = &b[wave_pub];
+    }
+    taskEXIT_CRITICAL();
+    return w;
+}
+
+void fpga_bus_wave_release(unsigned reader)
+{
+    if (reader < BUS_POOL_WAVE_READERS) wave_held[reader] = -1;
+}
+
+void fpga_bus_wave_info(fpga_bus_wave_info_t *out)
+{
+    out->count = wave_count;
+    out->on = wbuf != NULL && wave_cfg && st.running && (caps & FPGA_BUS_CAP_WAVE) != 0u;
+    out->mode = wave_mode;
+    out->waiting = out->on && wave_armed;
+    out->single_done = single_done;
 }
 
 bool fpga_bus_catalog_clear(const char **why)

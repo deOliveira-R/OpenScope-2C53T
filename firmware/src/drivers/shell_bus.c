@@ -11,7 +11,11 @@
  *   bus mark           an event mark into the records (BUS_REC_MARK; the OK key on the Bus page does the same)
  *   bus stat           the driver's counters
  *   bus cat [clear]    the CAN catalog, one ID a line (dsp/can_catalog.h); clear empties it
+ *   bus wave [raw]     the newest waveform (dsp/bus_wave.h): its time, the records with it and, for each CAN frame,
+ *                      its SOF placed on the samples and the line's nearest edge into dominant; raw: every sample
+ *                      (A B, hex, oldest first)
  *
+ * The waveform runs, takes one (single) or stops with bus.capture.
  * The CAN match trigger is bus.match / bus.mid / bus.merr (UP/DOWN on the Bus page steps bus.mid through the catalog).
  */
 #include "shell_bench.h"
@@ -26,6 +30,9 @@
 
 #define BUS_READ_DEFAULT  16u                /* records `bus read` prints when not told */
 #define BUS_READ_CHUNK    16u
+#define BUS_WAVE_SOF_SEARCH  64              /* samples either side of a placed SOF searched for the line's edge */
+#define BUS_WAVE_SOF_SHOW     3              /* codes printed either side of it */
+#define BUS_WAVE_RAW_LINE    32u             /* sample pairs a line in `bus wave raw` */
 
 static const char *tok(char **p)
 {
@@ -72,6 +79,59 @@ static void print_catalog(void)
     }
 }
 
+/* The decoder's level of sample k (1 = recessive / idle once inverted), by the middle of the thresholds then. */
+static unsigned wave_level(const bus_wave_t *w, int32_t k)
+{
+    const unsigned c = w->dec_ch;
+    const unsigned mid = ((unsigned)w->th_lo[c] + w->th_hi[c] + 1u) / 2u;
+    return (unsigned)(w->code[c][k] >= mid) ^ ((w->inv >> c) & 1u);
+}
+
+static void print_wave(bool raw)
+{
+    fpga_bus_wave_info_t in;
+    fpga_bus_wave_info(&in);
+    usb_debug_printf("bus: wave %s, mode %u, %s, count %lu\r\n", in.on ? "on" : "off", in.mode,
+                     in.waiting ? "waiting" : (in.single_done ? "single taken" : "resting or stopped"), (unsigned long)in.count);
+    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_SHELL);
+    if (!w) { usb_send_str("bus: no waveform yet\r\n"); return; }
+    usb_debug_printf("wave %lu sh %u %s t_last %lu %lu dec %c th %u..%u %u..%u inv %u recs %u\r\n", (unsigned long)w->num,
+                     w->sh, w->forced ? "forced" : "triggered", (unsigned long)(w->t_last >> 32), (unsigned long)(uint32_t)w->t_last,
+                     w->dec_ch ? 'B' : 'A', w->th_lo[0], w->th_hi[0], w->th_lo[1], w->th_hi[1], w->inv, w->nrec);
+    for (unsigned i = 0; i < w->nrec; i++) {
+        const bus_rec_t *r = &w->rec[i];
+        const int32_t k = bus_wave_index(w, r->ts_ext);
+        usb_debug_printf("wrec %u %02X sof %ld", r->type, r->flags, (long)k);
+        if (r->type == FPGA_BUS_REC_CAN) {
+            can_frame_t f;
+            char key[12];
+            can_frame_from_rec(r, &f);
+            can_key_text(f.key, key, sizeof key);
+            usb_debug_printf(" id %s dlc %u field %u", key, f.dlc, f.field);
+            if (k > BUS_WAVE_SOF_SHOW && k < (int32_t)BUS_WAVE_N - BUS_WAVE_SOF_SHOW) {
+                usb_send_str(" codes");
+                for (int32_t j = k - BUS_WAVE_SOF_SHOW; j <= k + BUS_WAVE_SOF_SHOW; j++)
+                    usb_debug_printf(j == k ? " [%u]" : " %u", w->code[w->dec_ch][j]);
+                int32_t best = -1;               /* the first dominant sample of the nearest edge into it */
+                for (int32_t j = k - BUS_WAVE_SOF_SEARCH; j <= k + BUS_WAVE_SOF_SEARCH; j++) {
+                    if (j < 1 || j >= (int32_t)BUS_WAVE_N) continue;
+                    if (wave_level(w, j - 1) == 1u && wave_level(w, j) == 0u &&
+                        (best < 0 || abs(j - k) < abs(best - k))) best = j;
+                }
+                if (best >= 0) usb_debug_printf(" edge %ld (sof - edge %ld samples)", (long)best, (long)(k - best));
+                else usb_send_str(" edge none");
+            }
+        }
+        usb_send_str("\r\n");
+    }
+    for (uint32_t k = 0; raw && k < BUS_WAVE_N; k += BUS_WAVE_RAW_LINE) {
+        usb_debug_printf("raw %lu", (unsigned long)k);
+        for (uint32_t j = k; j < k + BUS_WAVE_RAW_LINE; j++) usb_debug_printf(" %02X%02X", w->code[0][j], w->code[1][j]);
+        usb_send_str("\r\n");
+    }
+    fpga_bus_wave_release(FPGA_BUS_WAVE_READER_SHELL);
+}
+
 /* The pair as bus.loN / bus.hiN, in the order that never has lo >= hi on the way (each set re-applies the decoder). */
 static bool set_thresholds(unsigned ch, uint8_t lo, uint8_t hi)
 {
@@ -88,7 +148,7 @@ void cmd_bus(const char *args)
     char *p = buf;
     const char *c = tok(&p);
     const char *why = "";
-    if (!c) { usb_send_str("Usage: bus level 1|2 | read [N]|stop | mark | stat | cat [clear]   (settings: set bus.*)\r\n"); return; }
+    if (!c) { usb_send_str("Usage: bus level 1|2 | read [N]|stop | mark | stat | cat [clear] | wave [raw]   (settings: set bus.*)\r\n"); return; }
     if (!strcmp(c, "cat")) {
         const char *t = tok(&p);
         if (!t) { print_catalog(); return; }
@@ -109,6 +169,12 @@ void cmd_bus(const char *args)
                          (unsigned long)s.max_words, (unsigned long)s.max_poll_us, (unsigned long)s.lost,
                          (unsigned long)s.ring_overflow, (unsigned long)s.no_ring, (unsigned long)s.bad_words,
                          (unsigned long)s.desyncs, (unsigned long)s.bad_counts);
+        return;
+    }
+    if (!strcmp(c, "wave")) {
+        const char *t = tok(&p);
+        if (t && strcmp(t, "raw")) { usb_send_str("Usage: bus wave [raw]\r\n"); return; }
+        print_wave(t != NULL);
         return;
     }
     if (!strcmp(c, "mark")) {
@@ -147,6 +213,6 @@ void cmd_bus(const char *args)
         if (set_thresholds(ch, lv.th_lo, lv.th_hi)) usb_debug_printf("bus: ok bus.lo%u bus.hi%u set\r\n", ch + 1u, ch + 1u);
         return;
     }
-    usb_send_str("bus: err unknown subcommand (bus level|read|mark|stat|cat; settings: set bus.*)\r\n");
+    usb_send_str("bus: err unknown subcommand (bus level|read|mark|stat|cat|wave; settings: set bus.*)\r\n");
 }
 #endif /* FEATURE_BENCHSHELL */

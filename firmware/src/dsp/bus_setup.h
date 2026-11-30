@@ -54,6 +54,14 @@ typedef enum {
     BUS_MERR_COUNT
 } bus_merr_t;
 
+/* What the waveform does (bus.capture): keep taking frames, take the next one and hold it, or hold what it has. */
+typedef enum {
+    BUS_CAPTURE_RUN = 0,
+    BUS_CAPTURE_SINGLE,
+    BUS_CAPTURE_STOP,
+    BUS_CAPTURE_COUNT
+} bus_capture_t;
+
 typedef struct {
     uint8_t  line[BUS_PROBES];          /* bus_line_t, per probe */
     uint32_t rate;                      /* bit/s: CAN, UART, K-line */
@@ -67,6 +75,7 @@ typedef struct {
     bool     match;                     /* the CAN match trigger on (off: it takes no frame) */
     uint8_t  merr;                      /* ... what it asks of the errors (bus_merr_t) */
     uint32_t mid;                       /* ... the ID it takes: {IDE, id} (can_catalog.h CAN_KEY_*), data and remote */
+    uint8_t  capture;                   /* the waveform: bus_capture_t */
 } bus_setup_t;
 
 /* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */

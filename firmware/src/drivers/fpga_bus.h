@@ -37,6 +37,12 @@
 #define FPGA_BUS_READER_WAIT_MS 500u    /* leaving Bus waits this long for the ring's reader to step out: one stream
                                             frame (4 KB, ~64 packets at one a tick, an abandoned one within 50 ms) */
 #define FPGA_BUS_CYCLES_PER_MS  (FPGA_BUS_CLK_HZ / 1000u)   /* the bus core's clock, per MCU tick */
+#define FPGA_BUS_WAVE_REST_MS   200u    /* run: the trigger rests this long after a waveform (five a second: a trace
+                                            that can be read, and 2 KB of SPI each instead of one per frame) */
+#define FPGA_BUS_WAVE_AUTO_MS  1000u    /* run: nothing has triggered this long since entry: one waveform forced, so the
+                                            line shows (then only real triggers) */
+#define FPGA_BUS_ST_WAVE_STATE_MASK 0x03u   /* E0 state byte bits 1:0: the waveform's state, FPGA_BUS_WS_* (bus_cmd.sv) */
+#define FPGA_BUS_SEAM_HI_MASK       0x03u   /* op 13 byte 1 bits 1:0: the seam's bits 9:8 (bus_cmd.sv) */
 #define FPGA_BUS_CAT_READ_TRIES   8u     /* copies of a catalog part tried before giving up: a copy is one entry or
                                             the head, and a write (one record) comes at most every ~50 us of a full
                                             500 kbit/s bus, so a copy that has to be retried is rare */
@@ -122,6 +128,25 @@ bool fpga_bus_catalog_step(bool on, uint32_t key, int dir, can_step_t *out);
 int  fpga_bus_catalog_find(uint32_t key);             /* -1: not there, or no catalog */
 uint32_t fpga_bus_catalog_seq(void);                  /* moves at every change */
 bool fpga_bus_catalog_clear(const char **why);        /* empty it (through the acquisition task) */
+
+/* The waveform (bus_wave.h): with a decoder running, the bus core keeps one of both converters at the configured
+ * sample period (bus_cfg_t wave); its trigger is the match's (bus_match_t wave_trig). Run: a waveform at each
+ * trigger, at most one per FPGA_BUS_WAVE_REST_MS; single: the next one, then held; stop: the last one stays. */
+bool fpga_bus_capture(uint8_t mode, const char **why);     /* bus_capture_t */
+typedef struct {
+    uint32_t count;              /* waveforms since the ring was attached (moves at each new one) */
+    bool     on;                 /* the core keeps a waveform now */
+    uint8_t  mode;               /* bus_capture_t */
+    bool     waiting;            /* armed: waiting for its trigger */
+    bool     single_done;
+} fpga_bus_wave_info_t;
+void fpga_bus_wave_info(fpga_bus_wave_info_t *out);
+/* The newest waveform, held for the reader until it lets go (no copy: it is in the pool, and it is not written while
+ * held); NULL: none yet, or Bus is leaving. One reader per number, each in one task. */
+#define FPGA_BUS_WAVE_READER_DISPLAY  0u
+#define FPGA_BUS_WAVE_READER_SHELL    1u
+const bus_wave_t *fpga_bus_wave_hold(unsigned reader);
+void fpga_bus_wave_release(unsigned reader);
 
 /* The acquisition task's turn while the bus core is in (fpga_acq.c): requests, one poll, FPGA_BUS_POLL_MS. */
 void fpga_bus_service(void);

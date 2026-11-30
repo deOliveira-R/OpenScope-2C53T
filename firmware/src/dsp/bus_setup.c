@@ -10,7 +10,7 @@
     .line = { BUS_LINE_OFF, BUS_LINE_OFF }, .rate = BUS_RATE_DEFAULT, .parity = BUS_PARITY_NONE,             \
     .bits = BUS_BITS_MAX, .spi_mode = 0u, .spi_lsb = false,                                                  \
     .th_lo = { FPGA_BUS_RST_TH_LO, FPGA_BUS_RST_TH_LO }, .th_hi = { FPGA_BUS_RST_TH_HI, FPGA_BUS_RST_TH_HI }, \
-    .run = true, .match = false, .mid = 0u, .merr = BUS_MERR_ANY,                                            \
+    .run = true, .match = false, .mid = 0u, .merr = BUS_MERR_ANY, .capture = BUS_CAPTURE_RUN,                \
 }
 
 bus_setup_t bus_setup = BUS_SETUP_INIT;
@@ -96,6 +96,8 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
     default:
         *why = "no probe on a bus"; return false;
     }
+    c->wave = true;                                    /* the Bus page's trace */
+    c->wave_sh = bus_cfg_wave_sh(c->proto, c->rate);
     bus_regw_t regs[BUS_CFG_REGS_MAX];
     const char *cfg_why = "";
     if (bus_cfg_regs(c, regs, &cfg_why) == 0u) { *why = cfg_why; return false; }
@@ -107,6 +109,8 @@ _Static_assert(BUS_MERR_STUFF + FPGA_BUS_F_CAN_ACK == BUS_MERR_ACK, "bus.merr's 
 void bus_setup_match(const bus_setup_t *s, bus_match_t *m)
 {
     memset(m, 0, sizeof *m);
+    /* the trace: the match's frames, or with the match off any record (the newest frame) */
+    m->wave_trig = (uint8_t)(1u << (s->match ? FPGA_BUS_WTRIG_CAN_MATCH : FPGA_BUS_WTRIG_REC));
     if (!s->match) { m->err = BUS_MATCH_ERR_NEVER; return; }
     m->word = s->mid & CAN_KEY_MAX;
     m->mask = CAN_KEY_MAX;

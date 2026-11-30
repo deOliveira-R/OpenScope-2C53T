@@ -177,6 +177,7 @@ static void f_note(void)                         { g_notes++; }
 static void f_fft_settings(void)                 { logf_("fft_settings;"); }
 static bool f_bus_apply(void)                    { logf_("bus_apply;"); return !nok(); }
 static bool f_bus_match(void)                    { logf_("bus_match;"); return !nok(); }
+static bool f_bus_capture(void)                  { logf_("bus_capture;"); return !nok(); }
 
 static void f_cursor_axes(struct scope_cursor_axes *ax);
 static const model_hw_ops_t k_fake = {
@@ -195,7 +196,7 @@ static const model_hw_ops_t k_fake = {
     .backlight = f_backlight, .autooff = f_autooff, .il_enable = f_il_en, .il_enabled = f_il_enabled,
     .il_corr_set = f_il_corr_set, .il_corr_get = f_il_corr_get, .il_knots = f_il_knots, .il_skew_set = f_il_skew_set,
     .il_skew_get = f_il_skew_get, .selfcal_busy = f_busy, .shell_persist = f_shell_persist,
-    .note_change = f_note, .fft_settings = f_fft_settings, .bus_apply = f_bus_apply, .bus_match = f_bus_match,
+    .note_change = f_note, .fft_settings = f_fft_settings, .bus_apply = f_bus_apply, .bus_match = f_bus_match, .bus_capture = f_bus_capture,
 };
 
 /* A device as a first boot leaves it, with the fake ops bound. */
@@ -1128,9 +1129,20 @@ static void test_bus_props(void)
     CHECK(strcmp(fmtv(P(BUS_MERR), BUS_MERR_CLEAN), "clean") == 0);
     log_clear();
     CHECK(model_bus_apply());
-    CHECK(strcmp(g_log, "bus_match;bus_apply;") == 0);              /* the match in before the decoder starts */
+    CHECK(strcmp(g_log, "bus_match;bus_apply;bus_capture;") == 0);  /* the match in before the decoder starts */
     CHECK(prop_default(P(BUS_MATCH)) == (int32_t)d.match && prop_default(P(BUS_MID)) == (int32_t)d.mid &&
-          prop_default(P(BUS_MERR)) == d.merr);
+          prop_default(P(BUS_MERR)) == d.merr && prop_default(P(BUS_CAPTURE)) == d.capture);
+
+    /* the waveform: its own op; single again goes to the core again (a new single); refused: the old value */
+    log_clear();
+    CHECK(prop_set_local(P(BUS_CAPTURE), BUS_CAPTURE_SINGLE, ORIGIN_KEY, &n) == PS_OK);
+    CHECK(prop_set_local(P(BUS_CAPTURE), BUS_CAPTURE_SINGLE, ORIGIN_KEY, &n) == PS_OK);
+    CHECK(strcmp(g_log, "bus_capture;bus_capture;") == 0);
+    g_fail = true;
+    CHECK(prop_set_local(P(BUS_CAPTURE), BUS_CAPTURE_STOP, ORIGIN_KEY, &n) == PS_NOT_SET &&
+          bus_setup.capture == BUS_CAPTURE_SINGLE);
+    g_fail = false;
+    CHECK(strcmp(fmtv(P(BUS_CAPTURE), BUS_CAPTURE_STOP), "stop") == 0);
 }
 
 static void test_instruments(void)

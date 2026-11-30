@@ -97,6 +97,7 @@ C_SOURCES += src/dsp/bus_cfg.c
 C_SOURCES += src/dsp/bus_setup.c
 C_SOURCES += src/dsp/can_catalog.c
 C_SOURCES += src/dsp/bus_level.c
+C_SOURCES += src/dsp/bus_wave.c
 C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
 C_SOURCES += src/drivers/fpga_bitstream_core.c
@@ -1704,6 +1705,14 @@ $(BUILD_DIR)/test_bus_level: tests/test_bus_level.c src/dsp/bus_level.c src/dsp/
 .PHONY: test-bus-level
 test-bus-level: $(BUILD_DIR)/test_bus_level
 	$(BUILD_DIR)/test_bus_level
+
+# A held waveform of the bus core: its samples in time, the levels the front end makes of them (dsp/bus_wave.c).
+$(BUILD_DIR)/test_bus_wave: tests/test_bus_wave.c src/dsp/bus_wave.c src/dsp/bus_wave.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_wave.c -o $@
+
+.PHONY: test-bus-wave
+test-bus-wave: $(BUILD_DIR)/test_bus_wave
+	$(BUILD_DIR)/test_bus_wave
 
 # What each probe is on -> the bus decoder (dsp/bus_setup.c: the Bus instrument's bus.* values).
 $(BUILD_DIR)/test_bus_setup: tests/test_bus_setup.c src/dsp/bus_setup.c src/dsp/bus_setup.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)

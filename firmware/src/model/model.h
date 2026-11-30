@@ -557,6 +557,9 @@ typedef struct {
      * no record is dropped (UP/DOWN steps it while the bus runs). false = the
      * bus core did not take it. */
     bool    (*bus_match)(void);
+    /* ... the waveform's run / single / stop (bus.capture); a single again
+     * takes a new one. false = the bus core did not take it. */
+    bool    (*bus_capture)(void);
     /* system */
     bool    (*mode)(uint8_t device_mode);              /* the mode switch (input_mode_switch);
                                                         * model_touch(PG_SYS / PG_UI) on landing */
@@ -605,7 +608,7 @@ const char *prop_last_deferred(void);
  * cost 1 s each): false, the rest not sent; the state stays. */
 bool        model_scope_reapply(void (*between)(void));
 /* Bus entry: the bus.* values into the bus core just loaded (the op
- * the match first, bus_match, then bus_apply). Executor only. */
+ * the match first, bus_match, then bus_apply, then bus_capture). Executor only. */
 bool        model_bus_apply(void);
 
 /* Bind the ops (NULL entries are allowed: the call is skipped and the setter
@@ -707,9 +710,11 @@ MODEL_PROP_FNS(bus_line)    MODEL_PROP_FNS(bus_rate)    MODEL_PROP_FNS(bus_parit
 MODEL_PROP_FNS(bus_bits)    MODEL_PROP_FNS(bus_spimode) MODEL_PROP_FNS(bus_spilsb)
 MODEL_PROP_FNS(bus_thlo)    MODEL_PROP_FNS(bus_thhi)    MODEL_PROP_FNS(bus_run)
 MODEL_PROP_FNS(bus_match)   MODEL_PROP_FNS(bus_mid)     MODEL_PROP_FNS(bus_merr)
+MODEL_PROP_FNS(bus_capture)
 extern const char *const lbl_bus_line[];
 extern const char *const lbl_bus_parity[];
 extern const char *const lbl_bus_merr[];
+extern const char *const lbl_bus_capture[];
 
 /* Shared by the setters (model.c). */
 void model_note(prop_note_t *note, const char *text);
