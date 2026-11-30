@@ -41,8 +41,9 @@ typedef struct {
                                          resync): what came meanwhile is not known */
 
 /* The 32-bit timestamp, extended (125 MHz cycles since an arbitrary start: one base per core load, the core's clock
- * runs from its load). Between two records the nearer way round the 34 s wrap is taken, unless the caller says how
- * long it has been (hint, cycles; < 0: not known): an idle bus can be quiet for longer than half the wrap. */
+ * runs from its load). Between two records the nearer way round the 34 s wrap is taken, or, when the caller says how
+ * long it has been (hint, cycles, a few ms off at most; < 0: not known), the way nearest the hint: an idle bus can be
+ * quiet for longer than half the wrap. */
 typedef struct {
     bool     any;
     uint32_t prev;

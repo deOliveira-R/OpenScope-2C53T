@@ -134,6 +134,14 @@ static void long_gaps_and_resync(void)
     /* a hint a few ms off still lands on the right wrap */
     t.prev = 0x100u; t.ext = W + 0x100;
     CHECK(bus_ts_extend(&t, (uint32_t)later, 5000000000ll - 375000) == later);
+    /* right at half the wrap (17.18 s) the hint decides both ways; a short hint changes nothing; a CAN SOF a little
+     * before the previous record with a hint of ~0 stays just before it */
+    for (int64_t gap = W / 2 - 250000; gap <= W / 2 + 250000; gap += 125000) {
+        bus_ts_ext_t h = { true, 0x1000u, 0x1000 };
+        CHECK(bus_ts_extend(&h, (uint32_t)(0x1000 + gap), gap + 125000) == 0x1000 + gap);
+    }
+    { bus_ts_ext_t h = { true, 0x1000u, 0x1000 }; CHECK(bus_ts_extend(&h, 0x0F00u, 0) == 0x0F00); }
+    { bus_ts_ext_t h = { true, 0x1000u, 0x1000 }; CHECK(bus_ts_extend(&h, 0x2000u, 375000) == 0x2000); }
     /* the parser: a resync keeps the base, init does not */
     bus_rec_parser_t p;
     bus_rec_init(&p);

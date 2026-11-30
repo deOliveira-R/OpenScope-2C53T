@@ -78,7 +78,7 @@ bool fpga_bus_detach(const char **why);
 bool fpga_bus_attached(void);
 
 /* The ring's reader (one task: the shell task's stream or `bus read`). The ring fills only while a reader wants it;
- * wanting it (again) empties it, so what follows starts at that moment. Records come in arrival order with the
+ * starting to want it (off -> on) empties it, so what follows starts at that moment. Records come in arrival order with the
  * firmware's own in place (bus_rec.h): BUS_REC_GAP where the ring had no room or the decoder restarted, BUS_REC_MARK
  * for an event mark; the core's REC_LOST where the core dropped some. */
 void fpga_bus_ring_want(bool on);

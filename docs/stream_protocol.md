@@ -219,7 +219,8 @@ range, bit4 hold, bit5 continuity beep), unit str, display str, range_label str`
 
 The Bus instrument's records, a batch per frame, in the order the scope took them. Sent when `stream on` names
 `bus` (never for a bare `stream on`); the scope must be in Bus (`set sys.instrument bus`), else none come.
-Asking for `bus` empties the scope's record ring first, so what follows starts at that moment.
+Asking for `bus` when it was not asked for empties the scope's record ring first, so what follows starts at that
+moment (a `stream on bus` repeated while it runs continues it).
 
 | field | type | |
 |---|---|---|
@@ -250,7 +251,9 @@ whole); a host that sees `first` jump has lost a frame on its own side (a bad CR
 writes the records as a candump log (the clean CAN frames) and a CSV of everything.
 
 Bytes: a CAN record with 8 data bytes is 21 (7 + 7 words); a 500 kbit/s bus at full load (~4000 frames/s) needs
-about 84 KB/s, more than the tick-paced channel's ~64 KB/s (section 7): use `fast`.
+about 84 KB/s. Measured on unit #2 (2026-11-30, back-to-back frames, ~4190/s): 15 s, every frame delivered, with
+`fast` and without it (about 4070 records/s, ~90 KB/s with the frame overhead): the tick-paced path carries more
+than section 7's estimate.
 
 ### STATS (0x05)
 
@@ -282,7 +285,7 @@ Pick the next free code (never a reserved one for another purpose), append the p
 the encoder to `stream_frame.c` with a case in `tests/test_stream.c` and the vectors, and the decoder to
 `scope_stream.py decode()`. Old hosts skip it by length.
 
-## 7. Rates (estimated from the code; to be measured)
+## 7. Rates (estimated from the code; BUSREC measured, see its section)
 
 - The write path (`usb_send_bytes`) sends one 64-byte packet and, before the next, sleeps one tick (1 ms)
   until the IN completion arrives. Paced by the tick that is **one packet per millisecond, about 64 KB/s**,

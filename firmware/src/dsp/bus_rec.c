@@ -34,9 +34,9 @@ int64_t bus_ts_extend(bus_ts_ext_t *t, uint32_t ts, int64_t hint)
         t->ext = (int64_t)ts;
     } else {
         int64_t d = (int32_t)(ts - t->prev);           /* the nearer of the two ways round the wrap */
-        if (hint >= TS_WRAP / 2) {                     /* longer than half the wrap: whole wraps from the hint */
-            const int64_t wraps = (hint - d + TS_WRAP / 2) / TS_WRAP;
-            d += wraps * TS_WRAP;
+        if (hint >= 0) {                               /* the whole wraps that bring d nearest the hint */
+            const int64_t x = hint - d + TS_WRAP / 2;
+            d += (x >= 0 ? x / TS_WRAP : -((-x + TS_WRAP - 1) / TS_WRAP)) * TS_WRAP;
         }
         t->ext += d;
     }

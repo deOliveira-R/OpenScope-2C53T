@@ -32,7 +32,9 @@ static scr_res_t b_key(scr_key_t k)
     case BTN_UP:      step(-1); break;
     case BTN_DOWN:    step(+1); break;
     case BTN_TRIGGER: (void)prop_set_local(P(BUS_MATCH), !bus_setup.match, ORIGIN_KEY, NULL); break;
-    case BTN_OK:      (void)fpga_bus_mark(BUS_MARK_SRC_KEY, NULL, NULL); break;   /* "I acted now": in the records */
+    case BTN_OK:                                /* "I acted now": in the records; a mark not made says so */
+        if (!fpga_bus_mark(BUS_MARK_SRC_KEY, NULL, NULL)) scope_show_popup("Mark NOT made (busy)");
+        break;
     default: break;
     }
     return SCR_HANDLED;

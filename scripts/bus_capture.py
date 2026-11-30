@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Capture the Bus instrument's records from the scope (protocol 1.4 BUSREC frames, docs/stream_protocol.md).
 
-    bus_capture.py PORT [--out PREFIX] [--seconds N] [--no-fast]
+    bus_capture.py PORT [--out PREFIX] [--seconds N] [--fast]
     bus_capture.py --selftest
 
 PORT is the scope's serial device or socket://127.0.0.1:7321 (scripts/scope_broker.py). The scope must be in Bus
-(`set sys.instrument bus`). The tool sends `stream on bus fast` and writes, until Ctrl-C or N seconds:
+(`set sys.instrument bus`). The tool sends `stream on bus` and writes, until Ctrl-C or N seconds:
 
   PREFIX.log  every whole CAN frame without errors in candump's log format (candump -l; read by python-can,
               cantools, SavvyCAN): "(seconds) can0 123#11223344". It cannot hold the rest, so:
@@ -272,14 +272,16 @@ def main():
     ap.add_argument("port", nargs="?")
     ap.add_argument("--out", default="bus_capture")
     ap.add_argument("--seconds", type=float, default=0)
-    ap.add_argument("--no-fast", action="store_true", help="tick-paced stream (one packet a millisecond)")
+    ap.add_argument("--fast", action="store_true",
+                    help="spin-paced packets (holds off the scope's display while a batch goes; the plain stream "
+                         "kept up with a full 500 kbit/s bus on the bench)")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     if not a.port:
         ap.error("PORT is needed")
-    run(a.port, a.out, a.seconds, not a.no_fast)
+    run(a.port, a.out, a.seconds, a.fast)
     return 0
 
 
