@@ -4,6 +4,10 @@ of both converters, the UART decoder on a known square. The design must already 
 build/top.fs --load); `fpga reload builtin` returns to the scope core.
   bus_unit.py ident
   bus_unit.py wave [SHIFT]          forced capture, REG_WAVE_SH = SHIFT (default 15: 3.8 kS/s, 1024 samples = 268 ms)
+  bus_unit.py can CH RATE LO HI [inv] [RUN_S]   CAN on converter CH at RATE bit/s (the bench's timing: 25 tq a bit,
+                                    sample point 68 %), thresholds LO..HI; inv for CANH (dominant high); trig: also a
+                                    waveform of both converters held at a frame's start (the bus's levels); prints the
+                                    frames and checks the G431's can_out pattern (bench/g431_signal in the owner's bench)
   bus_unit.py uart CH BAUD LO HI [edge] [count] [RUN_S]   UART on converter CH (A|B), thresholds LO..HI (codes), reads
                                     the FIFO; edge: UART_CFG_AT_EDGE (a stream with no idle frame, as a square, needs it);
                                     count: every byte must be one more than the one before (the G431's uart_out);
@@ -124,9 +128,83 @@ def uart(ch, baud, lo, hi, at_edge=False, count=False, run_s=UART_RUN_S, inv=Fal
         good = sum(1 for b, f in bytes_ if b == 0x55 and f == 0)
         print('0x55 without flags: %d of %d' % (good, len(bytes_)))
 
+CAN_TQ_PER_BIT = 25                                  # 1 + SEG1 16 + SEG2 8 tq, SJW 4 (as bench/gen.py)
+CAN_TSEG1, CAN_TSEG2, CAN_SJW = 15, 7, 3
+CAN_RUN_S = 0.1                                      # ~20 frames of can_out (a pair every 10 ms)
+CAN_FLAGS = ('F_CAN_STUFF', 'F_CAN_CRC', 'F_CAN_FORM', 'F_CAN_ACK')
+
+def read_records():
+    hdr, d = opread(K['OP_FIFO_RD'], 2 * FIFO_READ_WORDS)
+    n = (hdr[1] << 8) | hdr[2]
+    words = [(d[2 * i] << 8) | d[2 * i + 1] for i in range(min(n, FIFO_READ_WORDS))]
+    recs, i = [], 0
+    while i < len(words):
+        w0 = words[i]; ln = (w0 >> 8) & 0xF
+        if ln < K['REC_HDR_W'] or i + ln > len(words): break
+        recs.append(dict(typ=w0 >> 12, flags=w0 & 0x7F, ovr=w0 >> 7 & 1, ts=words[i + 1] | (words[i + 2] << 16), pay=words[i + 3:i + ln]))
+        i += ln
+    return n, recs
+
+CAN_WAVE_SH = 3                                      # a sample every 64 ns: 1024 samples = 65 us from 33 us before a SOF
+
+def can(ch, rate, lo, hi, inv=False, run_s=CAN_RUN_S, trig=False):
+    tq = CLK_HZ / rate / CAN_TQ_PER_BIT
+    assert tq == int(tq), 'RATE must give a whole tq at 125 MHz'
+    t = (int(tq) - K['TIMER_OFS']) | (CAN_TSEG1 << K['CAN_T_TSEG1']) | (CAN_TSEG2 << K['CAN_T_TSEG2']) | (CAN_SJW << K['CAN_T_SJW'])
+    side = 'A' if ch == 'A' else 'B'
+    reg('REG_EN', 0); xfer(K['OP_FIFO_DROP'])
+    reg('REG_SEN_SH', 0); reg('REG_GLITCH', 0x33)
+    reg('REG_FE_INV', (1 << (0 if ch == 'A' else 1)) if inv else 0)
+    reg('REG_TH_HI_' + side, hi); reg('REG_TH_LO_' + side, lo)
+    reg('REG_UA_BIT_LO', t); reg('REG_UA_BIT_HI', t >> 8); reg('REG_CAN_CFG', int(ch == 'B'))
+    xfer(K['OP_FIFO_DROP'])
+    if trig: reg('REG_WAVE_TRIG', 1 << K['WTRIG_CAN_SOF']); reg('REG_WAVE_SH', CAN_WAVE_SH)
+    reg('REG_EN', (1 << K['EN_CAN']) | ((1 << K['EN_WAVE']) if trig else 0))
+    time.sleep(run_s)
+    if trig:                                         # both converters around a frame's start: the bus's levels
+        hdr, d = opread(K['OP_WAVE_RD'], 2 * (1 << K['WAVE_AW']))
+        print('op 13 header', ' '.join('%02X' % x for x in hdr), 'held' if hdr[1] & K['SEAM_VALID'] else 'NOT held')
+        for nm, v in (('A', d[0::2]), ('B', d[1::2])):
+            h = {}
+            for x in v: h[x] = h.get(x, 0) + 1
+            print('  converter %s: min %d max %d, codes by count %s' % (nm, min(v), max(v), sorted(h.items(), key=lambda kv: -kv[1])[:8]))
+    reg('REG_EN', 0)
+    n, recs = read_records()
+    frames = []
+    for r in recs:
+        if r['typ'] != K['REC_CAN']: continue
+        p = r['pay']; ide = p[0] >> 15 & 1; rtr = p[0] >> 14 & 1
+        cid = ((p[0] & 0x1FFF) << 16 | p[1]) if ide else (p[1] & 0x7FF)
+        dlc = p[2] >> 12; nb = min(dlc, K['CAN_DATA_MAX'])
+        nd = 0 if rtr else nb
+        data = []                                    # two bytes a word, earlier high; an odd last byte is low
+        for j, w in enumerate(p[3:]): data += [w & 0xFF] if (nd % 2 and j == (nd - 1) // 2) else [w >> 8, w & 0xFF]
+        data = data[:nd]
+        errs = [f[6:] for f in CAN_FLAGS if r['flags'] >> K[f] & 1]
+        frames.append(dict(ide=ide, id=cid, dlc=dlc, data=data, errs=errs, ts=r['ts']))
+    print('FIFO %d words, %d records, %d CAN frames' % (n, len(recs), len(frames)))
+    for f in frames[:8]:
+        print('  %s %X dlc %d data %s%s' % ('ext' if f['ide'] else 'std', f['id'], f['dlc'], ' '.join('%02X' % x for x in f['data']),
+                                        ('  errors ' + ','.join(f['errs'])) if f['errs'] else ''))
+    std = [f for f in frames if not f['ide'] and f['id'] == 0x123]
+    ext = [f for f in frames if f['ide'] and f['id'] == 0x18DAF110]
+    ok_std = sum(1 for f in std if f['dlc'] == 8 and f['data'] == [(f['data'][0] + k) & 0xFF for k in range(8)])
+    ok_ext = sum(1 for f in ext if f['dlc'] == 3 and f['data'][1:] == [0xA5, 0x5A])
+    steps = sum(1 for k in range(1, len(std)) if std[k]['data'][:1] and std[k - 1]['data'][:1]
+                and std[k]['data'][0] == (std[k - 1]['data'][0] + 1) & 0xFF)
+    errs = {}
+    for f in frames:
+        for e in f['errs']: errs[e] = errs.get(e, 0) + 1
+    print('can_out pattern: std 0x123 %d (%d right, %d of %d steps +1), ext 0x18DAF110 %d (%d right); error flags %s; other %d'
+          % (len(std), ok_std, steps, max(0, len(std) - 1), len(ext), ok_ext, errs or 'none', len(frames) - len(std) - len(ext)))
+
 cmd = sys.argv[1]
 if cmd == 'ident': ident()
 elif cmd == 'wave': wave(int(sys.argv[2]) if len(sys.argv) > 2 else 15)
+elif cmd == 'can':
+    extra = sys.argv[6:]
+    run_s = next((float(x) for x in extra if x.replace('.', '', 1).isdigit()), CAN_RUN_S)
+    can(sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), 'inv' in extra, run_s, 'trig' in extra)
 elif cmd == 'uart':
     extra = sys.argv[6:]
     run_s = next((float(x) for x in extra if x.replace('.', '', 1).isdigit()), UART_RUN_S)

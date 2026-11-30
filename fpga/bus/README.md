@@ -87,6 +87,11 @@ a 1 kHz square at 2 bits a period (`edge`: a square never gives an idle frame): 
 and the default start mode on a counting UART at 9600 baud with idle gaps (`uart A 9600 160 176 count 0.3`): 253
 bytes, each one more than the one before, no flags (with `inv`: none, as an idle-low line gives). A higher voltage
 reads a higher code (idle high ~210, 0 V ~126). With the scope's interleave on and CH2 off, both converters sample CH1.
+CAN at 500 kbit/s on a real bus (an STM32G431 sending a counting standard frame and a 3-byte extended frame every
+10 ms, another node acknowledging and sending its own), `can A 500000 170 177` with CANL on CH1 and
+`can B 500000 191 196 inv` with CANH on CH2: every frame right (identifiers, DLC, data, the count), no error flags,
+the other node's frames as well. Levels (triggered on SOF, `trig`): CANL recessive ~185, dominant ~150; CANH
+recessive ~185, dominant ~201 (a smaller swing: thresholds from a capture, not from nominal volts).
 
 ## Open
 
