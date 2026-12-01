@@ -27,6 +27,30 @@ int main(void)
     CHECK(ok() && c.proto == BUS_PROTO_CAN && c.ch == 1 && c.inv);
     on(BUS_LINE_CANH, BUS_LINE_CANL);
     CHECK(ok() && c.proto == BUS_PROTO_CAN && c.ch == 1 && !c.inv);
+    /* a "can" probe: decoded by the wire found on it; not found yet: no decoder, and why */
+    on(BUS_LINE_CAN, BUS_LINE_CAN);
+    CHECK(refused("which CAN wire? (AUTO finds it)"));
+    s.found[0] = BUS_WIRE_CANH; s.found[1] = BUS_WIRE_CANL;
+    CHECK(ok() && c.ch == 1 && !c.inv);                    /* CAN-L found on CH2: decoded as it is */
+    s.found[1] = BUS_WIRE_UNKNOWN;
+    CHECK(ok() && c.ch == 0 && c.inv);                     /* only CAN-H known (CH1): inverted */
+    CHECK(bus_setup_wire(&s, 0) == BUS_WIRE_CANH && bus_setup_wire(&s, 1) == BUS_WIRE_UNKNOWN);
+    CHECK(bus_setup_is_can(&s) && !bus_setup_wire_conflict(&s, 0));
+    /* specified: the setting decides, what was found only checks it */
+    on(BUS_LINE_CANL, BUS_LINE_CANH); s.found[0] = BUS_WIRE_CANH; s.found[1] = BUS_WIRE_CANL;
+    CHECK(ok() && c.ch == 0 && !c.inv);
+    CHECK(bus_setup_wire_conflict(&s, 0) && bus_setup_wire_conflict(&s, 1));
+    s.found[0] = BUS_WIRE_CANL; s.found[1] = BUS_WIRE_UNKNOWN;
+    CHECK(!bus_setup_wire_conflict(&s, 0) && !bus_setup_wire_conflict(&s, 1));
+    on(BUS_LINE_UART, BUS_LINE_OFF); s.found[0] = BUS_WIRE_CANH;
+    CHECK(!bus_setup_wire_conflict(&s, 0) && bus_setup_wire(&s, 0) == BUS_WIRE_UNKNOWN && !bus_setup_is_can(&s));
+    /* the decode trial: only one way round gives frames */
+    CHECK(bus_wire_from_decode(BUS_WIRE_MIN_FRAMES, 0) == BUS_WIRE_CANL);
+    CHECK(bus_wire_from_decode(0, BUS_WIRE_MIN_FRAMES) == BUS_WIRE_CANH);
+    CHECK(bus_wire_from_decode(0, 0) == BUS_WIRE_UNKNOWN);                                       /* no traffic */
+    CHECK(bus_wire_from_decode(BUS_WIRE_MIN_FRAMES, BUS_WIRE_MIN_FRAMES) == BUS_WIRE_UNKNOWN);   /* both: no answer */
+    CHECK(bus_wire_from_decode(BUS_WIRE_MIN_FRAMES - 1u, 0) == BUS_WIRE_UNKNOWN);                /* one is chance */
+
     on(BUS_LINE_CANL, BUS_LINE_OFF); s.rate = 3000000u;    /* no whole time quantum */
     CHECK(!ok() && strncmp(why, "CAN", 3) == 0);
 
@@ -71,7 +95,8 @@ int main(void)
     const char *w = "";
     bus_cfg_t manual = { .proto = BUS_PROTO_CAN, .ch = 1, .rate = BUS_RATE_DEFAULT, .inv = true, .data_bits = 8,
                          .spi_gap_ns = BUS_SPI_GAP_NS, .wave = true,
-                         .wave_sh = bus_cfg_wave_sh(BUS_PROTO_CAN, BUS_RATE_DEFAULT) };
+                         .wave_pre = BUS_WAVE_CAN_PRE,
+                         .wave_sh = bus_cfg_wave_sh(BUS_PROTO_CAN, BUS_RATE_DEFAULT, BUS_WAVE_CAN_PRE) };
     CHECK(ok());
     const unsigned na = bus_cfg_regs(&c, a, &w), nb = bus_cfg_regs(&manual, b, &w);
     CHECK(na > 0u && na == nb && memcmp(a, b, na * sizeof a[0]) == 0);

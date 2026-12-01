@@ -26,7 +26,7 @@ typedef enum { FAM_NONE = 0, FAM_CAN, FAM_UART, FAM_KLINE, FAM_SPI, FAM_I2C } fa
 static family_t family(uint8_t line)
 {
     switch (line) {
-    case BUS_LINE_CANL: case BUS_LINE_CANH: return FAM_CAN;
+    case BUS_LINE_CANL: case BUS_LINE_CANH: case BUS_LINE_CAN: return FAM_CAN;
     case BUS_LINE_UART:                      return FAM_UART;
     case BUS_LINE_KLINE:                     return FAM_KLINE;
     case BUS_LINE_SCK:  case BUS_LINE_SDATA: return FAM_SPI;
@@ -70,11 +70,18 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
     if (f0 != FAM_NONE && f1 != FAM_NONE && f0 != f1) { *why = "two buses at once"; return false; }
     switch (f0 != FAM_NONE ? f0 : f1) {
     case FAM_CAN: {
-        /* One decoder: CAN-L when a probe is on it (the other probe only shows its wire), else CAN-H inverted. */
-        const int l = probe_on(s, BUS_LINE_CANL);
+        /* One decoder: on CAN-L when a probe is on it (the other probe only shows its wire), else on CAN-H inverted;
+         * a "can" probe by the wire found on it */
+        int l = -1, h = -1;
+        for (unsigned i = 0; i < BUS_PROBES; i++) {
+            const bus_wire_t w = bus_setup_wire(s, i);
+            if (w == BUS_WIRE_CANL && l < 0) l = (int)i;
+            if (w == BUS_WIRE_CANH && h < 0) h = (int)i;
+        }
+        if (l < 0 && h < 0) { *why = "which CAN wire? (AUTO finds it)"; return false; }
         c->proto = BUS_PROTO_CAN;
-        c->ch = (uint8_t)(l >= 0 ? l : probe_on(s, BUS_LINE_CANH));
-        c->inv = s->line[c->ch] == BUS_LINE_CANH;
+        c->ch = (uint8_t)(l >= 0 ? l : h);
+        c->inv = l < 0;
         break;
     }
     case FAM_UART:
@@ -98,11 +105,36 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
         *why = "no probe on a bus"; return false;
     }
     c->wave = true;                                    /* the Bus page's trace */
-    c->wave_sh = bus_cfg_wave_sh(c->proto, c->rate);
+    c->wave_pre = bus_cfg_wave_pre(c->proto);
+    c->wave_sh = bus_cfg_wave_sh(c->proto, c->rate, c->wave_pre);
     bus_regw_t regs[BUS_CFG_REGS_MAX];
     const char *cfg_why = "";
     if (bus_cfg_regs(c, regs, &cfg_why) == 0u) { *why = cfg_why; return false; }
     return true;
+}
+
+bus_wire_t bus_setup_wire(const bus_setup_t *s, unsigned ch)
+{
+    if (ch >= BUS_PROBES) return BUS_WIRE_UNKNOWN;
+    switch (s->line[ch]) {
+    case BUS_LINE_CANL: return BUS_WIRE_CANL;
+    case BUS_LINE_CANH: return BUS_WIRE_CANH;
+    case BUS_LINE_CAN:  return (bus_wire_t)s->found[ch];
+    default:            return BUS_WIRE_UNKNOWN;
+    }
+}
+
+bool bus_setup_wire_conflict(const bus_setup_t *s, unsigned ch)
+{
+    if (ch >= BUS_PROBES || (s->line[ch] != BUS_LINE_CANL && s->line[ch] != BUS_LINE_CANH)) return false;
+    return s->found[ch] != BUS_WIRE_UNKNOWN && s->found[ch] != bus_setup_wire(s, ch);
+}
+
+bus_wire_t bus_wire_from_decode(uint32_t clean_as_is, uint32_t clean_inverted)
+{
+    const bool as_is = clean_as_is >= BUS_WIRE_MIN_FRAMES, inverted = clean_inverted >= BUS_WIRE_MIN_FRAMES;
+    if (as_is == inverted) return BUS_WIRE_UNKNOWN;
+    return as_is ? BUS_WIRE_CANL : BUS_WIRE_CANH;
 }
 
 _Static_assert(BUS_MERR_STUFF + FPGA_BUS_F_CAN_ACK == BUS_MERR_ACK, "bus.merr's kinds in flag order");

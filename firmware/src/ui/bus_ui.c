@@ -32,6 +32,8 @@
 
 /* the catalog's columns (font_small: hex digits ~7 px) */
 #define COL_ID_X               4u      /* "18DAF110x" */
+#define COL_FRAMES_L          70u      /* the frame count's cell starts here (the ID's ends: "18DAF110x") */
+#define COL_TITLE_FRAMES_L    50u      /* ... the title "frames" is wider than the counts, "ID" narrower */
 #define COL_FRAMES_R         102u      /* right edges */
 #define COL_PERIOD_R         138u
 #define COL_JITTER_R         166u
@@ -92,18 +94,18 @@ static void record_text(const bus_rec_t *r, char *out, size_t n)
 
 static uint16_t row_y(unsigned i) { return (uint16_t)(BUS_TOP_Y + i * BUS_ROW_H); }
 
-static void row_clear(unsigned i, uint16_t bg)
-{
-    lcd_fill_rect(0, row_y(i), LCD_WIDTH, BUS_ROW_H, bg);
-}
-
 /* Text into row i from x to x + w, over what was there (font_draw_string_box: nothing blanked first, so a row that
  * changes at every repaint does not flash); the row's margin left of x and its gap under the font in bg. */
-static void row_box(unsigned i, uint16_t x, uint16_t w, const char *text, uint16_t fg, uint16_t bg)
+static void row_box_al(unsigned i, uint16_t x, uint16_t w, const char *text, uint16_t fg, uint16_t bg, uint8_t align)
 {
     const uint16_t y = row_y(i);
-    font_draw_string_box(x, y, w, text, fg, bg, &font_small, FONT_ALIGN_LEFT);
+    font_draw_string_box(x, y, w, text, fg, bg, &font_small, align);
     lcd_fill_rect(x, (uint16_t)(y + font_small.height), w, (uint16_t)(BUS_ROW_H - font_small.height), bg);
+}
+
+static void row_box(unsigned i, uint16_t x, uint16_t w, const char *text, uint16_t fg, uint16_t bg)
+{
+    row_box_al(i, x, w, text, fg, bg, FONT_ALIGN_LEFT);
 }
 
 static void row_text(unsigned i, const char *text, uint16_t fg, uint16_t bg)
@@ -131,31 +133,38 @@ static uint32_t errs_of(const can_cat_entry_t *e)
     return n;
 }
 
+/* A catalog row in its columns, each a box painted over what was there (no blanking: the rows change at every
+ * repaint while IDs come). ID | frames | ms | +- | data bytes, the moved ones lit. */
+static void cat_cells(unsigned i, uint16_t frames_l, const char *id, const char *frames, const char *per,
+                      const char *jit, uint16_t id_fg, uint16_t fg, uint16_t fg2, uint16_t bg)
+{
+    lcd_fill_rect(0, row_y(i), COL_ID_X, BUS_ROW_H, bg);
+    row_box_al(i, COL_ID_X, (uint16_t)(frames_l - COL_ID_X), id, id_fg, bg, FONT_ALIGN_LEFT);
+    row_box_al(i, frames_l, (uint16_t)(COL_FRAMES_R - frames_l), frames, fg, bg, FONT_ALIGN_RIGHT);
+    row_box_al(i, COL_FRAMES_R, COL_PERIOD_R - COL_FRAMES_R, per, fg, bg, FONT_ALIGN_RIGHT);
+    row_box_al(i, COL_PERIOD_R, COL_JITTER_R - COL_PERIOD_R, jit, fg2, bg, FONT_ALIGN_RIGHT);
+    row_box_al(i, COL_JITTER_R, COL_DATA_X - COL_JITTER_R, "", fg, bg, FONT_ALIGN_LEFT);
+}
+
 static void cat_row(unsigned i, const can_cat_entry_t *e, bool selected, const theme_t *th)
 {
     const uint16_t bg = selected ? th->menu_selected_bg : th->background;
-    const uint16_t y = row_y(i);
-    char t[16];
-    row_clear(i, bg);
-    can_key_text(e->key, t, sizeof t);
-    font_draw_string(COL_ID_X, y, t, errs_of(e) ? th->warning : th->text_primary, bg, &font_small);
-    snprintf(t, sizeof t, "%lu", (unsigned long)e->frames);
-    font_draw_string_right(COL_FRAMES_R, y, t, th->text_primary, bg, &font_small);
-    if (e->periods) {
-        ms_text(can_cat_period(e), t, sizeof t);
-        font_draw_string_right(COL_PERIOD_R, y, t, th->text_primary, bg, &font_small);
-        ms_text(can_cat_jitter(e), t, sizeof t);
-        font_draw_string_right(COL_JITTER_R, y, t, th->text_secondary, bg, &font_small);
-    }
+    char id[16], fr[16], per[16] = "", jit[16] = "", t[8];
+    can_key_text(e->key, id, sizeof id);
+    snprintf(fr, sizeof fr, "%lu", (unsigned long)e->frames);
+    if (e->periods) { ms_text(can_cat_period(e), per, sizeof per); ms_text(can_cat_jitter(e), jit, sizeof jit); }
+    cat_cells(i, COL_FRAMES_L, id, fr, per, jit, errs_of(e) ? th->warning : th->text_primary, th->text_primary, th->text_secondary, bg);
     if (!e->has_data) {
-        font_draw_string(COL_DATA_X, y, e->rtr ? "remote" : "-", th->text_secondary, bg, &font_small);
+        row_box_al(i, COL_DATA_X, LCD_WIDTH - COL_DATA_X, e->rtr ? "remote" : "-", th->text_secondary, bg, FONT_ALIGN_LEFT);
         return;
     }
-    for (unsigned b = 0; b < e->ndata; b++) {
-        snprintf(t, sizeof t, "%02X", e->data[b]);
-        font_draw_string((uint16_t)(COL_DATA_X + b * COL_BYTE_W), y, t,
-                         e->changed[b] ? th->highlight : th->text_primary, bg, &font_small);
+    for (unsigned b = 0; b < FPGA_BUS_CAN_DATA_MAX; b++) {   /* every byte's cell, the ones past the data blank */
+        if (b < e->ndata) snprintf(t, sizeof t, "%02X", e->data[b]); else t[0] = '\0';
+        row_box_al(i, (uint16_t)(COL_DATA_X + b * COL_BYTE_W), COL_BYTE_W, t,
+                   b < e->ndata && e->changed[b] ? th->highlight : th->text_primary, bg, FONT_ALIGN_LEFT);
     }
+    const uint16_t end = (uint16_t)(COL_DATA_X + FPGA_BUS_CAN_DATA_MAX * COL_BYTE_W);
+    if (end < LCD_WIDTH) row_box_al(i, end, LCD_WIDTH - end, "", th->text_primary, bg, FONT_ALIGN_LEFT);
 }
 
 /* the catalog's rows: the trigger's ID kept in view */
@@ -168,7 +177,7 @@ static void catalog_rows(unsigned first_row, const bus_setup_t *s, const can_cat
         const uint32_t i = top + r;
         can_cat_entry_t e;
         if (i < h->n && fpga_bus_catalog_entry(i, &e)) cat_row(first_row + r, &e, (int)i == sel, th);
-        else row_clear(first_row + r, th->background);
+        else row_text(first_row + r, "", th->text_primary, th->background);
     }
 }
 
@@ -200,16 +209,12 @@ static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const cha
     }
     line(i++, v, s->match ? th->trigger : th->text_secondary, th);
 
-    row_clear(i, th->background);
-    const uint16_t y = row_y(i++);
-    font_draw_string(COL_ID_X, y, "ID", th->text_secondary, th->background, &font_small);
-    font_draw_string_right(COL_FRAMES_R, y, "frames", th->text_secondary, th->background, &font_small);
-    font_draw_string_right(COL_PERIOD_R, y, "ms", th->text_secondary, th->background, &font_small);
-    font_draw_string_right(COL_JITTER_R, y, "+-", th->text_secondary, th->background, &font_small);
-    font_draw_string(COL_DATA_X, y, "data (moved: lit)", th->text_secondary, th->background, &font_small);
+    cat_cells(i, COL_TITLE_FRAMES_L, "ID", "frames", "ms", "+-", th->text_secondary, th->text_secondary, th->text_secondary, th->background);
+    row_box_al(i, COL_DATA_X, LCD_WIDTH - COL_DATA_X, "data (moved: lit)", th->text_secondary, th->background, FONT_ALIGN_LEFT);
+    i++;
 
     if (have) catalog_rows(i, s, &h, th);
-    else for (unsigned r = 0; r < CAT_LIST_ROWS; r++) row_clear(i + r, th->background);
+    else for (unsigned r = 0; r < CAT_LIST_ROWS; r++) row_text(i + r, "", th->text_primary, th->background);
     i += CAT_LIST_ROWS;
 
     snprintf(v, sizeof v, "no ID (broken) %lu   full %lu   lost %lu   resyncs %lu",
@@ -265,6 +270,7 @@ static void status_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const 
 #define TR_CODE_PAD       2           /* codes above and below a line's own span */
 #define TR_CODE_SPAN_MIN  12          /* a quiet line: at least this many codes high (its noise stays small) */
 #define TR_DOT_STEP       4u          /* the threshold's dotted line: a dot every this many columns */
+#define TR_ERR_MARK_W     2u          /* the error bit's line through the traces */
 #define TR_STATE_PAD      4u          /* the run state's place at the right of the status line */
 #define TR_STATE_GAP      6u
 #define MV_PER_V          1000
@@ -288,8 +294,25 @@ static int32_t x_of(int32_t q, uint32_t k0, uint32_t span)
     return c < 0 ? 0 : (c > (int64_t)TR_W ? (int32_t)TR_W : (int32_t)c);
 }
 
-static void trace_lines(const bus_wave_t *w, uint32_t k0, uint32_t span, const theme_t *th)
+/* The converter drawn on top: CAN-H's (dominant up, as the bus is drawn in its standard), else CH1's; CAN-L below. */
+static unsigned top_converter(const bus_setup_t *s)
 {
+    const bus_wire_t w0 = bus_setup_wire(s, 0), w1 = bus_setup_wire(s, 1);
+    if (w0 == BUS_WIRE_CANH) return 0u;
+    if (w1 == BUS_WIRE_CANH || w0 == BUS_WIRE_CANL) return 1u;
+    return 0u;
+}
+
+/* A line's name at the left of its band: H / L when its CAN wire is known, else its probe's number. */
+static const char *line_tag(const bus_setup_t *s, unsigned c)
+{
+    const bus_wire_t w = bus_setup_wire(s, c);
+    return w == BUS_WIRE_CANH ? "H" : w == BUS_WIRE_CANL ? "L" : (c ? "2" : "1");
+}
+
+static void trace_lines(const bus_wave_t *w, const bus_setup_t *s, uint32_t k0, uint32_t span, const theme_t *th)
+{
+    const unsigned top_c = top_converter(s);
     int lo[2], hi[2];
     for (unsigned c = 0; c < 2u; c++) {
         lo[c] = 255; hi[c] = 0;
@@ -309,7 +332,7 @@ static void trace_lines(const bus_wave_t *w, uint32_t k0, uint32_t span, const t
         const uint32_t kp = ka > k0 ? ka - 1u : ka;               /* the previous sample: the line joined up */
         lcd_fill_rect((uint16_t)(TR_X0 + col), TR_TOP, 1, (uint16_t)(TR_BAND_Y - TR_TOP), th->background);   /* gaps too */
         for (unsigned c = 0; c < 2u; c++) {
-            const uint16_t top = (uint16_t)(TR_TOP + c * (TR_CH_H + TR_CH_GAP));
+            const uint16_t top = (uint16_t)(TR_TOP + (c == top_c ? 0u : TR_CH_H + TR_CH_GAP));
             const uint16_t x = (uint16_t)(TR_X0 + col);
             int mn = 255, mx = 0;
             for (uint32_t k = kp; k < kb && k < BUS_WAVE_N; k++) {
@@ -324,8 +347,9 @@ static void trace_lines(const bus_wave_t *w, uint32_t k0, uint32_t span, const t
             lcd_fill_rect(x, y_mx, 1, (uint16_t)(y_mn - y_mx + 1u), c ? th->ch2 : th->ch1);
         }
     }
-    font_draw_string(0, TR_TOP, "1", th->ch1, th->background, &font_small);
-    font_draw_string(0, (uint16_t)(TR_TOP + TR_CH_H + TR_CH_GAP), "2", th->ch2, th->background, &font_small);
+    for (unsigned c = 0; c < 2u; c++)                     /* each band named in its probe's colour */
+        font_draw_string_box(0, (uint16_t)(TR_TOP + (c == top_c ? 0u : TR_CH_H + TR_CH_GAP)), TR_X0, line_tag(s, c),
+                             c ? th->ch2 : th->ch1, th->background, &font_small, FONT_ALIGN_LEFT);
 }
 
 static uint16_t field_colour(uint8_t field, uint8_t byte, const theme_t *th)
@@ -430,6 +454,27 @@ static void band(const can_frame_t *f, const can_bits_t *b, const can_place_t *p
     band_fill(done, (int32_t)TR_W, th->background);
 }
 
+static const char *err_name(uint8_t kind)
+{
+    switch (kind) {
+    case FPGA_BUS_F_CAN_STUFF: return "stuff";
+    case FPGA_BUS_F_CAN_CRC:   return "CRC";
+    case FPGA_BUS_F_CAN_FORM:  return "form";
+    default:                   return "no ACK";
+    }
+}
+
+static void err_mark(can_err_mark_t em, uint32_t k0, uint32_t span, const theme_t *th)
+{
+    const int32_t x = x_of(em.at, k0, span);
+    if (x >= (int32_t)TR_W) return;
+    lcd_fill_rect((uint16_t)(TR_X0 + x), TR_TOP, TR_ERR_MARK_W, (uint16_t)(TR_BAND_Y - TR_TOP), th->warning);
+    const char *t = err_name(em.kind);
+    const uint16_t tw = (uint16_t)(font_string_width(t, &font_small) + 2u);
+    const uint16_t xl = (uint16_t)(TR_X0 + x + tw <= TR_X0 + TR_W ? TR_X0 + x : TR_X0 + TR_W - tw);
+    font_draw_string_box(xl, TR_BAND_Y, tw, t, th->background, th->warning, &font_small, FONT_ALIGN_CENTER);
+}
+
 /* volts of a code (x CAN_PHYS_CODE_Q) on probe c: the scope's calibration for the range it is on, 0 V where the
  * offset puts it (the bus core gives raw converter codes: the record's plus ADC_REC_OFFSET); false: no volts */
 static bool volts_mv(unsigned c, int32_t code_q, int32_t *mv)
@@ -463,12 +508,15 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
     int k = snprintf(v, sizeof v, "rec/dom ");
     int32_t dom_mv[2] = { 0, 0 };
     bool have[2] = { false, false };
-    for (unsigned c = 0; c < 2u; c++) {
+    const unsigned top_c = top_converter(s);
+    for (unsigned i = 0; i < 2u; i++) {                   /* in the trace's order: CAN-H first */
+        const unsigned c = i ? 1u - top_c : top_c;
         int32_t rmv, dmv;
         if (!ph->ok[c] || s->line[c] == BUS_LINE_OFF) continue;
+        const char *tag = line_tag(s, c);
         if (volts_mv(c, ph->rec_q[c], &rmv) && volts_mv(c, ph->dom_q[c], &dmv)) {
             mv_text(a, sizeof a, rmv); mv_text(b, sizeof b, dmv);
-            k += snprintf(v + k, sizeof v - (size_t)k, "CH%u %s/%s V  ", c + 1u, a, b);
+            k += snprintf(v + k, sizeof v - (size_t)k, tag[0] > '9' ? "%s(CH%u) %s/%s  " : "%.0sCH%u %s/%s  ", tag, c + 1u, a, b);
             dom_mv[c] = dmv; have[c] = true;
         } else {
             k += snprintf(v + k, sizeof v - (size_t)k, "CH%u %ld/%ld codes  ", c + 1u,
@@ -476,15 +524,26 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
         }
         if (k >= (int)sizeof v) break;
     }
-    const int lc = s->line[0] == BUS_LINE_CANL ? 0 : (s->line[1] == BUS_LINE_CANL ? 1 : -1);
-    const int hc = s->line[0] == BUS_LINE_CANH ? 0 : (s->line[1] == BUS_LINE_CANH ? 1 : -1);
+    const int lc = bus_setup_wire(s, 0) == BUS_WIRE_CANL ? 0 : (bus_setup_wire(s, 1) == BUS_WIRE_CANL ? 1 : -1);
+    const int hc = bus_setup_wire(s, 0) == BUS_WIRE_CANH ? 0 : (bus_setup_wire(s, 1) == BUS_WIRE_CANH ? 1 : -1);
     if (lc >= 0 && hc >= 0 && have[lc] && have[hc] && k < (int)sizeof v) {      /* the differential when dominant */
         mv_text(a, sizeof a, dom_mv[hc] - dom_mv[lc]);
         snprintf(v + k, sizeof v - (size_t)k, "diff %s V", a);
     }
     const bool fits = ph->ok[w->dec_ch];
     if (!fits) snprintf(v, sizeof v, "the line does not fit this frame (bus.rate? levels: AUTO)");
-    line(TR_PHYS_ROW, v, fits ? th->text_primary : th->warning, th);
+    bool warn = !fits;
+    const bool x0 = bus_setup_wire_conflict(s, 0), x1 = bus_setup_wire_conflict(s, 1);
+    if (x0 && x1) {                                       /* both set the other way round */
+        snprintf(v, sizeof v, "CH1 and CH2 are on the other wires: probes swapped? (or set them to can)");
+        warn = true;
+    } else if (x0 || x1) {                                /* one probe set to one wire and found on the other */
+        const unsigned c = x0 ? 0u : 1u;
+        snprintf(v, sizeof v, "CH%u is set %s but is on %s: probe on the wrong wire?", c + 1u,
+                 s->line[c] == BUS_LINE_CANL ? "CAN-L" : "CAN-H", s->found[c] == BUS_WIRE_CANH ? "CAN-H" : "CAN-L");
+        warn = true;
+    }
+    line(TR_PHYS_ROW, v, warn ? th->warning : th->text_primary, th);
 
     const uint32_t ns_per_sample = (uint32_t)(((uint64_t)NS_PER_S << w->sh) / FPGA_BUS_CLK_HZ);
     k = 0;
@@ -531,7 +590,7 @@ static int chosen_frame(const bus_wave_t *w)
 static void frame_list(const bus_wave_t *w, int chosen, bool fresh, const theme_t *th)
 {
     const unsigned row0 = TR_LIST_ROW;
-    const int64_t t_trig = bus_wave_time(w, (int32_t)BUS_WAVE_TRIG_I);
+    const int64_t t_trig = bus_wave_time(w, (int32_t)w->pre);
     int top = 0;
     if (chosen >= (int)TR_LIST_ROWS) top = chosen - (int)TR_LIST_ROWS + 1;
     for (unsigned r = 0; r < TR_LIST_ROWS; r++) {
@@ -598,9 +657,14 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         if (e > (int32_t)BUS_WAVE_N) e = (int32_t)BUS_WAVE_N;
         if (e - a >= 2) { k0 = (uint32_t)a; span = (uint32_t)(e - a); }
     }
-    trace_lines(w, k0, span, th);
+    trace_lines(w, s, k0, span, th);
     if (placed) band(&f, &work->bits, &work->place, k0, span, th);
     else band_fill(0, (int32_t)TR_W, th->background);
+    if (placed) {                                         /* the error at its bit: a line through the traces, its kind */
+        const can_err_mark_t em = can_bits_error(&f, &work->bits, &work->place, work->lv, BUS_WAVE_N,
+                                                 can_bits_bit_q(w, w->rate));
+        if (em.any) err_mark(em, k0, span, th);
+    }
     if (placed) {
         can_phys_t ph;
         can_phys_measure(w, &work->bits, &work->place, &ph);
@@ -609,7 +673,7 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         line(TR_PHYS_ROW, w->forced ? "forced: the line as it is (nothing triggered)"
                                                                          : "no CAN frame in this waveform",
              th->text_secondary, th);
-        row_clear(TR_PHYS_ROW + 1u, th->background);
+        row_text(TR_PHYS_ROW + 1u, "", th->text_primary, th->background);
     }
     frame_list(w, ci, w->trig_gen == wi.trig_gen, th);
     fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);

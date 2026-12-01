@@ -38,7 +38,12 @@ static uint8_t uart_cfg_bits(const bus_cfg_t *c)
 _Static_assert(FPGA_BUS_REG_CAN_M_IDM == FPGA_BUS_REG_CAN_M_ID + BUS_MATCH_ID_BYTES &&
                FPGA_BUS_REG_CAN_M_DM == FPGA_BUS_REG_CAN_M_D + FPGA_BUS_CAN_DATA_MAX, "the match registers' layout (bus_pkg)");
 
-uint8_t bus_cfg_wave_sh(bus_proto_t proto, uint32_t rate)
+uint16_t bus_cfg_wave_pre(bus_proto_t proto)
+{
+    return proto == BUS_PROTO_CAN ? BUS_WAVE_CAN_PRE : BUS_WAVE_PRE_RESET;
+}
+
+uint8_t bus_cfg_wave_sh(bus_proto_t proto, uint32_t rate, uint16_t pre)
 {
     uint32_t bits;
     switch (proto) {
@@ -49,7 +54,7 @@ uint8_t bus_cfg_wave_sh(bus_proto_t proto, uint32_t rate)
     if (rate == 0u) return FPGA_BUS_RST_WAVE_SH;
     const uint64_t need = ((uint64_t)bits * FPGA_BUS_CLK_HZ + rate - 1u) / rate;     /* clocks before the trigger */
     uint8_t sh = 0;
-    while (sh < BUS_WAVE_SH_MAX && ((uint64_t)(FPGA_BUS_WAVE_PRE_LAST + 1u) << sh) < need) sh++;
+    while (sh < BUS_WAVE_SH_MAX && ((uint64_t)pre << sh) < need) sh++;
     return sh;
 }
 
@@ -137,7 +142,11 @@ unsigned bus_cfg_regs(const bus_cfg_t *c, bus_regw_t *out, const char **why)
     W(FPGA_BUS_REG_FE_INV, c->inv ? (1u << c->ch) : 0u);
     if (c->wave) {
         if (c->wave_sh > BUS_WAVE_SH_MAX) { *why = "waveform sample period out of range"; return 0; }
+        if (c->wave_pre > BUS_WAVE_PRE_MAX || (c->wave_pre & ((1u << FPGA_BUS_WAVE_PRE_STEP_SH) - 1u))) {
+            *why = "waveform trigger position out of range"; return 0;
+        }
         W(FPGA_BUS_REG_WAVE_SH, c->wave_sh);
+        W(FPGA_BUS_REG_WAVE_PRE, c->wave_pre >> FPGA_BUS_WAVE_PRE_STEP_SH);
         en |= 1u << FPGA_BUS_EN_WAVE;
     }
     W(FPGA_BUS_REG_EN, en);                                      /* the decoder on last */

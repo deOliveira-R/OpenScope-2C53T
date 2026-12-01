@@ -82,19 +82,20 @@ static void refused(void)
  * before the enable, EN_WAVE in it, only when asked. */
 static void wave(void)
 {
-    const uint32_t pre = FPGA_BUS_WAVE_PRE_LAST + 1u;
+    const uint32_t pre = bus_cfg_wave_pre(BUS_PROTO_CAN);
+    CHECK(pre == BUS_WAVE_CAN_PRE && bus_cfg_wave_pre(BUS_PROTO_UART) == BUS_WAVE_PRE_RESET && BUS_WAVE_PRE_RESET == 512u);
     const uint32_t rates[] = { 125000u, 250000u, 500000u, 1000000u };
     for (unsigned i = 0; i < sizeof rates / sizeof rates[0]; i++) {
-        const uint8_t sh = bus_cfg_wave_sh(BUS_PROTO_CAN, rates[i]);
+        const uint8_t sh = bus_cfg_wave_sh(BUS_PROTO_CAN, rates[i], (uint16_t)pre);
         const uint64_t need = (uint64_t)BUS_WAVE_CAN_BITS * FPGA_BUS_CLK_HZ / rates[i];
         CHECK(((uint64_t)pre << sh) >= need);                            /* holds the frame */
         CHECK(sh == 0u || ((uint64_t)pre << (sh - 1u)) < need);          /* ... and no longer than it needs */
     }
-    CHECK(bus_cfg_wave_sh(BUS_PROTO_CAN, 500000u) == 6u);                /* 512 ns, ~4 samples a bit (unit, 2026-11-30) */
-    CHECK(bus_cfg_wave_sh(BUS_PROTO_UART, 9600u) == 10u);                /* 40 bits = 4.17 ms; 512 << 10 clocks = 4.19 ms */
-    CHECK(bus_cfg_wave_sh(BUS_PROTO_UART, BUS_RATE_MIN_TEST) == BUS_WAVE_SH_MAX);   /* the longest there is */
-    CHECK(bus_cfg_wave_sh(BUS_PROTO_SPI, 0u) == FPGA_BUS_RST_WAVE_SH);
-    CHECK(bus_cfg_wave_sh(BUS_PROTO_CAN, 0u) == FPGA_BUS_RST_WAVE_SH);
+    CHECK(bus_cfg_wave_sh(BUS_PROTO_CAN, 500000u, BUS_WAVE_CAN_PRE) == 6u);   /* 512 ns, ~4 a bit: 960 samples hold 245 bits */
+    CHECK(bus_cfg_wave_sh(BUS_PROTO_UART, 9600u, BUS_WAVE_PRE_RESET) == 10u); /* 40 bits = 4.17 ms; 512 << 10 = 4.19 ms */
+    CHECK(bus_cfg_wave_sh(BUS_PROTO_UART, BUS_RATE_MIN_TEST, BUS_WAVE_PRE_RESET) == BUS_WAVE_SH_MAX);   /* the longest */
+    CHECK(bus_cfg_wave_sh(BUS_PROTO_SPI, 0u, BUS_WAVE_PRE_RESET) == FPGA_BUS_RST_WAVE_SH);
+    CHECK(bus_cfg_wave_sh(BUS_PROTO_CAN, 0u, BUS_WAVE_CAN_PRE) == FPGA_BUS_RST_WAVE_SH);
 
     bus_cfg_t c;
     memset(&c, 0, sizeof c); c.proto = BUS_PROTO_CAN; c.rate = 500000u;
@@ -102,11 +103,16 @@ static void wave(void)
     const char *why;
     unsigned n = bus_cfg_regs(&c, w, &why);
     CHECK(n > 0u && last_val(w, n, FPGA_BUS_REG_WAVE_SH) < 0 && !(w[n - 1].val & (1u << FPGA_BUS_EN_WAVE)));
-    c.wave = true; c.wave_sh = 6u;
+    c.wave = true; c.wave_sh = 6u; c.wave_pre = BUS_WAVE_CAN_PRE;
     n = bus_cfg_regs(&c, w, &why);
     CHECK(n > 0u && last_val(w, n, FPGA_BUS_REG_WAVE_SH) == 6 && w[n - 1].reg == FPGA_BUS_REG_EN &&
           (w[n - 1].val & (1u << FPGA_BUS_EN_WAVE)) && (w[n - 1].val & (1u << FPGA_BUS_EN_CAN)));
-    c.wave_sh = BUS_WAVE_SH_MAX + 1u;
+    CHECK(last_val(w, n, FPGA_BUS_REG_WAVE_PRE) == (int)(BUS_WAVE_CAN_PRE >> FPGA_BUS_WAVE_PRE_STEP_SH));
+    c.wave_pre = BUS_WAVE_CAN_PRE + 1u;                                  /* not on the register's step */
+    CHECK(bus_cfg_regs(&c, w, &why) == 0u);
+    c.wave_pre = BUS_WAVE_PRE_MAX + (1u << FPGA_BUS_WAVE_PRE_STEP_SH);  /* past its 8 bits */
+    CHECK(bus_cfg_regs(&c, w, &why) == 0u);
+    c.wave_pre = BUS_WAVE_CAN_PRE; c.wave_sh = BUS_WAVE_SH_MAX + 1u;
     CHECK(bus_cfg_regs(&c, w, &why) == 0u);
 }
 

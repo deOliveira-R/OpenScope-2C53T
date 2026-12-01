@@ -47,6 +47,8 @@
 #include "dfu_boot.h"
 #include "flash_regions.h"
 #include "fpga_bus.h"       /* the Bus posture: the bus core, its ring */
+#include "bus_setup.h"      /* ... the wires found */
+#include "../ui/bus_auto.h" /* ... set up from the lines at entry */
 #include "scope_frontend.h" /* ... and the converter routing it owns */
 #include "shared_mem.h"     /* ... in the shared pool */
 #include "scope_apply.h"    /* ... which the scope's views lend and take back */
@@ -371,7 +373,16 @@ static bool bus_posture_enter(void)
     bus_pool_t *const pool = (bus_pool_t *)shared_mem_acquire(SHMEM_OWNER_BUS);
     if (fpga_bus_enter(&why) && fpga_bus_attach(pool, &why)) {
         fpga_set_channel_mask(FE_ROUTE_BOTH);
+        /* the wires found last time may not be the probes' now: forgotten; then what is missing, from the lines */
+        for (unsigned ch = 0; ch < BUS_PROBES; ch++) bus_setup.found[ch] = BUS_WIRE_UNKNOWN;
         (void)model_bus_apply();
+        char msg[96];
+        (void)bus_auto(false, msg, sizeof msg);
+        if (msg[0]) {
+            char pop[104];
+            snprintf(pop, sizeof pop, "Bus:%s", msg);
+            scope_show_popup(pop);
+        }
         return true;
     }
     const char *exit_why = "";

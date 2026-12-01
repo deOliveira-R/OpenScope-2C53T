@@ -18,7 +18,7 @@
 
 #define HW model_hw()
 
-_Static_assert(BUS_LINE_COUNT == 9, "bus.ch1 / bus.ch2 0..8 (model_table.h)");
+_Static_assert(BUS_LINE_COUNT == 10, "bus.ch1 / bus.ch2 0..9 (model_table.h)");
 _Static_assert(BUS_RATE_MIN == 100u && BUS_RATE_MAX == 3000000u && BUS_RATE_DEFAULT == 500000u,
                "bus.rate range and default (model_table.h)");
 _Static_assert(BUS_BITS_MIN == 7u && BUS_BITS_MAX == 8u, "bus.bits 7..8, default 8 (model_table.h)");
@@ -27,7 +27,7 @@ _Static_assert(BUS_PARITY_NONE == 0 && BUS_PARITY_EVEN == 2, "bus.parity none/od
 _Static_assert(FPGA_BUS_RST_TH_LO == 96u && FPGA_BUS_RST_TH_HI == 160u,
                "bus.loN / bus.hiN defaults = the bus core's reset thresholds (model_table.h)");
 
-const char *const lbl_bus_line[BUS_LINE_COUNT] = { "off", "canl", "canh", "uart", "kline", "sck", "sdata", "scl", "sda" };
+const char *const lbl_bus_line[BUS_LINE_COUNT] = { "off", "canl", "canh", "uart", "kline", "sck", "sdata", "scl", "sda", "can" };
 const char *const lbl_bus_parity[BUS_PARITY_EVEN + 1] = { "none", "odd", "even" };
 const char *const lbl_bus_merr[BUS_MERR_COUNT] = { "any", "clean", "error", "stuff", "crc", "form", "ack" };
 const char *const lbl_bus_capture[BUS_CAPTURE_COUNT] = { "run", "single", "stop" };

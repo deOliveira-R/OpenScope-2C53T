@@ -27,6 +27,7 @@
 #include "siggen_screen.h"
 #include "siggen_edit.h"
 #include "bus_screen.h"
+#include "bus_auto.h"
 #include "fpga_bus.h"
 #include "meter_screen.h"
 #include "scope_screen.h"
@@ -78,7 +79,8 @@ uint32_t fpga_bus_catalog_seq(void)               { return 0u; }
 bool fpga_bus_mark(uint8_t source, uint16_t *num, const char **why) { (void)source; (void)num; (void)why; return false; }
 uint16_t fpga_bus_marks(void)                     { return 0u; }
 bool fpga_bus_level(uint8_t ch, bus_level_t *out, const char **why) { (void)ch; (void)out; (void)why; return false; }
-void fpga_bus_wave_info(fpga_bus_wave_info_t *out) { memset(out, 0, sizeof *out); }void settings_ui_draw_list(uint8_t row)           { (void)row; g_fw_paints++; }
+void fpga_bus_wave_info(fpga_bus_wave_info_t *out) { memset(out, 0, sizeof *out); }
+bool bus_auto(bool all, char *msg, size_t n)      { (void)all; if (n) msg[0] = '\0'; return true; }void settings_ui_draw_list(uint8_t row)           { (void)row; g_fw_paints++; }
 void settings_ui_draw_reset_question(uint8_t row) { (void)row; g_fw_paints++; }
 void settings_ui_draw_sound(uint8_t sub)          { (void)sub; g_fw_paints++; }
 void settings_ui_draw_about(void)                 { g_fw_paints++; }

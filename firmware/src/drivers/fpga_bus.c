@@ -54,6 +54,7 @@ static volatile bool wave_armed;              /* REG_WAVE_TRIG holds wave_trig (
 static volatile bool single_done;             /* BUS_CAPTURE_SINGLE: its waveform came */
 static bool wave_cfg;                         /* the configuration keeps a waveform (bus_cfg_t wave) */
 static uint8_t wave_sh, wave_trig = 1u << FPGA_BUS_WTRIG_REC;
+static uint16_t wave_pre = BUS_WAVE_PRE_RESET;   /* asked for; the core keeps its reset without the capability */
 static bool wave_auto;                        /* no waveform since the trigger was armed: one forced is allowed */
 static TickType_t wave_t_arm, wave_t_take;
 static uint8_t dec_ch, fe_inv;                /* the decoder's converter and the front end's inversion */
@@ -77,7 +78,7 @@ static unsigned match_n;
 
 /* ---- requests from the caller's task, taken by the acquisition task */
 typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP, REQ_ATTACH, REQ_DETACH, REQ_MATCH, REQ_CAT_CLEAR,
-               REQ_MARK, REQ_CAPTURE } req_kind_t;
+               REQ_MARK, REQ_CAPTURE, REQ_PROBE } req_kind_t;
 static volatile req_kind_t req;
 static volatile bool req_ok;
 static uint8_t req_ch;
@@ -91,7 +92,16 @@ static unsigned req_match_n;
 static uint8_t req_wave_trig, req_capture;
 static bool req_wave_cfg;
 static uint8_t req_wave_sh, req_dec_ch, req_fe_inv;
+static uint16_t req_wave_pre;
 static uint32_t req_dec_rate;
+static uint8_t req_probe_ch, req_probe_lo, req_probe_hi;
+static bus_regw_t req_probe_regs[2][BUS_CFG_REGS_MAX];   /* [0] as it is, [1] inverted: built by the caller */
+static unsigned req_probe_n[2];
+static fpga_bus_probe_t req_probe;
+
+/* ---- a CAN probe decoded both ways round (fpga_bus_can_probe): while it runs, records are only counted */
+static volatile bool probing;
+static uint32_t probe_clean, probe_total;
 
 /* ---------------------------------------------------------------- SPI frames (acquisition task) */
 static void reg_write(uint8_t reg, uint8_t val)
@@ -189,6 +199,15 @@ static bool ring_reset(bool open)
 static void sink(void *ctx, const bus_rec_t *r)
 {
     (void)ctx;
+    if (probing) {                             /* a trial decode: counted, never a record anyone sees */
+        can_frame_t f;
+        if (can_frame_from_rec(r, &f)) {
+            probe_total++;
+            if (f.id_sure) probe_clean++;     /* its CRC came and was right: an error after it (a form error in EOF on
+                                                 a line whose recessive level steps after the ACK) does not undo that */
+        }
+        return;
+    }
     last_seq++;
     __DMB();
     last_rec = *r;
@@ -282,6 +301,7 @@ static void wave_take(uint32_t wts)
     int64_t now;
     w->t_last = est_now(&now) ? now + (int32_t)(wts - (uint32_t)now) : (int64_t)wts;
     w->sh = wave_sh;
+    w->pre = (caps & FPGA_BUS_CAP_WAVE_PRE_NWHOLE) ? wave_pre : BUS_WAVE_PRE_RESET;
     w->forced = (s1 & FPGA_BUS_SEAM_FORCED) != 0u;
     memcpy(w->th_lo, th_lo, sizeof w->th_lo);
     memcpy(w->th_hi, th_hi, sizeof w->th_hi);
@@ -384,7 +404,8 @@ static void poll(void)
     if (parser.bad_words != bad0) {            /* a word no record starts with: out of step with the FIFO */
         st.bad_words += parser.bad_words - bad0;
         st.desyncs++;
-        apply();                               /* decoders off, FIFO dropped, parser reset, decoder on again */
+        if (probing) { op(FPGA_BUS_OP_FIFO_DROP); bus_rec_resync(&parser); }   /* a trial: on, as it is */
+        else apply();                          /* decoders off, FIFO dropped, parser reset, decoder on again */
     }
 }
 
@@ -414,6 +435,45 @@ static bool level(uint8_t ch, bus_level_t *out)
     if (st.running) apply();
     *out = held ? bus_level_from_hist(level_hist) : (bus_level_t){ false, 0u, 0u, 0u, 0u };
     return held && out->ok;
+}
+
+/* One trial: CAN on converter ch at the probe's rate and thresholds, inverted or not, until BUS_WIRE_MIN_FRAMES
+ * clean frames or FPGA_BUS_PROBE_MS; the clean and all CAN frames it decoded. */
+static void probe_one(unsigned inv, uint32_t *clean, uint32_t *total)
+{
+    const bus_regw_t *const regs = req_probe_regs[inv];
+    const unsigned n = req_probe_n[inv];
+    *clean = *total = 0;
+    if (n == 0u) return;
+    reg_write(FPGA_BUS_REG_EN, 0);
+    reg_write(req_probe_ch ? FPGA_BUS_REG_TH_HI_B : FPGA_BUS_REG_TH_HI_A, req_probe_hi);
+    reg_write(req_probe_ch ? FPGA_BUS_REG_TH_LO_B : FPGA_BUS_REG_TH_LO_A, req_probe_lo);
+    op(FPGA_BUS_OP_FIFO_DROP);
+    bus_rec_resync(&parser);
+    probe_clean = probe_total = 0;
+    for (unsigned i = 0; i < n; i++) reg_write(regs[i].reg, regs[i].val);
+    for (uint32_t t = 0; t < FPGA_BUS_PROBE_MS && probe_clean < BUS_WIRE_MIN_FRAMES; t += FPGA_BUS_POLL_MS) {
+        poll();
+        vTaskDelay(pdMS_TO_TICKS(FPGA_BUS_POLL_MS));
+    }
+    reg_write(FPGA_BUS_REG_EN, 0);
+    *clean = probe_clean; *total = probe_total;
+}
+
+/* Both ways round, then the decoder that was running (thresholds included) again. */
+static void probe(void)
+{
+    probing = true;
+    probe_one(0u, &req_probe.clean[0], &req_probe.total[0]);
+    probe_one(1u, &req_probe.clean[1], &req_probe.total[1]);
+    op(FPGA_BUS_OP_FIFO_DROP);
+    bus_rec_resync(&parser);
+    probing = false;
+    if (st.running) apply();
+    else {
+        reg_write(FPGA_BUS_REG_TH_HI_A, th_hi[0]); reg_write(FPGA_BUS_REG_TH_LO_A, th_lo[0]);
+        reg_write(FPGA_BUS_REG_TH_HI_B, th_hi[1]); reg_write(FPGA_BUS_REG_TH_LO_B, th_lo[1]);
+    }
 }
 
 /* Take the loaded bus core as this driver's: its FIFO depth and tag, an empty ring and parser, no configuration.
@@ -448,13 +508,15 @@ void fpga_bus_service(void)
     case REQ_APPLY:
         memcpy(cfg_regs, req_regs, sizeof cfg_regs); cfg_n = req_n;
         memcpy(th_lo, req_th_lo, sizeof th_lo); memcpy(th_hi, req_th_hi, sizeof th_hi);
-        wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; dec_ch = req_dec_ch; fe_inv = req_fe_inv; dec_rate = req_dec_rate;
+        wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; wave_pre = req_wave_pre; dec_ch = req_dec_ch; fe_inv = req_fe_inv; dec_rate = req_dec_rate;
         trig_gen++;
         apply(); req_ok = true; req = REQ_NONE; break;
     case REQ_LEVEL:
         req_ok = level(req_ch, &req_level); req = REQ_NONE; break;
     case REQ_STOP:
         stop(); req_ok = true; req = REQ_NONE; break;
+    case REQ_PROBE:
+        probe(); req_ok = true; req = REQ_NONE; break;
     case REQ_ATTACH:                           /* the ring was NULL: no reader can be inside it */
         cat_begin(); can_catalog_clear(&req_pool->catalog); cat_end();
         ring_load = fboot.core_loads; ring = req_pool->ring; cat = &req_pool->catalog;
@@ -557,7 +619,7 @@ bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t lo[2], const uint8_t
     if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
     req_n = bus_cfg_regs(cfg, req_regs, why);
     if (req_n == 0u) return false;
-    req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_dec_ch = cfg->ch; req_dec_rate = cfg->rate;
+    req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_wave_pre = cfg->wave_pre; req_dec_ch = cfg->ch; req_dec_rate = cfg->rate;
     req_fe_inv = cfg->inv ? (uint8_t)(1u << cfg->ch) : 0u;
     for (unsigned c = 0; c < 2u; c++) {
         if (lo[c] >= hi[c]) { *why = "a threshold pair must have lo < hi"; return false; }
@@ -709,6 +771,24 @@ bool fpga_bus_match(const bus_match_t *m, const char **why)
     req_match_n = bus_cfg_match_regs(m, req_match);
     req_wave_trig = m->wave_trig;
     return post(REQ_MATCH, why);
+}
+
+bool fpga_bus_can_probe(uint8_t ch, uint32_t rate, uint8_t lo, uint8_t hi, fpga_bus_probe_t *out, const char **why)
+{
+    const char *dummy; if (!why) why = &dummy;
+    if (ch > 1u || lo >= hi) { *why = "converter A or B, lo < hi"; return false; }
+    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    for (unsigned inv = 0; inv < 2u; inv++) {       /* the trial decoders' writes, here: the acquisition task only writes */
+        bus_cfg_t c;
+        memset(&c, 0, sizeof c);
+        c.proto = BUS_PROTO_CAN; c.ch = ch; c.rate = rate; c.inv = inv != 0u;
+        req_probe_n[inv] = bus_cfg_regs(&c, req_probe_regs[inv], why);
+        if (req_probe_n[inv] == 0u) return false;
+    }
+    req_probe_ch = ch; req_probe_lo = lo; req_probe_hi = hi;
+    const bool ok = post(REQ_PROBE, why);
+    *out = req_probe;
+    return ok;
 }
 
 bool fpga_bus_capture(uint8_t mode, const char **why)

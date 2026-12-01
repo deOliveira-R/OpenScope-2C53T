@@ -11,6 +11,8 @@
  *   bus mark           an event mark into the records (BUS_REC_MARK; the OK key on the Bus page does the same)
  *   bus stat           the driver's counters
  *   bus cat [clear]    the CAN catalog, one ID a line (dsp/can_catalog.h); clear empties it
+ *   bus probe 1|2      decode CAN on CH1|CH2 both ways round (the wire test of AUTO and Bus entry): the frames each
+ *                      way gave, and the wire that makes
  *   bus wave [raw]     the newest waveform (dsp/bus_wave.h): its time, the records with it and, for each CAN frame,
  *                      its SOF placed on the samples and the line's nearest edge into dominant; raw: its records
  *                      as `bus read` prints them, and every sample (A B, hex, oldest first)
@@ -149,7 +151,7 @@ void cmd_bus(const char *args)
     char *p = buf;
     const char *c = tok(&p);
     const char *why = "";
-    if (!c) { usb_send_str("Usage: bus level 1|2 | read [N]|stop | mark | stat | cat [clear] | wave [raw]   (settings: set bus.*)\r\n"); return; }
+    if (!c) { usb_send_str("Usage: bus level 1|2 | read [N]|stop | mark | stat | cat [clear] | wave [raw] | probe 1|2   (settings: set bus.*)\r\n"); return; }
     if (!strcmp(c, "cat")) {
         const char *t = tok(&p);
         if (!t) { print_catalog(); return; }
@@ -170,6 +172,21 @@ void cmd_bus(const char *args)
                          (unsigned long)s.max_words, (unsigned long)s.max_poll_us, (unsigned long)s.lost,
                          (unsigned long)s.ring_overflow, (unsigned long)s.no_ring, (unsigned long)s.bad_words,
                          (unsigned long)s.desyncs, (unsigned long)s.bad_counts);
+        return;
+    }
+    if (!strcmp(c, "probe")) {                  /* which way round a CAN probe decodes (the AUTO key's wire test) */
+        const char *t = tok(&p);
+        if (!t || (strcmp(t, "1") && strcmp(t, "2"))) { usb_send_str("Usage: bus probe 1|2\r\n"); return; }
+        const uint8_t ch = (uint8_t)(t[0] - '1');
+        fpga_bus_probe_t pr;
+        if (!fpga_bus_can_probe(ch, bus_setup.rate, bus_setup.th_lo[ch], bus_setup.th_hi[ch], &pr, &why)) {
+            usb_debug_printf("bus: err probe: %s\r\n", why); return;
+        }
+        static const char *const wn[] = { "unknown", "CAN-L", "CAN-H" };
+        usb_debug_printf("bus: probe CH%u at %lu..%u..%u: as it is %lu clean of %lu, inverted %lu clean of %lu: %s\r\n",
+                         ch + 1u, (unsigned long)bus_setup.rate, bus_setup.th_lo[ch], bus_setup.th_hi[ch],
+                         (unsigned long)pr.clean[0], (unsigned long)pr.total[0], (unsigned long)pr.clean[1],
+                         (unsigned long)pr.total[1], wn[bus_wire_from_decode(pr.clean[0], pr.clean[1])]);
         return;
     }
     if (!strcmp(c, "wave")) {
@@ -214,6 +231,6 @@ void cmd_bus(const char *args)
         if (set_thresholds(ch, lv.th_lo, lv.th_hi)) usb_debug_printf("bus: ok bus.lo%u bus.hi%u set\r\n", ch + 1u, ch + 1u);
         return;
     }
-    usb_send_str("bus: err unknown subcommand (bus level|read|mark|stat|cat|wave; settings: set bus.*)\r\n");
+    usb_send_str("bus: err unknown subcommand (bus level|read|mark|stat|cat|wave|probe; settings: set bus.*)\r\n");
 }
 #endif /* FEATURE_BENCHSHELL */

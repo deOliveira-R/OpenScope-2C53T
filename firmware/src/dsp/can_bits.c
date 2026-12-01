@@ -76,8 +76,15 @@ void can_bits_build(const can_frame_t *f, can_bits_t *out)
     if (!PAST(FPGA_BUS_CF_ACK)) return;
     put(&s, 1u, FPGA_BUS_CF_ACK_DEL, 0u);
     if (!PAST(FPGA_BUS_CF_ACK_DEL)) return;
+    /* a CRC error: the receivers' error flag starts at the first EOF bit, so no EOF is built over it */
+    if (f->errs & (1u << FPGA_BUS_F_CAN_CRC)) return;
     for (unsigned i = 0; i < CAN_BITS_EOF_W; i++) put(&s, 1u, FPGA_BUS_CF_EOF, 0u);
 #undef PAST
+}
+
+int32_t can_bits_bit_q(const bus_wave_t *w, uint32_t rate)
+{
+    return rate ? (int32_t)((int64_t)FPGA_BUS_CLK_HZ * CAN_BITS_Q / ((int64_t)rate << w->sh)) : 0;
 }
 
 bool can_bits_on_wave(const bus_wave_t *w, const uint8_t *lv, const bus_rec_t *r, uint32_t rate, can_frame_t *f,
@@ -88,12 +95,45 @@ bool can_bits_on_wave(const bus_wave_t *w, const uint8_t *lv, const bus_rec_t *r
     const int64_t per = (int64_t)1 << w->sh;
     const int64_t from_first = r->ts_ext - CAN_SOF_TS_LAG_CLKS - bus_wave_time(w, 0);
     const int32_t sof = (int32_t)(from_first * CAN_BITS_Q / per);
-    const int32_t bit = (int32_t)((int64_t)FPGA_BUS_CLK_HZ * CAN_BITS_Q / ((int64_t)rate << w->sh));
-    can_bits_place(lv, BUS_WAVE_N, sof, bit, b, p);
+    can_bits_place(lv, BUS_WAVE_N, sof, can_bits_bit_q(w, rate), b, p);
     return true;
 }
 
 static int32_t abs_i32(int32_t x) { return x < 0 ? -x : x; }
+
+can_err_mark_t can_bits_error(const can_frame_t *f, const can_bits_t *b, const can_place_t *p, const uint8_t *lv,
+                              uint32_t n, int32_t bit)
+{
+    can_err_mark_t m = { false, 0u, 0 };
+    if (b->n == 0u || f->errs == 0u) return m;
+    m.any = true;
+    if (f->errs & (1u << FPGA_BUS_F_CAN_STUFF)) {
+        m.kind = FPGA_BUS_F_CAN_STUFF;
+        /* the bits from the SOF at their places, then on at one bit time: the first run of six equal levels */
+        uint8_t last = 2u, run = 0u;
+        int32_t pos = p->start[0];
+        for (uint32_t i = 0; i < (uint32_t)b->n + CAN_BITS_MAX; i++) {
+            pos = i < b->n ? p->start[i] : pos + bit;
+            const int32_t k = (pos + bit / 2) / CAN_BITS_Q;
+            if (k < 0) continue;
+            if ((uint32_t)k >= n) break;
+            run = lv[k] == last ? (uint8_t)(run + 1u) : 1u;
+            last = lv[k];
+            if (run == CAN_BITS_STUFF_ERR_RUN) { m.at = pos; return m; }
+        }
+        m.at = p->end;                                   /* not on the line (off the samples) */
+        return m;
+    }
+    if (f->errs & ((1u << FPGA_BUS_F_CAN_CRC) | (1u << FPGA_BUS_F_CAN_FORM))) {
+        m.kind = (f->errs & (1u << FPGA_BUS_F_CAN_CRC)) ? FPGA_BUS_F_CAN_CRC : FPGA_BUS_F_CAN_FORM;
+        m.at = p->first_bad < b->n ? p->start[p->first_bad] : p->end;
+        return m;
+    }
+    m.kind = FPGA_BUS_F_CAN_ACK;                         /* only the ACK: the slot nobody pulled dominant */
+    m.at = p->end;
+    for (uint8_t i = 0; i < b->n; i++) if (b->b[i].field == FPGA_BUS_CF_ACK) { m.at = p->start[i]; break; }
+    return m;
+}
 
 void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_t *p, can_phys_t *out)
 {

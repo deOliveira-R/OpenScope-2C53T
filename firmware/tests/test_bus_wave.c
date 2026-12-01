@@ -21,8 +21,6 @@ static void index_time(void)
         CHECK(bus_wave_index(&w, t - 1) == k);                   /* just before it: the first at or after is it */
         CHECK(bus_wave_index(&w, t + 1) == k + 1);               /* just after it: the next */
     }
-    /* the trigger's sample: POST_LAST + 1 samples before the newest, as the bus core's bench places it */
-    CHECK(BUS_WAVE_TRIG_I == BUS_WAVE_N - 1u - (FPGA_BUS_WAVE_POST_LAST + 1u) && BUS_WAVE_TRIG_I == 512u);
     w.sh = 0;                                                    /* one clock a sample */
     CHECK(bus_wave_index(&w, w.t_last - 5) == (int32_t)BUS_WAVE_N - 1 - 5);
     CHECK(bus_wave_index(&w, w.t_last + 7) == (int32_t)BUS_WAVE_N - 1 + 7);

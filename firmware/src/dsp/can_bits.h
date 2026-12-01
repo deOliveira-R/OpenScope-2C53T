@@ -65,6 +65,22 @@ typedef struct {
  * (1/CAN_BITS_Q sample). */
 void can_bits_place(const uint8_t *lv, uint32_t n, int32_t sof, int32_t bit, const can_bits_t *b, can_place_t *out);
 
+/* Where a frame's error is on the line, by its kind (the record's flags, F_CAN_*; the first that is set of stuff,
+ * CRC, form, ACK: a CRC error also sets ACK and form, its cause is the CRC):
+ *   stuff: the sixth equal bit in a row, read on the line at the bits' places (past what was built, one bit time on);
+ *   CRC:   the first bit the line disagrees with (a CRC bit that differs from the one computed);
+ *   form:  the first bit the line disagrees with (the fixed-form bit that was dominant), else where the bits end;
+ *   ACK:   the ACK slot (nobody acknowledged).
+ * at: the bit's start (1/CAN_BITS_Q sample); bit: one bit time (the placement's). */
+typedef struct {
+    bool    any;
+    uint8_t kind;              /* FPGA_BUS_F_CAN_STUFF .. FPGA_BUS_F_CAN_ACK */
+    int32_t at;
+} can_err_mark_t;
+#define CAN_BITS_STUFF_ERR_RUN  (CAN_BITS_STUFF_RUN + 1u)   /* equal bits that are a stuff error */
+can_err_mark_t can_bits_error(const can_frame_t *f, const can_bits_t *b, const can_place_t *p, const uint8_t *lv,
+                              uint32_t n, int32_t bit);
+
 /* The line under a placed frame, for the physical-layer strip: each converter's code at the middle of the recessive
  * and of the dominant bits the line agreed with (x CAN_PHYS_CODE_Q), the bit time the edges give (from the SOF to the
  * last bit moved to an edge; 0 with none, or when the line disagrees with any bit of the frame), and how many samples the slowest edge into and out of dominant spends
@@ -85,6 +101,8 @@ void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_
 /* A CAN record on a waveform: its frame, its bits and their places, on lv (bus_wave_levels of the decoder's converter).
  * The SOF goes where its timestamp puts it, less CAN_SOF_TS_LAG_CLKS; a bit lasts the configured rate's bit time.
  * False: not a CAN frame. */
+/* One bit time at rate on w's samples (1/CAN_BITS_Q sample). */
+int32_t can_bits_bit_q(const bus_wave_t *w, uint32_t rate);
 bool can_bits_on_wave(const bus_wave_t *w, const uint8_t *lv, const bus_rec_t *r, uint32_t rate, can_frame_t *f,
                       can_bits_t *b, can_place_t *p);
 

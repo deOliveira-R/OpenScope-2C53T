@@ -8,6 +8,7 @@
 #include "softkey.h"
 #include "fpga_bus.h"
 #include "bus_setup.h"
+#include "bus_auto.h"
 
 #define BUS_SCREEN_MIN_FRAMES  5u
 #define BUS_BAR_OTHER_EPOCH    0x5A5A5A5Au   /* mixed in when the other bus's bar is up: a switch repaints the bar */    /* at most one repaint per 250 ms (50 ms display ticks): counts stay readable */
@@ -85,30 +86,14 @@ static void step(int dir)
     if (to.on != bus_setup.match) (void)prop_set_local(P(BUS_MATCH), to.on, ORIGIN_KEY, NULL);
 }
 
-/* AUTO: each probe that is on a bus line measured, its thresholds set from it (low then high, in the order that
- * never has lo >= hi on the way); what came of it in a popup. */
+/* AUTO: the levels of every probe, the CAN wire of every CAN probe (bus_auto); what came of it in a popup. */
 static void auto_level(void)
 {
-    char msg[64];
-    int k = snprintf(msg, sizeof msg, "Levels:");
-    for (uint8_t ch = 0; ch < BUS_PROBES; ch++) {
-        if (bus_setup.line[ch] == BUS_LINE_OFF) continue;
-        bus_level_t lv;
-        const char *why = "";
-        if (!fpga_bus_level(ch, &lv, &why)) {
-            k += snprintf(msg + k, sizeof msg - (size_t)k, " CH%u NOT measured", ch + 1u);
-            continue;
-        }
-        const prop_desc_t *lo = ch ? P(BUS_LO2) : P(BUS_LO1), *hi = ch ? P(BUS_HI2) : P(BUS_HI1);
-        bool ok;
-        if (lv.th_lo >= bus_setup.th_hi[ch])
-            ok = prop_set_local(hi, lv.th_hi, ORIGIN_KEY, NULL) == PS_OK && prop_set_local(lo, lv.th_lo, ORIGIN_KEY, NULL) == PS_OK;
-        else
-            ok = prop_set_local(lo, lv.th_lo, ORIGIN_KEY, NULL) == PS_OK && prop_set_local(hi, lv.th_hi, ORIGIN_KEY, NULL) == PS_OK;
-        k += snprintf(msg + k, sizeof msg - (size_t)k, ok ? " CH%u %u..%u" : " CH%u NOT set", ch + 1u, lv.th_lo, lv.th_hi);
-        if (k >= (int)sizeof msg) break;
-    }
-    scope_show_popup(msg);
+    char msg[96];
+    (void)bus_auto(true, msg, sizeof msg);
+    char pop[104];
+    snprintf(pop, sizeof pop, "AUTO:%s", msg[0] ? msg : " nothing to measure");
+    scope_show_popup(pop);
 }
 
 static scr_res_t b_key(scr_key_t k)
@@ -162,6 +147,7 @@ static uint32_t b_epoch(void)
     uint32_t h = REDRAW_EPOCH_SEED;
     h = redraw_epoch_mix(h, (uint32_t)theme_get_id());
     h = redraw_epoch_mix(h, prop_group_epoch(PG_BUS));
+    h = redraw_epoch_mix(h, (uint32_t)bus_setup.found[0] | ((uint32_t)bus_setup.found[1] << 8));
     h = redraw_epoch_mix(h, fpga_bus_marks());
     h = redraw_epoch_mix(h, wi.count ^ ((uint32_t)wi.single_done << 30) ^ ((uint32_t)wi.on << 29) ^
                             ((uint32_t)(wi.age_ms >= FPGA_BUS_WAVE_STALE_MS) << 28));

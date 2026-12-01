@@ -39,6 +39,8 @@
 #define FPGA_BUS_CYCLES_PER_MS  (FPGA_BUS_CLK_HZ / 1000u)   /* the bus core's clock, per MCU tick */
 #define FPGA_BUS_WAVE_REST_MS   200u    /* run: the trigger rests this long after a waveform (five a second: a trace
                                             that can be read, and 2 KB of SPI each instead of one per frame) */
+#define FPGA_BUS_PROBE_MS       250u    /* a CAN probe's trial, each way round: two frames of an ID sent every 100 ms
+                                            (a slow body bus) come within it; it ends sooner on a busier bus */
 #define FPGA_BUS_WAVE_STALE_MS 1000u    /* run: no new waveform this long: the page says it is waiting (five rests) */
 #define FPGA_BUS_WAVE_AUTO_MS  1000u    /* run: nothing has triggered this long since entry: one waveform forced, so the
                                             line shows (then only real triggers) */
@@ -73,6 +75,12 @@ bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t th_lo[2], const uint
 /* Measure converter ch's two levels (a capture of FPGA_BUS_LEVEL_WAVE_SH) and their thresholds; the decoder that
  * was running runs again after it. */
 bool fpga_bus_level(uint8_t ch, bus_level_t *out, const char **why);
+/* Which way round converter ch's CAN wire decodes: CAN at rate on it with thresholds lo..hi, as it is and inverted,
+ * each until BUS_WIRE_MIN_FRAMES frames with a right CRC (clean[]: the CRC that covers ID and data came and was
+ * right, whatever came after it) or FPGA_BUS_PROBE_MS; [0] as it is, [1] inverted; total[]: every CAN frame. The trials' records
+ * reach nobody (ring, catalog, waveforms); the decoder that was running runs again after. */
+typedef struct { uint32_t clean[2], total[2]; } fpga_bus_probe_t;
+bool fpga_bus_can_probe(uint8_t ch, uint32_t rate, uint8_t lo, uint8_t hi, fpga_bus_probe_t *out, const char **why);
 /* Decoders off (the core stays). */
 bool fpga_bus_stop(const char **why);
 

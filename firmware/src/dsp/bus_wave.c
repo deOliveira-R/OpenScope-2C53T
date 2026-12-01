@@ -46,7 +46,7 @@ int bus_wave_trigger_frame(const bus_wave_t *w)
     for (int i = 0; i < (int)w->nrec; i++) {
         if (w->rec[i].type != FPGA_BUS_REC_CAN) continue;
         if (first < 0) first = i;
-        if (bus_wave_index(w, w->rec[i].ts_ext) <= (int32_t)BUS_WAVE_TRIG_I) trig = i;
+        if (bus_wave_index(w, w->rec[i].ts_ext) <= (int32_t)w->pre) trig = i;
     }
     return trig >= 0 ? trig : first;
 }

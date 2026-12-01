@@ -34,9 +34,11 @@ typedef struct {
     uint32_t     spi_gap_ns;  /* SPI: SCK still this long ends a frame */
     uint8_t      i2c_glitch;  /* I2C: front-end glitch filter on both inputs, clocks */
     bool         inv;         /* the bus's converter inverted after the threshold (CAN on CANH) */
-    bool         wave;        /* keep a waveform of both converters (EN_WAVE), one sample per 2^wave_sh clocks; what
-                                 triggers it (REG_WAVE_TRIG) is the driver's: it rests and re-arms it */
+    bool         wave;        /* keep a waveform of both converters (EN_WAVE), one sample per 2^wave_sh clocks, wave_pre
+                                 of them before the trigger (REG_WAVE_PRE; a core without FPGA_BUS_CAP_WAVE_PRE_NWHOLE
+                                 keeps its reset, 512); what triggers it (REG_WAVE_TRIG) is the driver's */
     uint8_t      wave_sh;
+    uint16_t     wave_pre;
 } bus_cfg_t;
 
 typedef struct { uint8_t reg, val; } bus_regw_t;
@@ -49,17 +51,19 @@ typedef struct { uint8_t reg, val; } bus_regw_t;
 
 #define BUS_CFG_REGS_MAX    16u
 
-/* The waveform's sample period for a bus: the shortest that puts BUS_WAVE_*_BITS before the trigger (the
- * waveform keeps FPGA_BUS_WAVE_PRE_LAST + 1 samples before it). A CAN match fires at the frame's end (the end of
- * EOF: can_rx.sv), so the samples before it should hold the frame: 120 bits is an 8-byte standard frame (108 bits
- * from SOF to EOF without stuffing) with half its worst-case stuffing (24 bits); a frame stuffed harder, or an
- * extended one (up to 157), loses its first bits off the left edge, a deeper waveform being the way to both
- * (fpga/bus README, Open). UART: four 10-bit characters before the one that triggers. SPI / I2C have no rate here: the
- * core's reset period. */
+/* The waveform's samples before the trigger, and its sample period: the shortest that puts BUS_WAVE_*_BITS before
+ * the trigger. A CAN match fires at the frame's end (the end of EOF: can_rx.sv), so the samples before it hold the
+ * frame: 160 bits is the longest frame there is (extended, 8 bytes, every stuff bit: 157), kept in 960 samples, the
+ * 64 after it the next frame's start (16 bits at 4 a bit). UART: four 10-bit characters before the one that triggers,
+ * the core's reset split. SPI / I2C have no rate here: the core's reset period. */
 #define BUS_WAVE_SH_MAX      15u    /* REG_WAVE_SH bits 3:0 */
-#define BUS_WAVE_CAN_BITS   120u
+#define BUS_WAVE_PRE_MAX    ((0xFFu) << FPGA_BUS_WAVE_PRE_STEP_SH)    /* REG_WAVE_PRE's 8 bits: 1020 */
+#define BUS_WAVE_PRE_RESET  (FPGA_BUS_RST_WAVE_PRE << FPGA_BUS_WAVE_PRE_STEP_SH)   /* 512 */
+#define BUS_WAVE_CAN_PRE    960u
+#define BUS_WAVE_CAN_BITS   160u
 #define BUS_WAVE_UART_BITS   40u
-uint8_t bus_cfg_wave_sh(bus_proto_t proto, uint32_t rate);
+uint16_t bus_cfg_wave_pre(bus_proto_t proto);
+uint8_t bus_cfg_wave_sh(bus_proto_t proto, uint32_t rate, uint16_t pre);
 
 /* The CAN match trigger (fpga/bus/rtl/can_match.sv): the frames that set F_CAN_MATCH. The ID word is {RTR, IDE, id}
  * (FPGA_BUS_CAN_MW_*), compared under mask; data byte i under its bit mask dm[i] (a masked byte the frame did not

@@ -29,6 +29,8 @@ typedef enum {
     BUS_LINE_SDATA,       /* SPI data (MOSI or MISO) */
     BUS_LINE_SCL,         /* I2C clock */
     BUS_LINE_SDA,         /* I2C data */
+    BUS_LINE_CAN,         /* a CAN wire, which one the scope finds (bus_auto: decoded both ways round); appended last:
+                             bus.chN are kept with the session by value */
     BUS_LINE_COUNT
 } bus_line_t;
 
@@ -62,6 +64,14 @@ typedef enum {
     BUS_CAPTURE_COUNT
 } bus_capture_t;
 
+/* Which CAN wire a probe is on: what the user said (canl / canh), or what the scope found for a "can" probe and,
+ * to check the user, for the others (bus_setup_t found). */
+typedef enum {
+    BUS_WIRE_UNKNOWN = 0,
+    BUS_WIRE_CANL,        /* dominant pulls it low: decoded as it is */
+    BUS_WIRE_CANH,        /* dominant pulls it high: decoded inverted */
+} bus_wire_t;
+
 /* What the Bus page shows (bus.view): the frozen trace with its frame, or the catalog of IDs. */
 typedef enum {
     BUS_VIEW_TRACE = 0,
@@ -84,6 +94,8 @@ typedef struct {
     uint32_t mid;                       /* ... the ID it takes: {IDE, id} (can_catalog.h CAN_KEY_*), data and remote */
     uint8_t  capture;                   /* the waveform: bus_capture_t */
     uint8_t  view;                      /* the page: bus_view_kind_t */
+    uint8_t  found[BUS_PROBES];         /* the CAN wire each probe was found on (bus_wire_t): state the scope measured,
+                                           not a setting (no property writes it; bus_auto does) */
 } bus_setup_t;
 
 /* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */
@@ -99,13 +111,24 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why);
 
 /* The probes are on CAN only (CAN-L and / or CAN-H, nothing else): the Bus page's CAN views and softkeys. Cheap
  * enough for every display frame (bus_setup_cfg also checks the registers). */
-static inline bool bus_setup_line_can(uint8_t l) { return l == BUS_LINE_CANL || l == BUS_LINE_CANH; }
+static inline bool bus_setup_line_can(uint8_t l) { return l == BUS_LINE_CANL || l == BUS_LINE_CANH || l == BUS_LINE_CAN; }
 static inline bool bus_setup_is_can(const bus_setup_t *s)
 {
     return (bus_setup_line_can(s->line[0]) || bus_setup_line_can(s->line[1])) &&
            (s->line[0] == BUS_LINE_OFF || bus_setup_line_can(s->line[0])) &&
            (s->line[1] == BUS_LINE_OFF || bus_setup_line_can(s->line[1]));
 }
+
+/* The wire of probe ch: what the user said for canl / canh, what was found for "can"; UNKNOWN for anything else. */
+bus_wire_t bus_setup_wire(const bus_setup_t *s, unsigned ch);
+/* The user said canl / canh and the scope found the other wire: the probes are swapped (or the setting is). */
+bool bus_setup_wire_conflict(const bus_setup_t *s, unsigned ch);
+/* What decoding a probe both ways round says (frames whose CRC came and was right, as it is / inverted): CAN-L when
+ * only as it is decodes, CAN-H when only inverted does; nothing, or both: UNKNOWN. A right CRC, not a clean frame: a
+ * CAN-H wire whose recessive level steps up after the ACK (another node's transceiver) reads a form error in EOF, its
+ * CRC already checked (unit #2, 2026-11-30). */
+#define BUS_WIRE_MIN_FRAMES 2u      /* clean frames that make a polarity: one could be chance, two with right CRCs are not */
+bus_wire_t bus_wire_from_decode(uint32_t clean_as_is, uint32_t clean_inverted);
 
 /* The CAN match the set asks for: the ID word under the full ID and IDE (a standard 0x123 is not the extended
  * 0x00000123), RTR not compared, no data condition; match off is a match no frame meets. */

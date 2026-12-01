@@ -99,6 +99,7 @@ C_SOURCES += src/dsp/can_catalog.c
 C_SOURCES += src/dsp/bus_level.c
 C_SOURCES += src/dsp/bus_wave.c
 C_SOURCES += src/dsp/can_bits.c
+C_SOURCES += src/ui/bus_auto.c
 C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
 C_SOURCES += src/drivers/fpga_bitstream_core.c
@@ -1717,6 +1718,15 @@ $(BUILD_DIR)/test_bus_wave: tests/test_bus_wave.c src/dsp/bus_wave.c src/dsp/bus
 $(BUILD_DIR)/test_can_bits: tests/test_can_bits.c tests/can_bits_fixture.h tests/bus_wave_unit_fixture.h src/dsp/can_bits.c src/dsp/can_bits.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/can_catalog.c src/dsp/bus_wave.c -o $@
 
+# ... and on the bus core's own records of CAN frames that broke (tests/can_err_fixture.h, made by
+# fpga/bus/bench/c_err_fixture.py): the bits agree up to the break, the error marked at its bit.
+$(BUILD_DIR)/test_can_err: tests/test_can_err.c tests/can_err_fixture.h src/dsp/can_bits.c src/dsp/can_bits.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/can_catalog.c src/dsp/bus_wave.c -o $@
+
+.PHONY: test-can-err
+test-can-err: $(BUILD_DIR)/test_can_err
+	$(BUILD_DIR)/test_can_err
+
 .PHONY: test-can-bits
 test-can-bits: $(BUILD_DIR)/test_can_bits
 	$(BUILD_DIR)/test_can_bits
@@ -2134,12 +2144,14 @@ test-stream: $(BUILD_DIR)/test_stream
 # demultiplexer and decoders against the C encoder's vectors above (protocol
 # 1.3) and the frozen 1.1 vectors (fixtures/stream/v1_1), the HELLO feature
 # mask, and the broker against a fake device that speaks 1.2 and then 1.1; the bus capture (BUSREC -> candump
-# log and CSV, losses, marks).
+# log and CSV, losses, marks); comparing captures around marks, and SavvyCAN's CSV from them.
 .PHONY: test-stream-host
 test-stream-host:
 	cd .. && python3 -I scripts/scope_stream.py --selftest
 	cd .. && python3 -I scripts/scope_broker.py --selftest
 	cd .. && python3 -I scripts/bus_capture.py --selftest
+	cd .. && python3 -I scripts/bus_compare.py --selftest
+	cd .. && python3 -I scripts/bus_to_savvycan.py --selftest
 
 # test-all: every host test, from scratch. Stale binaries are removed first so
 # a test that no longer builds cannot pass on an old executable. All tests run
