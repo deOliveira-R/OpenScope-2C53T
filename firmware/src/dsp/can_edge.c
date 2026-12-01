@@ -76,12 +76,22 @@ static void measure_wire(const int16_t *x, can_edge_wire_t *m)
     m->settle = last_out + 1 < (int32_t)FPGA_CAN_WIN_LD ? (last_out + 1) * CAN_EDGE_Q : -1;
 }
 
+/* a wire's times moved onto converter A's clock (can_edge.h) */
+static void shift(can_edge_wire_t *m, int32_t lag_q)
+{
+    int32_t *const t[] = { &m->t10, &m->t50, &m->t90, &m->settle };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++)
+        if (*t[i] >= 0) *t[i] += lag_q;
+}
+
 void can_edge_measure(const can_win_t *win, can_edge_t *out)
 {
+    static const int32_t lag_q[CAN_EDGE_WIRES] = { 0, CAN_EDGE_B_LAG_Q, CAN_EDGE_B_LAG_Q / 2 };   /* A, B, the difference */
     int16_t x[FPGA_CAN_WIN_LD];
     for (unsigned w = 0; w < CAN_EDGE_WIRES; w++) {
         series(win, w, x);
         measure_wire(x, &out->w[w]);
+        shift(&out->w[w], lag_q[w]);
     }
 }
 

@@ -232,7 +232,7 @@ fcore_status_t fcore_boot_find(fcore_read_fn rd, void *ctx, fcore_info_t *info, 
     return find_newest(rd, ctx, -1, info, tick);
 }
 
-fcore_status_t fcore_pick(fcore_family_t family, uint8_t *entry)
+fcore_status_t fcore_pick(fcore_family_t family, uint8_t *entry, void (*tick)(void))
 {
     if (entry == NULL || !fcore_family_known((uint8_t)family)) return FCORE_ERR_BAD_ARG;
     if (!flash_regions_ready()) return FCORE_ERR_NOT_READY;
@@ -247,6 +247,12 @@ fcore_status_t fcore_pick(fcore_family_t family, uint8_t *entry)
             continue;
         }
         if (cur.family != (uint8_t)family) continue;
+        uint32_t crc;                                                      /* its payload: a core to keep? */
+        if (crc_payload(region_rd, NULL, e, cur.len, &crc, tick) != FCORE_OK) return FCORE_ERR_IO;
+        if (crc != cur.crc) {                                              /* no: holds nothing usable either */
+            if (!have_free) { free_entry = e; have_free = true; }
+            continue;
+        }
         same++;
         /* the boot entry is taken only when it is the family's last choice */
         if (!have || (oldest.boot && !cur.boot) ||
@@ -268,7 +274,7 @@ fcore_status_t fcore_put_begin(fcore_upload_t *up, uint8_t entry, fcore_family_t
     if (!flash_regions_ready()) return FCORE_ERR_NOT_READY;
     if (!flash_regions_claimed()) return FCORE_ERR_UNCLAIMED;
     if (entry == FCORE_ENTRY_AUTO) {
-        const fcore_status_t st = fcore_pick(family, &entry);
+        const fcore_status_t st = fcore_pick(family, &entry, tick);
         if (st != FCORE_OK) return st;
     }
     /* Header sector first: from here on this entry's old core is gone, a power
@@ -386,4 +392,10 @@ fcore_status_t fcore_read(uint8_t entry, uint32_t off, void *buf, uint32_t len)
         return FCORE_ERR_BAD_ARG;
     if (!flash_regions_ready()) return FCORE_ERR_NOT_READY;
     return region_rd(NULL, fcore_entry_offset(entry) + FCORE_DATA_OFFSET + off, buf, len) ? FCORE_OK : FCORE_ERR_IO;
+}
+
+bool fcore_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
+{
+    const fcore_info_t *core = ctx;
+    return core != NULL && fcore_read(core->entry, off, buf, n) == FCORE_OK;
 }

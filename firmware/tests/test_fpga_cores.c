@@ -2,7 +2,8 @@
  * Host tests for the FPGA core store, src/util/fpga_cores.c: record format,
  * header CRC, sequential chunked upload, commit-last, torn uploads, CRC
  * refusal, the newest valid core of a family (bus, can, capture; a newer
- * firmware's family listed only), where AUTO uploads go, a full
+ * firmware's family listed only), where AUTO uploads go (never over a family's
+ * last good core), a full
  * store, the boot flag on one entry, the claim (no write without it, reads
  * without it), every status string, where a bus-family load takes its core from. Real region layer over a NOR model; an
  * upload must not change one byte outside its entry.
@@ -236,7 +237,7 @@ static void test_not_ready(void)
     CHECK(fcore_info(0, &info) == FCORE_ERR_NOT_READY, "info");
     CHECK(fcore_verify(0, &info, NULL) == FCORE_ERR_NOT_READY, "verify");
     CHECK(fcore_find(FCORE_FAMILY_BUS, &info, NULL) == FCORE_ERR_NOT_READY, "find");
-    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e) == FCORE_ERR_NOT_READY, "pick");
+    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e, tick) == FCORE_ERR_NOT_READY, "pick");
     CHECK(fcore_put_begin(&up, 0, FCORE_FAMILY_BUS, 100u, 0u, "x", NULL) == FCORE_ERR_NOT_READY, "begin");
     CHECK(fcore_read(0, 0, b, 4) == FCORE_ERR_NOT_READY, "read");
     CHECK(fcore_clear(0) == FCORE_ERR_NOT_READY, "clear");
@@ -393,15 +394,19 @@ static void test_auto_and_full(void)
     CHECK(fcore_find(FCORE_FAMILY_BUS, &info, tick) == FCORE_OK, "bus");
     const uint8_t newest = info.entry, oldest = (uint8_t)(1u - newest);
     CHECK(fcore_set_boot(oldest, true) == FCORE_OK, "boot the oldest");
-    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e) == FCORE_OK && e == newest, "boot entry not spared: %u", (unsigned)e);
+    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e, tick) == FCORE_OK && e == newest, "boot entry not spared: %u", (unsigned)e);
     CHECK(fcore_set_boot(oldest, false) == FCORE_OK, "boot off");
-    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e) == FCORE_OK && e == oldest, "oldest: %u", (unsigned)e);
+    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e, tick) == FCORE_OK && e == oldest, "oldest: %u", (unsigned)e);
+    /* the newest's payload corrupted after its commit: it is what AUTO takes, not the family's last good core */
+    mem[entry_addr(newest) + FCORE_DATA_OFFSET] ^= 0xFFu;
+    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e, tick) == FCORE_OK && e == newest, "last good core taken: %u", (unsigned)e);
+    mem[entry_addr(newest) + FCORE_DATA_OFFSET] ^= 0xFFu;
     memset(mem + entry_addr(2), 0x00, 64);   /* garbage in entry 2: not valid, taken as free */
     CHECK(fcore_info(2, &info) == FCORE_OK && info.state == FCORE_DAMAGED, "garbage not DAMAGED");
     CHECK(store(FCORE_ENTRY_AUTO, FCORE_FAMILY_CAN, LEN_SMALL, "c0") == 2, "damaged entry not reused");
     for (uint8_t k = 3; k < FCORE_ENTRIES; k++)    /* named entries go past the keep */
         CHECK(store(k, FCORE_FAMILY_CAN, LEN_SMALL, "cx") == k, "fill %u", (unsigned)k);
-    CHECK(fcore_pick(FCORE_FAMILY_CAN, &e) == FCORE_OK && e == 2, "CAN oldest: %u", (unsigned)e);
+    CHECK(fcore_pick(FCORE_FAMILY_CAN, &e, tick) == FCORE_OK && e == 2, "CAN oldest: %u", (unsigned)e);
     /* one bus core left and no free entry: FULL, and nothing written */
     CHECK(fcore_clear(oldest) == FCORE_OK, "clear");
     CHECK(store(oldest, FCORE_FAMILY_CAN, LEN_SMALL, "c9") == oldest, "CAN into the cleared entry");
@@ -430,8 +435,8 @@ static void test_capture_and_unknown(void)
     CHECK(fcore_find(FCORE_FAMILY_BUS, &info, tick) == FCORE_OK && info.entry == 1, "bus beside capture");
     CHECK(fcore_find(FCORE_FAMILY_CAN, &info, tick) == FCORE_ERR_NONE, "a CAN core out of nothing");
     /* capture has its keep: its own oldest; bus has one: a free entry */
-    CHECK(fcore_pick(FCORE_FAMILY_CAPTURE, &e) == FCORE_OK && e == 0, "capture oldest: %u", (unsigned)e);
-    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e) == FCORE_OK && e == 3, "bus free: %u", (unsigned)e);
+    CHECK(fcore_pick(FCORE_FAMILY_CAPTURE, &e, tick) == FCORE_OK && e == 0, "capture oldest: %u", (unsigned)e);
+    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e, tick) == FCORE_OK && e == 3, "bus free: %u", (unsigned)e);
     CHECK(store(FCORE_ENTRY_AUTO, FCORE_FAMILY_CAPTURE, LEN_SMALL, "cap2") == 0, "capture replaces its oldest");
     CHECK(fcore_set_boot(0, true) == FCORE_OK, "capture boots");
 
@@ -458,7 +463,7 @@ static void test_capture_and_unknown(void)
     fcore_upload_t up;
     CHECK(fcore_put_begin(&up, 0, (fcore_family_t)newer, LEN_SMALL, 0u, "x", tick) == FCORE_ERR_BAD_ARG,
           "upload of an unknown family");
-    CHECK(fcore_pick(FCORE_FAMILY_CAN, &e) == FCORE_OK && e == 3, "unknown entry taken as free: %u", (unsigned)e);
+    CHECK(fcore_pick(FCORE_FAMILY_CAN, &e, tick) == FCORE_OK && e == 3, "unknown entry taken as free: %u", (unsigned)e);
     /* the next sequence counts it: newer than everything */
     CHECK(store(FCORE_ENTRY_AUTO, FCORE_FAMILY_CAN, LEN_SMALL, "c") == 3 && fcore_info(3, &info) == FCORE_OK &&
           info.seq == 101u, "sequence after the newer entry: %u", (unsigned)info.seq);
@@ -531,7 +536,7 @@ static void test_unclaimed(void)
     for (uint8_t k = 0; k < FCORE_ENTRIES; k++)
         CHECK(fcore_info(k, &info) == FCORE_OK && info.state == FCORE_DAMAGED, "leftovers in %u not DAMAGED", (unsigned)k);
     CHECK(fcore_find(FCORE_FAMILY_BUS, &info, tick) == FCORE_ERR_NONE, "a core found in leftovers");
-    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e) == FCORE_OK && e == 0, "pick reads");
+    CHECK(fcore_pick(FCORE_FAMILY_BUS, &e, tick) == FCORE_OK && e == 0, "pick reads");
     free(s);
 
     /* claimed, an upload over leftovers; the claim dropped again (a re-init):

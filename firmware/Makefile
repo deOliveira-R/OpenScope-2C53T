@@ -1690,6 +1690,11 @@ test-core-status: $(BUILD_DIR)/test_core_status
 test-bus-regs-header:
 	python3 -I ../fpga/bus/tools/gen_c_header.py --check src/drivers/fpga_bus_regs.h
 
+# drivers/fpga_can_regs.h must be what the CAN core's package generates (fpga/bus/rtl/can_pkg.sv).
+.PHONY: test-can-regs-header
+test-can-regs-header:
+	python3 -I ../fpga/bus/tools/gen_c_header.py --pkg can --check src/drivers/fpga_can_regs.h
+
 # The bus core's FIFO words -> records (dsp/bus_rec.c), against the bus core's bench (tests/bus_rec_fixture.h,
 # made by fpga/bus/bench/c_fixture.py). See tests/test_bus_rec.c.
 $(BUILD_DIR)/test_bus_rec: tests/test_bus_rec.c tests/bus_rec_fixture.h src/dsp/bus_rec.c src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)

@@ -367,7 +367,7 @@ static bool bus_posture_held(void)
 }
 
 /* The core for the probes: the CAN core (its deep capture, the differential front end) when they are on CAN, else
- * the bus core (every decoder); without a CAN core stored, the bus core decodes CAN too. */
+ * the bus core (every decoder; it decodes CAN too, the fallback when the CAN core does not load). */
 static fcore_family_t bus_family_wanted(void)
 {
     return bus_setup_is_can(&bus_setup) ? FCORE_FAMILY_CAN : FCORE_FAMILY_BUS;
@@ -404,7 +404,7 @@ static bool bus_posture_enter(void)
     const char *why = "";
     if (fpga_bus_attached()) return true;
     scope_show_popup("Loading the bus core");
-    (void)bus_front_apply();                         /* Bus's ranges and routing, before anything measures */
+    bus_front_apply();                               /* Bus's ranges and routing, before anything measures */
     scope_apply_pool_lend();
     bus_pool_t *const pool = (bus_pool_t *)shared_mem_acquire(SHMEM_OWNER_BUS);
     if (bus_core_load(&why) && fpga_bus_attach(pool, &why)) {

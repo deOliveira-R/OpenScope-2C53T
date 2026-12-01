@@ -35,6 +35,23 @@ static void test_ramp(void)
     CHECK(e.w[0].over_q == 10 * CAN_EDGE_Q);
 }
 
+/* One edge reaching both converters at once: B samples half a clock after A (can_edge.h), so its codes are the ramp
+ * half a sample further on; on A's clock both cross together: no skew. */
+static void test_converter_lag(void)
+{
+    can_win_t w;
+    memset(&w, 0, sizeof w);
+    for (unsigned k = 0; k < FPGA_CAN_WIN_LD; k++) {     /* 100 until 10, up 10 codes a sample to 200 at 20 */
+        w.code[0][k] = (uint8_t)(k <= 10u ? 100u : k >= 20u ? 200u : 100u + (k - 10u) * 10u);
+        w.code[1][k] = (uint8_t)(k < 10u ? 100u : k >= 20u ? 200u : 105u + (k - 10u) * 10u);   /* at k + 1/2 */
+    }
+    can_edge_t e;
+    can_edge_measure(&w, &e);
+    CHECK(e.w[0].ok && e.w[1].ok);
+    CHECK(e.w[0].t50 == 15 * CAN_EDGE_Q && e.w[1].t50 == 15 * CAN_EDGE_Q);
+    CHECK(can_edge_skew_ps(&e.w[0], &e.w[1]) == 0);
+}
+
 static void test_unit_sof(void)
 {
     can_win_t w;
@@ -62,6 +79,7 @@ static void test_unit_sof(void)
 int main(void)
 {
     test_ramp();
+    test_converter_lag();
     test_unit_sof();
     if (fails) { printf("test_can_edge: %d failed\n", fails); return 1; }
     printf("test_can_edge: all passed\n");

@@ -16,7 +16,8 @@
 bool    fpga_apply_vdiv(uint8_t ch, uint8_t idx);
 
 /* Drive one channel's AC/DC coupling relay (PD12 CH1, PD13 CH2, high = DC)
- * and read it back. false = not applied; the caller must not relabel. */
+ * and read it back. false = not applied; the caller must not relabel. While
+ * an instrument holds the front end (below) the relay stays DC: true, stored. */
 bool    fpga_apply_coupling(uint8_t ch, uint8_t coupling);   /* a coupling_t */
 
 /* Which channels reach the converters: a 2-bit code on PC1/PC2 (1 = CH1,
@@ -38,10 +39,10 @@ void fpga_scope_set_range_diag(uint8_t range_idx);
 void fpga_scope_set_range_diag_ch(uint8_t ch, uint8_t range_idx);
 
 /* ── An instrument holding the front end (Bus) ──
- * While held, the ranges, positions (offset references) and routing in force are the holder's: both channels routed
- * (converter A = CH1, B = CH2) and each channel on the range and position given. The scope's own settings stay in
- * scope_state, untouched: a chN.vdiv set meanwhile is stored only (model_hw_fw.c), and the release puts the scope's
- * back. Every writer of the relays and the offset references reads what is in force (scope_frontend_range / _pos),
+ * While held, the ranges, positions (offset references), coupling and routing in force are the holder's: both channels
+ * routed (converter A = CH1, B = CH2), DC coupled, and each channel on the range and position given. The scope's own settings stay in
+ * scope_state, untouched: a chN.vdiv or chN.coupling set meanwhile is stored only (model_hw_fw.c), and the release
+ * puts the scope's back. Every writer of the relays and the offset references reads what is in force (scope_frontend_range / _pos),
  * so a re-apply from anywhere (the meter link going off, the acquisition's recovery, a timebase's bank) keeps the
  * holder's. The hold waits FE_SETTLE_MS when a range or a position moved. */
 /* The analog front end's settling after a relay, an offset code or the routing moves: stock reopens its servo gate

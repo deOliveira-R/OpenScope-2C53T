@@ -41,8 +41,9 @@
  * Where an upload goes when the caller does not name the entry
  * (FCORE_ENTRY_AUTO), so that one family's re-uploads never fill the store and
  * an upload never destroys a family's last good core:
- *   1. when the family already has FCORE_KEEP_PER_FAMILY valid entries or
- *      more, its oldest one (lowest sequence), the boot entry last;
+ *   1. when the family already has FCORE_KEEP_PER_FAMILY valid entries (header
+ *      and payload CRC) or more, its oldest one (lowest sequence), the boot
+ *      entry last;
  *   2. else the lowest entry that holds no valid core (EMPTY or DAMAGED);
  *   3. else FCORE_ERR_FULL: the store is full of other families' cores (clear
  *      one, or name the entry).
@@ -168,8 +169,9 @@ fcore_status_t fcore_verify(uint8_t entry, fcore_info_t *info, void (*tick)(void
  * an entry that fails its CRC is skipped for the one before it. */
 fcore_status_t fcore_find(fcore_family_t family, fcore_info_t *info, void (*tick)(void));
 
-/* The entry an upload of this family would take with FCORE_ENTRY_AUTO. */
-fcore_status_t fcore_pick(fcore_family_t family, uint8_t *entry);
+/* The entry an upload of this family would take with FCORE_ENTRY_AUTO. A family's entry whose payload fails its CRC
+ * counts as holding nothing (rule 2's free entry), not as one of its FCORE_KEEP_PER_FAMILY. */
+fcore_status_t fcore_pick(fcore_family_t family, uint8_t *entry, void (*tick)(void));
 
 /* Start an upload to entry (or FCORE_ENTRY_AUTO: up->entry says which):
  * invalidates that entry FIRST (header sector erased before anything else),
@@ -196,6 +198,8 @@ fcore_status_t fcore_clear(uint8_t entry);
 /* Read payload bytes [off, off+len) of an entry (no state check: the caller
  * validated it with fcore_verify() or fcore_find() first). */
 fcore_status_t fcore_read(uint8_t entry, uint32_t off, void *buf, uint32_t len);
+/* The same as an FPGA upload's source (fpga_boot.h fpga_payload_fn): ctx is the fcore_info_t of a validated entry. */
+bool fcore_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n);
 
 /* The boot core: the newest VALID entry with the boot flag whose payload
  * verifies, read through rd. FCORE_ERR_NONE when there is none. */

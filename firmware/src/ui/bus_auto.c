@@ -30,8 +30,6 @@ static const char *wire_name(uint8_t w)
     return w == BUS_WIRE_CANH ? "CAN-H" : w == BUS_WIRE_CANL ? "CAN-L" : "no CAN wire found";
 }
 
-/* bus_auto.h: each probe's range and position from its line (bus_setup_front), held; a probe whose front end moved
- * has lost its levels (they were codes on the old one). */
 /* The front end the lines and the probe factors ask for; the probes (bits) whose front end in force differs. */
 static uint8_t front_wanted(uint8_t range[BUS_PROBES], int8_t pos[BUS_PROBES], uint32_t px[BUS_PROBES])
 {
@@ -47,7 +45,9 @@ static uint8_t front_wanted(uint8_t range[BUS_PROBES], int8_t pos[BUS_PROBES], u
     return moved;
 }
 
-uint8_t bus_front_apply(void)
+/* bus_auto.h: each probe's range and position from its line (bus_setup_front), held; a probe whose front end moved
+ * has lost its levels (they were codes on the old one). */
+void bus_front_apply(void)
 {
     uint8_t range[BUS_PROBES];
     int8_t pos[BUS_PROBES];
@@ -63,7 +63,6 @@ uint8_t bus_front_apply(void)
     bus_setup.levels_known &= (uint8_t)~stale;
     bus_setup.offscale &= (uint8_t)~stale;
     bus_setup.unmeasured |= stale;
-    return moved;
 }
 
 bool bus_auto(bool all, char *msg, size_t n)
@@ -71,7 +70,7 @@ bool bus_auto(bool all, char *msg, size_t n)
     int k = 0;
     bool ok = true, found_changed = false, levels_new = false;
     msg[0] = '\0';
-    (void)bus_front_apply();                  /* a probe measured on another front end: unmeasured */
+    bus_front_apply();                        /* a probe measured on another front end: unmeasured */
     const uint8_t unmeasured = bus_setup.unmeasured;
     bus_setup.unmeasured = 0u;                /* tried now, whatever comes of it: no retry on every pass */
 #define SAY(...) do { if ((size_t)k < n) k += snprintf(msg + k, n - (size_t)k, __VA_ARGS__); } while (0)
@@ -86,8 +85,6 @@ bool bus_auto(bool all, char *msg, size_t n)
             const char *why = "";
             const bool lv_ok = fpga_bus_level(ch, &lv, &why);
             health_checkin_self();
-            bus_setup.meas_front[ch].range = scope_frontend_range((uint8_t)(ch + 1u));   /* measured on this one */
-            bus_setup.meas_front[ch].pos = (int8_t)scope_frontend_pos((uint8_t)(ch + 1u));
             if (bus_level_offscale(&lv)) bus_setup.offscale |= (uint8_t)(1u << ch);
             else                         bus_setup.offscale &= (uint8_t)~(1u << ch);
             if (bus_level_offscale(&lv)) SAY(" CH%u off-scale", ch + 1u);
@@ -104,6 +101,10 @@ bool bus_auto(bool all, char *msg, size_t n)
                 if (set_thresholds(ch, lv.th_lo, lv.th_hi)) SAY(" CH%u %u..%u", ch + 1u, lv.th_lo, lv.th_hi);
                 else { SAY(" CH%u thresholds NOT set", ch + 1u); ok = false; continue; }
             }
+            /* levels and thresholds taken on this front end: only now no longer stale (a failed try leaves the probe
+             * stale, so its thresholds, codes on the old front end, are set again by the next measurement) */
+            bus_setup.meas_front[ch].range = scope_frontend_range((uint8_t)(ch + 1u));
+            bus_setup.meas_front[ch].pos = (int8_t)scope_frontend_pos((uint8_t)(ch + 1u));
         }
         if (!bus_setup_line_can(line) || (!all && bus_setup.found[ch] != BUS_WIRE_UNKNOWN)) continue;
         fpga_bus_probe_t pr;

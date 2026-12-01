@@ -66,7 +66,7 @@ bool input_inject_button(button_id_t b);   /* main.c (the `btn` shell command's 
  *   op (property)                  scope screen  meter screen  gen/home/settings
  *   vdiv relays (chN.vdiv)         live          DEFERRED *    live *
  *   vdiv offset half, vpos (DAC1 / TMR13: chN.vdiv, chN.pos)  live in every posture **
- *   coupling (PD12/PD13)           live          live          live
+ *   coupling (PD12/PD13)           live          live          live (Bus: stored, DC held)
  *   channel_enables (PC1/PC2 mask, offsets)                     live in every posture
  *     (its reg 0x06 write when the source moves: as *** below; re-sent too)
  *   timebase/roll/trigger (SPI3 regs 0x01/0x06/0x08, parked acq task)
@@ -215,7 +215,13 @@ static bool op_vdiv(uint8_t ch, uint8_t idx)
     model_hw_deferred("stored: scope FE off");
     return true;
 }
-static bool op_coupling(uint8_t ch, uint8_t c)        { CTX(); return fpga_apply_coupling(ch, c); }
+static bool op_coupling(uint8_t ch, uint8_t c)
+{
+    CTX();
+    const bool ok = fpga_apply_coupling(ch, c);
+    if (ok && scope_frontend_held()) model_hw_deferred("stored: Bus holds it");   /* DC while Bus holds the front end */
+    return ok;
+}
 /* The converter routing (PC1/PC2) is live in every posture. When a channel
  * going off moves the trigger source, the setter has reg 0x06 written just
  * before (op_trigger_source_follow), at once in every posture, as

@@ -1550,12 +1550,6 @@ void cmd_fpga_cores(const char *args)
     usb_send_str(usage);
 }
 
-static bool fcore_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
-{
-    const fcore_info_t *core = ctx;
-    return fcore_read(core->entry, off, buf, n) == FCORE_OK;
-}
-
 void cmd_fpga_reload(const char *args)
 {
     static const char usage[] = "Usage: fpga reload [builtin | core <n> | <family> [auto|stored|builtin]]\r\n";

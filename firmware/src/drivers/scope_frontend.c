@@ -98,6 +98,8 @@ static struct {
     int8_t  pos[2];
 } fe_hold;
 
+static bool coupling_pin(uint8_t ch, coupling_t c);   /* the relay itself (below) */
+
 bool scope_frontend_held(void) { return fe_hold.on; }
 
 uint8_t scope_frontend_range(uint8_t ch)
@@ -123,6 +125,7 @@ void scope_frontend_hold(const uint8_t range[2], const int8_t pos[2])
         fe_hold.pos[i] = pos[i];
     }
     fe_hold.on = true;
+    for (uint8_t ch = 0; ch < 2u; ch++) (void)coupling_pin(ch, COUPLING_DC);   /* the holder's windows are DC levels */
     fpga_set_scope_frontend_ranges();
     scope_vpos_apply();
     if (moved) vTaskDelay(pdMS_TO_TICKS(FE_SETTLE_MS));
@@ -132,7 +135,10 @@ void scope_frontend_release(void)
 {
     if (!fe_hold.on) return;
     fe_hold.on = false;
-    fpga_set_scope_frontend_ranges();   /* the scope's routing and ranges */
+    const scope_state_t *ss = scope_state_get();
+    (void)coupling_pin(0u, ss->ch1.coupling);   /* the scope's coupling, */
+    (void)coupling_pin(1u, ss->ch2.coupling);
+    fpga_set_scope_frontend_ranges();   /* routing and ranges */
     scope_vpos_apply();                 /* ... and positions */
     acq_reprime_req = true;             /* a record in flight was taken on the holder's front end */
 }
@@ -249,6 +255,12 @@ bool fpga_apply_coupling(uint8_t ch, uint8_t coupling)
 {
     const coupling_t c = (coupling_t)coupling;
     if (ch > 1u || (c != COUPLING_DC && c != COUPLING_AC)) return false;
+    if (fe_hold.on) return true;            /* the holder's DC stays; the scope's is stored, put back on release */
+    return coupling_pin(ch, c);
+}
+
+static bool coupling_pin(uint8_t ch, coupling_t c)
+{
     const uint32_t pin = ch ? 13u : 12u;
     const uint32_t mode = (GPIOD->cfghr >> ((pin - 8u) * 4u)) & 0xFu;
     if (mode != 0x1u && mode != 0x2u && mode != 0x3u)

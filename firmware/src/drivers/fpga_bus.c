@@ -417,12 +417,15 @@ static can_deep_status_t deep_status(void)
 
 /* an addressed read (ops 15, 16, 17): the opcode, the address, the turnaround byte; the bytes received with the
  * address are the reply's 1 and 2 (op 17: the seam) */
+#define RDA_AL_BITS  8u                                                   /* the address's low byte */
+#define RDA_AL_MASK  ((1u << RDA_AL_BITS) - 1u)
+#define RDA_AH_MASK  ((1u << (FPGA_CAN_MEM_AW - RDA_AL_BITS)) - 1u)       /* ... the bits above it (can_cmd.sv ah) */
 static void rda_begin(uint8_t opc, uint32_t addr, uint8_t *b1, uint8_t *b2)
 {
     SPI3_CS_ASSERT();
     (void)spi3_xfer(opc);
-    *b1 = spi3_xfer((uint8_t)((addr >> 8) & FPGA_BUS_SEAM_HI_MASK));
-    *b2 = spi3_xfer((uint8_t)(addr & 0xFFu));
+    *b1 = spi3_xfer((uint8_t)((addr >> RDA_AL_BITS) & RDA_AH_MASK));
+    *b2 = spi3_xfer((uint8_t)(addr & RDA_AL_MASK));
     (void)spi3_xfer(0xFF);
 }
 
@@ -802,13 +805,7 @@ static bool post(req_kind_t k, const char **why)
     return req_ok;
 }
 
-static bool slot_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
-{
-    const fcore_info_t *core = ctx;
-    return fcore_read(core->entry, off, buf, n) == FCORE_OK;
-}
-
-static void slot_tick(void)
+static void store_tick(void)
 {
     health_checkin_self();
     vTaskDelay(1);
@@ -838,7 +835,7 @@ bool fpga_bus_load(fcore_family_t fam, fcore_pick_t pick, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
     fcore_info_t info;
-    const bool stored = fcore_find(fam, &info, slot_tick) == FCORE_OK;
+    const bool stored = pick != FCORE_PICK_BUILTIN && fcore_find(fam, &info, store_tick) == FCORE_OK;
     const fpga_builtin_core_t *const bi = fpga_builtin_core((uint8_t)fam);
     fcore_src_t srcs[FCORE_SOURCES_MAX];
     const uint8_t n = fcore_sources(pick, stored, bi != NULL, srcs);
@@ -851,7 +848,7 @@ bool fpga_bus_load(fcore_family_t fam, fcore_pick_t pick, const char **why)
     fpga_reload_status_t rs = FPGA_RELOAD_OK;
     for (uint8_t i = 0u; i < n; i++) {
         const bool from_store = srcs[i] == FCORE_SRC_STORED;
-        rs = from_store ? fpga_reload(slot_payload, &info, info.len, &rep)
+        rs = from_store ? fpga_reload(fcore_payload, &info, info.len, &rep)
                         : fpga_reload(fpga_builtin_payload, (void *)bi, bi->len, &rep);
         /* the core's own identity must name the family asked for (fpga_bus_service adopts it) */
         if (rs == FPGA_RELOAD_OK && fpga_bus_loaded_family() == (uint8_t)fam) {
@@ -909,9 +906,12 @@ bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t lo[2], const uint8_t
 bool fpga_bus_level(uint8_t ch, bus_level_t *out, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
+    static const bus_level_t none = { .ok = false };
+    *out = none;                              /* nothing measured: no levels, no off-scale samples */
     if (ch > 1u) { *why = "converter A or B"; return false; }
     if (!claim(why)) return false;
     req_ch = ch;
+    req_level = none;                         /* the acquisition task's measurement replaces it, if it runs one */
     const bool ok = post(REQ_LEVEL, why);
     *out = req_level;
     if (!ok && req_level.ok == false) *why = "no second level in the capture (no traffic on that line?)";

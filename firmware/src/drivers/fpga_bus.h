@@ -93,7 +93,8 @@ bool fpga_bus_active(void);
 /* Configure and start a decoder; thresholds per converter (codes: level 1 at >= hi, 0 below lo). */
 bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t th_lo[2], const uint8_t th_hi[2], const char **why);
 /* Measure converter ch's two levels (a capture of FPGA_BUS_LEVEL_WAVE_SH) and their thresholds; the decoder that
- * was running runs again after it. */
+ * was running runs again after it. *out is always written: with no measurement (refused, not taken) ok false and no
+ * off-scale samples; a measurement with no second level keeps its off-scale count. */
 bool fpga_bus_level(uint8_t ch, bus_level_t *out, const char **why);
 /* Which way round converter ch's CAN wire decodes: CAN at rate on it with thresholds lo..hi, as it is and inverted,
  * each until BUS_WIRE_MIN_FRAMES frames with a right CRC (clean[]: the CRC that covers ID and data came and was

@@ -1006,6 +1006,8 @@ void cmd_fpga_scope_center(const char *args)
     char buf[32];
     uint8_t ch = 1;
 
+    /* the scope's own front end only (another instrument may hold it: scope_frontend.h) */
+    if (current_mode != MODE_OSCILLOSCOPE) { usb_send_str("refused: not in scope mode\r\n"); return; }
     if (args == NULL) args = "";
     if (strlen(args) >= sizeof(buf)) {
         usb_send_str("Usage: fpga scope center [ch1|ch2] [0-9]\r\n");
@@ -1047,7 +1049,7 @@ void cmd_fpga_scope_center(const char *args)
          * centred. The two frontends are independent, so the other channel's
          * relays do not affect the result. */
         fpga_scope_set_range_diag((uint8_t)r);
-        vTaskDelay(pdMS_TO_TICKS(20));     /* relay/frontend settle */
+        vTaskDelay(pdMS_TO_TICKS(FE_SETTLE_MS));   /* relay/frontend settle (scope_frontend.h) */
         scope_center_stale_steps = 0;
         scope_center_one(ch, &dac, &mean);
         /* Name the channel and its reference in the output, so a log line

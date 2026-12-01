@@ -2,7 +2,9 @@
 #include "can_deep.h"
 #include "bus_level.h"
 
-#define ST3_STATE_LOG_MASK  0x03u   /* the log state's two bits at FPGA_CAN_ST3_STATE_LOG */
+#define ST3_STATE_LOG_MASK  ((1u << (FPGA_CAN_ST3_STATE_WFORCED - FPGA_CAN_ST3_STATE_LOG)) - 1u)   /* the log state's bits:
+                                                                    from FPGA_CAN_ST3_STATE_LOG up to wave forced's */
+#define ST3_LOG_T_BYTES     (FPGA_CAN_ST3_I_WIN - FPGA_CAN_ST3_I_LOG_T)   /* the timestamp: up to the windows' byte */
 #define ST3_WIN_SLOT_MASK   ((uint8_t)(FPGA_CAN_WIN_SLOTS - 1u))
 #define WIN_SAMPLE_A_SH     8u      /* a sample word: {converter A, converter B} */
 #define BYTE_MASK           0xFFu
@@ -18,7 +20,7 @@ can_deep_status_t can_deep_status_parse(const uint8_t *r)
     s.log_wrapped = ((st >> FPGA_CAN_ST3_STATE_LOGWRAP) & 1u) != 0u;
     s.log_wp = (uint16_t)((((uint16_t)r[FPGA_CAN_ST3_I_LOG_WP] << 8) | r[FPGA_CAN_ST3_I_LOG_WP + 1u]) & (CAN_DEEP_MEM_WORDS - 1u));
     s.log_t = 0u;
-    for (unsigned i = 0; i < 4u; i++) s.log_t = (s.log_t << 8) | r[FPGA_CAN_ST3_I_LOG_T + i];
+    for (unsigned i = 0; i < ST3_LOG_T_BYTES; i++) s.log_t = (s.log_t << 8) | r[FPGA_CAN_ST3_I_LOG_T + i];
     s.win_full = ((r[FPGA_CAN_ST3_I_WIN] >> FPGA_CAN_ST3_WIN_FULL) & 1u) != 0u;
     s.win_slot = r[FPGA_CAN_ST3_I_WIN] & ST3_WIN_SLOT_MASK;
     return s;

@@ -6,6 +6,10 @@
  * linear interpolation between the samples around each crossing; 50 % first, 10 % the last crossing before it, 90 %
  * the first after it), the overshoot past the level after, and when the
  * ringing settles within CAN_EDGE_SETTLE_PCT of the swing. Pure, host tested (tests/test_can_edge.c).
+ *
+ * Times are on converter A's clock: the converters are clocked in antiphase (fpga/bus rtl/adc_in.sv), and converter
+ * B's sample k is taken CAN_EDGE_B_LAG_Q after A's sample k, so B's crossings are moved that much later; the
+ * difference's sample k pairs A at k with B half a clock later, its crossings are taken at the middle of the two.
  */
 #ifndef CAN_EDGE_H
 #define CAN_EDGE_H
@@ -24,6 +28,10 @@
 #define CAN_EDGE_HI_PCT       90
 #define CAN_EDGE_SETTLE_PCT   10    /* settled: within this much of the swing from the level after, for good */
 
+/* Converter B samples half a clock (4 ns) after converter A at the same sample index: measured on unit #2
+ * (2026-12-01) with CH1 alone routed to both converters (one CAN-L wire on A and B): B's 50 % crossings came 0.47
+ * (rising) and 0.55 (falling) samples before A's, 64 edges each. */
+#define CAN_EDGE_B_LAG_Q      (CAN_EDGE_Q / 2)
 #define CAN_EDGE_WIRES        3u    /* converter A, converter B, the difference */
 #define CAN_EDGE_DIFF         2u
 
