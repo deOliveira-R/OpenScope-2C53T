@@ -57,6 +57,8 @@ static uint8_t wave_sh, wave_trig = 1u << FPGA_BUS_WTRIG_REC;
 static bool wave_auto;                        /* no waveform since the trigger was armed: one forced is allowed */
 static TickType_t wave_t_arm, wave_t_take;
 static uint8_t dec_ch, fe_inv;                /* the decoder's converter and the front end's inversion */
+static uint32_t dec_rate;                     /* ... its bit/s */
+static volatile uint32_t trig_gen;            /* moves when what triggers the waveform changes (match, decoder, mode) */
 
 /* ---- the newest record: the acquisition task writes, any task reads (seq odd while it is being written) */
 static bus_rec_t last_rec;
@@ -89,6 +91,7 @@ static unsigned req_match_n;
 static uint8_t req_wave_trig, req_capture;
 static bool req_wave_cfg;
 static uint8_t req_wave_sh, req_dec_ch, req_fe_inv;
+static uint32_t req_dec_rate;
 
 /* ---------------------------------------------------------------- SPI frames (acquisition task) */
 static void reg_write(uint8_t reg, uint8_t val)
@@ -284,6 +287,8 @@ static void wave_take(uint32_t wts)
     memcpy(w->th_hi, th_hi, sizeof w->th_hi);
     w->inv = fe_inv;
     w->dec_ch = dec_ch;
+    w->rate = dec_rate;
+    w->trig_gen = trig_gen;
     /* the records whose SOF is within one window before the first sample (a frame that began off the left edge)
      * up to the newest sample: the newest BUS_WAVE_RECS of them, in arrival order */
     const int64_t span = (int64_t)BUS_WAVE_N << wave_sh;
@@ -295,6 +300,10 @@ static void wave_take(uint32_t wts)
     }
     w->nrec = (uint8_t)np;
     for (uint32_t j = 0; j < np; j++) w->rec[j] = hist[pick[np - 1u - j]];
+    w->can_before = w->can_after = 0;
+    const int tf = bus_wave_trigger_frame(w);
+    for (int j = 0; tf >= 0 && j < (int)w->nrec; j++)
+        if (w->rec[j].type == FPGA_BUS_REC_CAN && j != tf) { if (j < tf) w->can_before++; else w->can_after++; }
     w->num = wave_count + 1u;
     taskENTER_CRITICAL();
     wave_pub = wi;
@@ -439,7 +448,8 @@ void fpga_bus_service(void)
     case REQ_APPLY:
         memcpy(cfg_regs, req_regs, sizeof cfg_regs); cfg_n = req_n;
         memcpy(th_lo, req_th_lo, sizeof th_lo); memcpy(th_hi, req_th_hi, sizeof th_hi);
-        wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; dec_ch = req_dec_ch; fe_inv = req_fe_inv;
+        wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; dec_ch = req_dec_ch; fe_inv = req_fe_inv; dec_rate = req_dec_rate;
+        trig_gen++;
         apply(); req_ok = true; req = REQ_NONE; break;
     case REQ_LEVEL:
         req_ok = level(req_ch, &req_level); req = REQ_NONE; break;
@@ -459,10 +469,12 @@ void fpga_bus_service(void)
         memcpy(match_regs, req_match, sizeof match_regs); match_n = req_match_n;
         write_match();
         wave_trig = req_wave_trig;
+        trig_gen++;
         if (wave_on() && wave_armed) wave_arm(true);
         req_ok = true; req = REQ_NONE; break;
     case REQ_CAPTURE:                          /* run, a new single, or stop (a held waveform is dropped) */
         wave_mode = req_capture; single_done = false;
+        if (req_capture != BUS_CAPTURE_STOP) trig_gen++;   /* a new waveform wanted: what is shown is older */
         if (wave_on()) wave_arm(wave_wanted());
         req_ok = true; req = REQ_NONE; break;
     case REQ_CAT_CLEAR:
@@ -545,7 +557,7 @@ bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t lo[2], const uint8_t
     if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
     req_n = bus_cfg_regs(cfg, req_regs, why);
     if (req_n == 0u) return false;
-    req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_dec_ch = cfg->ch;
+    req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_dec_ch = cfg->ch; req_dec_rate = cfg->rate;
     req_fe_inv = cfg->inv ? (uint8_t)(1u << cfg->ch) : 0u;
     for (unsigned c = 0; c < 2u; c++) {
         if (lo[c] >= hi[c]) { *why = "a threshold pair must have lo < hi"; return false; }
@@ -732,6 +744,12 @@ void fpga_bus_wave_release(unsigned reader)
 void fpga_bus_wave_info(fpga_bus_wave_info_t *out)
 {
     out->count = wave_count;
+    out->trig_gen = trig_gen;
+    out->age_ms = wave_count ? (uint32_t)((xTaskGetTickCount() - wave_t_take) * portTICK_PERIOD_MS) : 0u;
+    const int8_t pub = wave_pub;
+    bus_wave_t *const b = wbuf;
+    out->can_before = (b && pub >= 0) ? b[pub].can_before : 0u;
+    out->can_after  = (b && pub >= 0) ? b[pub].can_after : 0u;
     out->on = wbuf != NULL && wave_cfg && st.running && (caps & FPGA_BUS_CAP_WAVE) != 0u;
     out->mode = wave_mode;
     out->waiting = out->on && wave_armed;

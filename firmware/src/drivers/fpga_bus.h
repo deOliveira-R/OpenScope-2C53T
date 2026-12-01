@@ -39,6 +39,7 @@
 #define FPGA_BUS_CYCLES_PER_MS  (FPGA_BUS_CLK_HZ / 1000u)   /* the bus core's clock, per MCU tick */
 #define FPGA_BUS_WAVE_REST_MS   200u    /* run: the trigger rests this long after a waveform (five a second: a trace
                                             that can be read, and 2 KB of SPI each instead of one per frame) */
+#define FPGA_BUS_WAVE_STALE_MS 1000u    /* run: no new waveform this long: the page says it is waiting (five rests) */
 #define FPGA_BUS_WAVE_AUTO_MS  1000u    /* run: nothing has triggered this long since entry: one waveform forced, so the
                                             line shows (then only real triggers) */
 #define FPGA_BUS_ST_WAVE_STATE_MASK 0x03u   /* E0 state byte bits 1:0: the waveform's state, FPGA_BUS_WS_* (bus_cmd.sv) */
@@ -139,6 +140,9 @@ typedef struct {
     uint8_t  mode;               /* bus_capture_t */
     bool     waiting;            /* armed: waiting for its trigger */
     bool     single_done;
+    uint32_t trig_gen;           /* what triggers it now; a waveform with another (bus_wave_t trig_gen) is older */
+    uint32_t age_ms;             /* since the newest waveform came */
+    uint8_t  can_before, can_after;   /* the newest's CAN frames around its trigger's (LEFT / RIGHT) */
 } fpga_bus_wave_info_t;
 void fpga_bus_wave_info(fpga_bus_wave_info_t *out);
 /* The newest waveform, held for the reader until it lets go (no copy: it is in the pool, and it is not written while

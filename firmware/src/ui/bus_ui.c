@@ -491,7 +491,7 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
     char t[16];
     if (ph->bit_q > 0) {                       /* the frame's own bit time, against bus.rate */
         const uint32_t rate = bit_text(w, ph->bit_q, t, sizeof t);
-        const int64_t ppm = s->rate ? ((int64_t)rate - (int64_t)s->rate) * PPM / (int64_t)s->rate : 0;
+        const int64_t ppm = w->rate ? ((int64_t)rate - (int64_t)w->rate) * PPM / (int64_t)w->rate : 0;
         const int64_t a = ppm < 0 ? -ppm : ppm;
         k += snprintf(v, sizeof v, "bit %s us (%s%ld.%ld%%)   ", t, ppm < 0 ? "-" : "+", (long)(a / PPM_PER_PCT),
                       (long)((a / PPM_PER_PERMILLE) % 10));
@@ -499,7 +499,7 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
         const int32_t q = bus_wave_bit_estimate(lv);
         const uint32_t rate = q > 0 ? bit_text(w, q * CAN_BITS_Q / BUS_WAVE_BIT_Q, t, sizeof t) : 0u;
         if (rate) snprintf(v, sizeof v, "the line's bits ~%s us = ~%lu kbit/s; bus.rate %lu", t,
-                           (unsigned long)((rate + BIT_PER_KBIT / 2u) / BIT_PER_KBIT), (unsigned long)s->rate);
+                           (unsigned long)((rate + BIT_PER_KBIT / 2u) / BIT_PER_KBIT), (unsigned long)w->rate);
         else      snprintf(v, sizeof v, "no bit time to measure");
         line(TR_PHYS_ROW + 1u, v, th->warning, th);
         return;
@@ -515,21 +515,20 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
 /* the frame to place: the trigger's (the last CAN frame that starts before the trigger's sample), moved by LEFT/RIGHT */
 static int chosen_frame(const bus_wave_t *w)
 {
-    int trig = -1, first = -1, last = -1;
+    int first = -1, last = -1;
     for (int i = 0; i < (int)w->nrec; i++) {
         if (w->rec[i].type != FPGA_BUS_REC_CAN) continue;
         if (first < 0) first = i;
         last = i;
-        if (bus_wave_index(w, w->rec[i].ts_ext) <= (int32_t)BUS_WAVE_TRIG_I) trig = i;
     }
-    if (first < 0) return -1;
-    int at = trig >= 0 ? trig : first, d = bus_screen_sel_delta();
+    int at = bus_wave_trigger_frame(w), d = bus_screen_sel_delta();
+    if (at < 0) return -1;
     while (d > 0 && at < last)  { at++; if (w->rec[at].type == FPGA_BUS_REC_CAN) d--; }
     while (d < 0 && at > first) { at--; if (w->rec[at].type == FPGA_BUS_REC_CAN) d++; }
     return at;
 }
 
-static void frame_list(const bus_wave_t *w, int chosen, const theme_t *th)
+static void frame_list(const bus_wave_t *w, int chosen, bool fresh, const theme_t *th)
 {
     const unsigned row0 = TR_LIST_ROW;
     const int64_t t_trig = bus_wave_time(w, (int32_t)BUS_WAVE_TRIG_I);
@@ -547,7 +546,8 @@ static void frame_list(const bus_wave_t *w, int chosen, const theme_t *th)
         record_text(rec, v + k, sizeof v - (size_t)k);
         can_frame_t f;
         const bool can = can_frame_from_rec(rec, &f);
-        const uint16_t fg = (can && f.errs) ? th->warning : (can && f.matched ? th->trigger : th->text_primary);
+        /* the trigger's colour only under the trigger in force (an older waveform's matches were another's) */
+        const uint16_t fg = (can && f.errs) ? th->warning : (can && f.matched && fresh ? th->trigger : th->text_primary);
         row_text(row0 + r, v, fg, bg);
     }
 }
@@ -557,8 +557,15 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
     char v[160], key[12], m[12];                    /* the decoder's text (64), the trigger, the state */
     fpga_bus_wave_info_t wi;
     fpga_bus_wave_info(&wi);
+    bus_view_t *work;
+    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_DISPLAY, &work);
+    /* waiting: what is shown was taken under another trigger, or nothing new has come for a while */
+    const bool current = w && w->trig_gen == wi.trig_gen;
+    const bool waiting = !current || wi.age_ms >= FPGA_BUS_WAVE_STALE_MS;
     const char *state = !wi.on ? "no waveform" : wi.mode == BUS_CAPTURE_STOP ? "stopped" :
-                        wi.mode == BUS_CAPTURE_SINGLE ? (wi.single_done ? "single: held" : "single: waiting") : "run";
+                        wi.mode == BUS_CAPTURE_SINGLE ? (wi.single_done && current ? "single: held" : "single: waiting") :
+                        waiting ? "run: waiting" : "run";
+    const bool state_ok = wi.mode == BUS_CAPTURE_RUN && !waiting;
     if (s->match) { can_key_text(s->mid, key, sizeof key); prop_format(P(BUS_MERR), s->merr, m, sizeof m); }
     snprintf(v, sizeof v, "%s   trig %s%s%s", decoder, s->match ? key : "any frame", s->match ? " " : "", s->match ? m : "");
     /* the decoder and trigger at the left, cut where the run state begins at the right */
@@ -567,13 +574,11 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
     row_box(0, BUS_LABEL_X, (uint16_t)(LCD_WIDTH - BUS_LABEL_X - sw), v, th->text_primary, th->background);
     const uint16_t y0 = row_y(0);
     font_draw_string_box((uint16_t)(LCD_WIDTH - sw), y0, (uint16_t)(sw - TR_STATE_PAD), state,
-                         wi.mode == BUS_CAPTURE_RUN ? th->success : th->warning, th->background, &font_small, FONT_ALIGN_RIGHT);
+                         state_ok ? th->success : th->warning, th->background, &font_small, FONT_ALIGN_RIGHT);
     lcd_fill_rect((uint16_t)(LCD_WIDTH - TR_STATE_PAD), y0, TR_STATE_PAD, BUS_ROW_H, th->background);
     lcd_fill_rect((uint16_t)(LCD_WIDTH - sw), (uint16_t)(y0 + font_small.height), sw,
                   (uint16_t)(BUS_ROW_H - font_small.height), th->background);
 
-    bus_view_t *work;
-    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_DISPLAY, &work);
     if (!w || !work) {
         lcd_fill_rect(0, TR_TOP, LCD_WIDTH, (uint16_t)(SOFTKEY_BAR_Y - TR_TOP), th->background);
         font_draw_string(TR_X0, TR_TOP, wi.on ? "waiting for the first waveform" : "no waveform (decoder off)",
@@ -584,7 +589,7 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
     bus_wave_levels(w, w->dec_ch, work->lv);
     const int ci = chosen_frame(w);
     can_frame_t f;
-    const bool placed = ci >= 0 && can_bits_on_wave(w, work->lv, &w->rec[ci], s->rate, &f, &work->bits, &work->place);
+    const bool placed = ci >= 0 && can_bits_on_wave(w, work->lv, &w->rec[ci], w->rate, &f, &work->bits, &work->place);
     uint32_t k0 = 0, span = BUS_WAVE_N;                     /* the whole waveform, or the frame and some line */
     if (placed) {
         const int32_t margin = TR_MARGIN_BITS * (work->place.n ? (work->place.end - work->place.start[0]) / work->place.n : 0);
@@ -606,7 +611,7 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
              th->text_secondary, th);
         row_clear(TR_PHYS_ROW + 1u, th->background);
     }
-    frame_list(w, ci, th);
+    frame_list(w, ci, w->trig_gen == wi.trig_gen, th);
     fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
 }
 
@@ -632,7 +637,15 @@ void bus_ui_draw(bool full)
         snprintf(d, sizeof d, "%s %lu bit/s on CH%u (%s)%s", family_name(c.proto), (unsigned long)s.rate, c.ch + 1u, a,
                  st.running ? "" : " not running");
     }
-    if (cfg && c.proto == BUS_PROTO_CAN && s.view == BUS_VIEW_TRACE) trace_page(&s, d, th);
-    else if (cfg && c.proto == BUS_PROTO_CAN)                         can_page(&s, &st, d, th);
-    else                                                              status_page(&s, &st, d, th);
+    const bool can = bus_setup_is_can(&s);        /* the CAN views (and their softkeys), set up or not */
+    if (can && s.view == BUS_VIEW_TRACE) {
+        /* the trace's status line is shared with the trigger and the run state: the decoder in short */
+        if (fpga_bus_active() && s.run && cfg)
+            snprintf(d, sizeof d, s.rate % BIT_PER_KBIT ? "CAN %lu bit/s CH%u%s" : "CAN %lu kbit/s CH%u%s",
+                     (unsigned long)(s.rate % BIT_PER_KBIT ? s.rate : s.rate / BIT_PER_KBIT), c.ch + 1u,
+                     st.running ? "" : " not running");
+        trace_page(&s, d, th);
+    }
+    else if (can) can_page(&s, &st, d, th);
+    else          status_page(&s, &st, d, th);
 }

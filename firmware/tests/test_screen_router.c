@@ -521,7 +521,8 @@ static void test_fw_table(void)
     ui_router_init(MODE_COUNT);
     CHECK("not a mode: the scope, and current_mode says so", screen_base() == SCR_SCOPE && current_mode == MODE_OSCILLOSCOPE);
     CHECK("the Bus page's softkey bar: every label has a handler, no handler without a label",
-          bus_screen_bar() != NULL && softkey_bar_valid(bus_screen_bar()));
+          softkey_bar_valid(bus_screen_bar_for(true)) && softkey_bar_valid(bus_screen_bar_for(false)) &&
+          bus_screen_bar() == bus_screen_bar_for(false));   /* no probe on a bus (the defaults): not CAN's */
 }
 
 static void test_fw_stack_authority(void)

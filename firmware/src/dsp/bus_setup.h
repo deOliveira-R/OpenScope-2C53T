@@ -97,6 +97,16 @@ void bus_setup_defaults(bus_setup_t *s);
  * bus_cfg_regs' own reason (a rate the core cannot hold, ...). */
 bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why);
 
+/* The probes are on CAN only (CAN-L and / or CAN-H, nothing else): the Bus page's CAN views and softkeys. Cheap
+ * enough for every display frame (bus_setup_cfg also checks the registers). */
+static inline bool bus_setup_line_can(uint8_t l) { return l == BUS_LINE_CANL || l == BUS_LINE_CANH; }
+static inline bool bus_setup_is_can(const bus_setup_t *s)
+{
+    return (bus_setup_line_can(s->line[0]) || bus_setup_line_can(s->line[1])) &&
+           (s->line[0] == BUS_LINE_OFF || bus_setup_line_can(s->line[0])) &&
+           (s->line[1] == BUS_LINE_OFF || bus_setup_line_can(s->line[1]));
+}
+
 /* The CAN match the set asks for: the ID word under the full ID and IDE (a standard 0x123 is not the extended
  * 0x00000123), RTR not compared, no data condition; match off is a match no frame meets. */
 void bus_setup_match(const bus_setup_t *s, bus_match_t *m);

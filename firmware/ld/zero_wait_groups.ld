@@ -97,6 +97,7 @@ _ezw_pixel = .;
     */fpga_boot.o(.text.fpga_core_kind)
     */fpga_bus.o(.text .text*)
     */bus_rec.o(.text .text*)
+    */bus_wave.o(.text.bus_wave_index .text.bus_wave_trigger_frame)
     */can_catalog.o(.text.can_frame_from_rec .text.can_catalog_feed .text.file_frame .text.entry_for
                     .text.can_catalog_find .text.can_catalog_gap .text.can_catalog_clear)
     */bus_level.o(.text .text*)
@@ -227,7 +228,7 @@ _ezw_record = .;
     */math_channel.o(.rodata.mant.* .rodata.names.* .rodata.suffix.*)
     */meas_select.o(.rodata.fft_meas_labels)
     */measure_strip.o(.rodata.mstrip_show_priority)
-    */bus_screen.o(.rodata.bus_bar)
+    */bus_screen.o(.rodata.bus_bar_can .rodata.bus_bar_other)
     */meter_screen.o(.rodata.meter_bar_cont .rodata.meter_bar_fuse .rodata.meter_bar_fuse_scan
                      .rodata.meter_bar_fuse_types .rodata.meter_bar_limits .rodata.meter_bar_main
                      .rodata.meter_bar_temp)

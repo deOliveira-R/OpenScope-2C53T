@@ -622,7 +622,7 @@ static void test_membership(void)
     /* the ones the design names */
     static const uint16_t out[] = { PROP_ID_IL_GAIN, PROP_ID_IL_OFFSET, PROP_ID_IL_SKEW, PROP_ID_IL_KNOTS,
         PROP_ID_GEN_OUT, PROP_ID_METER_HOLD, PROP_ID_METER_REL, PROP_ID_VIEW_RUN, PROP_ID_SYS_INSTRUMENT,
-        PROP_ID_SYS_MODE };
+        PROP_ID_SYS_MODE, PROP_ID_BUS_CAPTURE };
     for (unsigned k = 0; k < sizeof out / sizeof out[0]; k++) CHECK(model_session_excluded(prop_by_id(out[k])));
     static const uint16_t in[] = { PROP_ID_CH1_ENABLED, PROP_ID_CH2_ENABLED, PROP_ID_CH1_POS, PROP_ID_VIEW_MODE,
         PROP_ID_VIEW_PERSIST, PROP_ID_TB_ROLLSTEP, PROP_ID_TRIG_X, PROP_ID_VIEW_CURSOR, PROP_ID_GEN_BOOTOUT,

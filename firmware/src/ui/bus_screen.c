@@ -9,7 +9,8 @@
 #include "fpga_bus.h"
 #include "bus_setup.h"
 
-#define BUS_SCREEN_MIN_FRAMES  5u    /* at most one repaint per 250 ms (50 ms display ticks): counts stay readable */
+#define BUS_SCREEN_MIN_FRAMES  5u
+#define BUS_BAR_OTHER_EPOCH    0x5A5A5A5Au   /* mixed in when the other bus's bar is up: a switch repaints the bar */    /* at most one repaint per 250 ms (50 ms display ticks): counts stay readable */
 
 /* ── the frame the trace shows: the input task moves it, the display task reads it ─────────────────────────────── */
 
@@ -21,8 +22,12 @@ int bus_screen_sel_delta(void) { return sel_delta; }
 
 static void sel_step(int dir)
 {
-    const int d = sel_delta + dir;
-    if (d >= -(int)BUS_WAVE_RECS && d <= (int)BUS_WAVE_RECS) sel_delta = (int8_t)d;
+    fpga_bus_wave_info_t in;
+    fpga_bus_wave_info(&in);
+    int d = sel_delta + dir;                    /* within the frames the newest waveform has */
+    if (d < -(int)in.can_before) d = -(int)in.can_before;
+    if (d > (int)in.can_after) d = (int)in.can_after;
+    sel_delta = (int8_t)d;
 }
 
 /* ── the softkey bar (status_bar.c draws it, main.c repaints it on bus_softkeys_epoch) ─────────────────────────── */
@@ -44,15 +49,29 @@ static void p_mark(void)
     if (!fpga_bus_mark(BUS_MARK_SRC_KEY, NULL, NULL)) scope_show_popup("Mark NOT made (busy)");
 }
 
-static const softkey_bar_t bus_bar = { {
+/* CAN: the trace and the catalog; another bus has only its status page, so only the mark (a label must do something
+ * visible: softkey.h) */
+static const softkey_bar_t bus_bar_can = { {
     { "View",    v_view,    p_view,    NULL },
     { "Single",  v_capture, p_single,  NULL },
     { "Trigger", v_trigger, p_trigger, NULL },
     { "Mark",    v_mark,    p_mark,    NULL },
 } };
+static const softkey_bar_t bus_bar_other = { {
+    { NULL, NULL, NULL, NULL },
+    { NULL, NULL, NULL, NULL },
+    { NULL, NULL, NULL, NULL },
+    { "Mark",    v_mark,    p_mark,    NULL },
+} };
 
-const softkey_bar_t *bus_screen_bar(void) { return &bus_bar; }
-uint32_t bus_softkeys_epoch(void) { return softkey_bar_epoch(&bus_bar); }
+const softkey_bar_t *bus_screen_bar_for(bool can) { return can ? &bus_bar_can : &bus_bar_other; }
+
+const softkey_bar_t *bus_screen_bar(void) { return bus_screen_bar_for(bus_setup_is_can(&bus_setup)); }
+uint32_t bus_softkeys_epoch(void)
+{
+    const softkey_bar_t *b = bus_screen_bar();
+    return softkey_bar_epoch(b) ^ (b == &bus_bar_can ? 0u : BUS_BAR_OTHER_EPOCH);   /* the bar itself changes too */
+}
 
 /* ── input task ────────────────────────────────────────────────────── */
 
@@ -96,7 +115,7 @@ static scr_res_t b_key(scr_key_t k)
 {
     if (k.is_long) return SCR_HANDLED;
     const int8_t slot = softkey_slot_for_button(k.btn);   /* the four keys under the screen do what the bar says */
-    if (slot >= 0) { (void)softkey_bar_press(&bus_bar, slot); return SCR_DRAW; }
+    if (slot >= 0) { (void)softkey_bar_press(bus_screen_bar(), slot); return SCR_DRAW; }
     switch (k.btn) {
     case BTN_MENU:
         (void)prop_set_local(P(SYS_MODE), (int32_t)MODE_HOME, ORIGIN_KEY, NULL);
@@ -144,7 +163,9 @@ static uint32_t b_epoch(void)
     h = redraw_epoch_mix(h, (uint32_t)theme_get_id());
     h = redraw_epoch_mix(h, prop_group_epoch(PG_BUS));
     h = redraw_epoch_mix(h, fpga_bus_marks());
-    h = redraw_epoch_mix(h, wi.count ^ ((uint32_t)wi.single_done << 30) ^ ((uint32_t)wi.on << 29));
+    h = redraw_epoch_mix(h, wi.count ^ ((uint32_t)wi.single_done << 30) ^ ((uint32_t)wi.on << 29) ^
+                            ((uint32_t)(wi.age_ms >= FPGA_BUS_WAVE_STALE_MS) << 28));
+    h = redraw_epoch_mix(h, wi.trig_gen);
     h = redraw_epoch_mix(h, (uint32_t)bus_screen_sel_delta());
     if (bus_setup.view == BUS_VIEW_IDS) {      /* the trace view does not show the counts: it repaints by waveform */
         h = redraw_epoch_mix(h, fpga_bus_catalog_seq());

@@ -26,10 +26,18 @@ typedef struct {
     uint8_t   th_lo[2], th_hi[2];  /* the front end then: a converter reads 1 at >= hi, 0 below lo */
     uint8_t   inv;                 /* bit c: converter c inverted after the threshold */
     uint8_t   dec_ch;              /* the converter the decoder read */
+    uint32_t  rate;                /* the decoder's bit/s then (bus_cfg_t rate) */
+    uint32_t  trig_gen;            /* the trigger it was taken under (fpga_bus_wave_info_t trig_gen) */
+    uint8_t   can_before, can_after;   /* CAN frames in it before / after the trigger's (the last that starts before
+                                          the trigger's sample) */
     uint8_t   code[2][BUS_WAVE_N]; /* converter A (CH1), B (CH2), oldest first */
     uint8_t   nrec;
     bus_rec_t rec[BUS_WAVE_RECS];  /* in arrival order */
 } bus_wave_t;
+
+/* The trigger's frame: the last CAN record that starts at or before the trigger's sample (else the first CAN record);
+ * -1: none. */
+int bus_wave_trigger_frame(const bus_wave_t *w);
 
 /* The first sample at or after time ts: may be < 0 (before the window) or >= BUS_WAVE_N (after it). */
 int32_t bus_wave_index(const bus_wave_t *w, int64_t ts);
