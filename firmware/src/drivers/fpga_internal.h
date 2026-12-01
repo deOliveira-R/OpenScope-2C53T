@@ -10,7 +10,7 @@
 
 #include "fpga.h"
 #include "flash_fs.h"
-#include "../util/fpga_slot.h"
+#include "../util/fpga_cores.h"
 #include "../util/cal_backup_core.h"
 #include "fpga_meter_plan.h"
 #include "meter_data.h"

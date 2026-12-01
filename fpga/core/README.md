@@ -89,7 +89,9 @@ To put a build into the firmware:
         --name capcore_d6 --guard FPGA_BITSTREAM_CORE_H fpga/core/build/top.fs \
         firmware/src/drivers/fpga_bitstream_core.h
 
-or load it into the unit's bitstream slot without reflashing: `scripts/fpga_put.py build/top.fs --name NAME --load`.
+or, for development, store it in the unit's FPGA core store without reflashing and have it load at power-on:
+`scripts/fpga_put.py build/top.fs --family capture --boot --name NAME` (`--load` also loads it now; `fpga cores boot N off`
+goes back to the compiled-in design).
 
 ## SystemVerilog subset
 

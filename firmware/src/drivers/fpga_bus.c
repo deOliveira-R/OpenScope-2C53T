@@ -7,7 +7,7 @@
 #include "fpga_boot.h"
 #include "watchdog.h"
 #include "../dsp/bus_ident.h"
-#include "../util/fpga_slot.h"
+#include "../util/fpga_cores.h"
 #include "scope_frontend.h"     /* fpga_scope_posture_gen: the capture core back is the scope's posture back */
 #include "../dsp/bus_setup.h"   /* bus_capture_t */
 
@@ -593,8 +593,8 @@ static bool post(req_kind_t k, const char **why)
 
 static bool slot_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
 {
-    (void)ctx;
-    return fslot_read(off, buf, n) == FSLOT_OK;
+    const fcore_info_t *core = ctx;
+    return fcore_read(core->entry, off, buf, n) == FCORE_OK;
 }
 
 static void slot_tick(void)
@@ -603,16 +603,16 @@ static void slot_tick(void)
     vTaskDelay(1);
 }
 
-bool fpga_bus_enter(const char **why)
+bool fpga_bus_enter(fcore_family_t fam, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
     if (fpga_core_kind() == FPGA_CORE_BUS) return true;
-    fslot_info_t info;
-    if (fslot_verify(&info, slot_tick) != FSLOT_OK) { *why = "no valid design in the flash slot (scripts/fpga_put.py)"; return false; }
+    fcore_info_t info;
+    if (fcore_find(fam, &info, slot_tick) != FCORE_OK) { *why = "no valid core of that family in the flash (scripts/fpga_put.py)"; return false; }
     fpga_reload_report_t rep;
-    const fpga_reload_status_t rs = fpga_reload(slot_payload, NULL, info.len, &rep);
+    const fpga_reload_status_t rs = fpga_reload(slot_payload, &info, info.len, &rep);
     if (rs == FPGA_RELOAD_OK && fpga_core_kind() == FPGA_CORE_BUS) return true;   /* fpga_bus_service adopts it */
-    *why = (rs != FPGA_RELOAD_OK) ? "the slot's design did not load" : "the slot's design is not the bus core";
+    *why = (rs != FPGA_RELOAD_OK) ? "the stored core did not load" : "the stored core is not the bus core";
     if (rs != FPGA_RELOAD_NOT_EMPTY) (void)fpga_reload(NULL, NULL, 0, &rep);   /* the capture core back */
     return false;
 }

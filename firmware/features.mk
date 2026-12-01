@@ -104,7 +104,7 @@ USBDRIVE_bit       := 2
 # `full` leaves it out.
 # A/B 2026-11-18 (app-coldtrace-meter): 31,864 B flash, 264 B RAM
 # (shell_bench.o 24.0 KB; the rows and their help text in usb_debug.o 4.4 KB;
-# code in fpga_slot.o, fpga.o, flash_fs.o, lcd.o and others that only these
+# code in the FPGA design store, fpga.o, flash_fs.o, lcd.o and others that only these
 # commands call 4.3 KB).
 FEATURE_LIST += BENCHSHELL
 BENCHSHELL_desc      := Bench shell: raw FPGA SPI3 GPIO USART memory and flash commands

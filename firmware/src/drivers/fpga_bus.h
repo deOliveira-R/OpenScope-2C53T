@@ -3,13 +3,14 @@
  *
  * The Bus instrument loads OpenScope's bus analyser core (fpga/bus) into the FPGA in place of the capture core,
  * configures a decoder, and empties the core's record FIFO every FPGA_BUS_POLL_MS into a ring the consumers take
- * records from. The core is loaded from the flash slot (scripts/fpga_put.py) and accepted only when its answer to
+ * records from. The core is loaded from the flash core store (util/fpga_cores.h, scripts/fpga_put.py): the newest
+ * valid core of the family asked for, accepted only when its answer to
  * E2 says it is the bus core (fpga_core_kind() == FPGA_CORE_BUS); leaving loads the compiled-in capture core again.
  *
  * The ring is the Bus instrument's part of the shared pool (dsp/bus_pool.h): attached when the Bus posture takes
  * the pool, detached before it gives it back (tasks/input_handler.c). The CAN catalog sits next to it and is fed
  * from the same records (dsp/can_catalog.h). A bus core loaded with no ring attached (by
- * `fpga reload slot` or scripts/fpga_put.py --load under another instrument) decodes, but its records are only
+ * `fpga reload core N` or scripts/fpga_put.py --load under another instrument) decodes, but its records are only
  * counted (no_ring) and kept as the last one: nothing is written into a pool another owner holds.
  *
  * Who does what: fpga_bus_enter / fpga_bus_exit run in the caller's task (they reload the FPGA, which suspends the
@@ -26,6 +27,7 @@
 #include "../dsp/bus_rec.h"
 #include "../dsp/bus_level.h"
 #include "../dsp/bus_pool.h"
+#include "../util/fpga_cores.h"
 
 #define FPGA_BUS_POLL_MS          1u     /* one tick: a FIFO emptied at every poll keeps what a burst leaves
                                             (fpga/bus bench, uart_poll_overflow) */
@@ -64,8 +66,9 @@ typedef struct {
     bool     running;            /* a decoder configured and on */
 } fpga_bus_stats_t;
 
-/* Load the bus core from the flash slot. False (and the capture core back, if the FPGA was touched) with *why. */
-bool fpga_bus_enter(const char **why);
+/* Load the newest valid core of family fam from the flash core store. False (and the capture core back, if the FPGA
+ * was touched) with *why. */
+bool fpga_bus_enter(fcore_family_t fam, const char **why);
 /* Load the compiled-in capture core again. */
 bool fpga_bus_exit(const char **why);
 bool fpga_bus_active(void);

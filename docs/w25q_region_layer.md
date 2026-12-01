@@ -44,7 +44,7 @@ Derived from `reverse_engineering/analysis_v120/w25q128_flash_map_2026-06-13.md`
 | `usercal` | `0xF00000`–`0xF0FFFF` | 64 KB | append log — user calibration overlay |
 | `settings` | `0xF10000`–`0xF1FFFF` | 64 KB | append log — saved settings |
 | `session` | `0xF20000`–`0xF20FFF` | 4 KB | append log — the session snapshot (Startup on Boot = Restore), one sector taken from the bottom of `modules` (`session_store.h`) |
-| `modules` | `0xF21000`–`0xF6EFFF` | 312 KB | read/write — module data assets; the FPGA slot is its first 128 KB |
+| `modules` | `0xF21000`–`0xF6EFFF` | 312 KB | read/write — module data assets (unused; the FPGA cores are in the claimed region `fpgacores`, `0x600000`, 1 MB: `fpga_cores.h`) |
 | `session2` | `0xF6F000`–`0xF6FFFF` | 4 KB | second bank of the `session` log |
 | `logo` | `0xF70000`–`0xF9FFFF` | 192 KB | read/write — boot logo, one 320x240 RGB565 record (`logo_store.h`, [gallery.md](gallery.md)) |
 | `scratch` | `0xFA0000`–`0xFFCFFF` | 372 KB | read/write — on-device screenshot gallery: 9 slots of 40 KB at `0xFA0000 + k*0xA000` ([gallery.md](gallery.md)) |

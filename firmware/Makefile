@@ -161,7 +161,7 @@ C_SOURCES += src/ui/gallery_nav.c
 C_SOURCES += src/ui/gallery_ui.c
 C_SOURCES += src/ui/gallery_screen.c
 C_SOURCES += src/util/logo_store.c
-C_SOURCES += src/util/fpga_slot.c
+C_SOURCES += src/util/fpga_cores.c
 C_SOURCES += src/ui/logo_ui.c
 C_SOURCES += src/ui/overlay_screens.c
 C_SOURCES += src/ui/overlay_ui.c
@@ -1626,14 +1626,15 @@ $(BUILD_DIR)/test_logo: tests/test_logo.c src/util/logo_store.c src/util/logo_st
 .PHONY: test-logo
 test-logo: $(BUILD_DIR)/test_logo
 
-# FPGA design slot (fpga_slot.h): record format, header CRC, sequential upload,
-# commit last, CRC refusal, verify, and that an upload touches nothing outside
-# the slot's span. Synthetic payloads only. See tests/test_fpga_slot.c.
-$(BUILD_DIR)/test_fpga_slot: tests/test_fpga_slot.c src/util/fpga_slot.c src/util/fpga_slot.h \
-                        src/drivers/flash_regions.c src/drivers/flash_regions.h \
+# FPGA core store (fpga_cores.h): record format, header CRC, sequential upload,
+# commit last, CRC refusal, newest valid core of a family, where AUTO uploads
+# go, the boot flag on one entry, the claim, and that an upload touches nothing
+# outside its entry. Synthetic payloads only. See tests/test_fpga_cores.c.
+$(BUILD_DIR)/test_fpga_cores: tests/test_fpga_cores.c src/util/fpga_cores.c src/util/fpga_cores.h \
+                        src/drivers/flash_regions.c src/drivers/flash_regions.h src/drivers/fpga_can_regs.h \
                         src/util/cal_backup_core.c | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/util -Isrc/drivers $< \
-		src/util/fpga_slot.c src/drivers/flash_regions.c \
+		src/util/fpga_cores.c src/drivers/flash_regions.c \
 		src/util/cal_backup_core.c -o $@
 
 # The trigger edge register rule (dsp/trig_edge_reg.h): never to a design that
@@ -1758,8 +1759,8 @@ test-can-catalog: $(BUILD_DIR)/test_can_catalog
 test-core-regs-header:
 	python3 -I ../fpga/core/tools/gen_c_header.py --check src/drivers/fpga_core_regs.h
 
-.PHONY: test-fpga-slot
-test-fpga-slot: $(BUILD_DIR)/test_fpga_slot
+.PHONY: test-fpga-cores
+test-fpga-cores: $(BUILD_DIR)/test_fpga_cores
 	$<
 
 # USB Sharing (parity C16): the read-only FAT12 volume synthesised from the

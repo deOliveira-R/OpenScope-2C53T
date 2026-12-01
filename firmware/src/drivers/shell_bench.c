@@ -95,7 +95,7 @@
 #include "../ui/logo_ui.h"
 #include "watchdog.h"
 #include "../util/cal_backup_core.h"
-#include "../util/fpga_slot.h"
+#include "../util/fpga_cores.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -1354,25 +1354,29 @@ void cmd_fpga_diag_clear(void)
 }
 
 /*
- * FPGA design slot (util/fpga_slot.h) and runtime reload (fpga_reload()).
- *   fpga slot [info]                          what is stored, and whether its CRC holds
- *   fpga slot put <len> <crc32hex> <name> [force]   erase, start an upload
- *   fpga slot data <off> <hex>                <= 48 bytes at the next expected offset
- *   fpga slot pos | end | clear
- *   fpga reload [builtin|slot]                PC6 power cycle of the FPGA, then upload
- * scripts/fpga_put.py drives this; every reply starts "fpga slot:" / "fpga reload:"
- * and a failure says "err".
+ * FPGA core store (util/fpga_cores.h) and runtime reload (fpga_reload()).
+ *   fpga cores                                every entry, whether its CRC holds, the claim, what the FPGA was sent
+ *   fpga cores info <n>                       one entry
+ *   fpga cores put <n|auto> <family> <len> <crc32hex> <name>   erase the entry, start an upload
+ *   fpga cores data <off> <hex>               <= 48 bytes at the next expected offset
+ *   fpga cores pos | end
+ *   fpga cores boot <n> on|off                the entry loads at power-on (one entry at most)
+ *   fpga cores clear <n>
+ *   fpga reload [builtin | core <n> | <family>]   PC6 power cycle of the FPGA, then upload
+ * (`fpga core`, without the s, is the running capture core's status: shell_scope.c.)
+ * <family> is a name (bus, can, capture) or its number. scripts/fpga_put.py drives this;
+ * every reply starts "fpga cores:" / "fpga reload:" and a failure says "err".
  */
-static fslot_upload_t s_fslot_up;
-static char s_fpga_loaded[FSLOT_NAME_LEN + 88];   /* "" until a reload: then what the boot upload sent */
+static fcore_upload_t s_fcore_up;
+static char s_fpga_loaded[FCORE_NAME_LEN + 88];   /* "" until a reload: then what the boot upload sent */
 
-static void fslot_tick(void)
+static void fcore_tick(void)
 {
     health_checkin_self();
     vTaskDelay(1);
 }
 
-static int fslot_hexbyte(const char *p)
+static int fcore_hexbyte(const char *p)
 {
     int v = 0;
     for (int i = 0; i < 2; i++) {
@@ -1386,148 +1390,207 @@ static int fslot_hexbyte(const char *p)
     return v;
 }
 
-void cmd_fpga_slot(const char *args)
+/* Copy the next space-separated word of *p into out (at most cap-1 chars) and
+ * step past it; false when there is none or it is longer. */
+static bool fcore_word(const char **p, char *out, uint32_t cap)
+{
+    const char *s = *p;
+    while (*s == ' ') s++;
+    uint32_t k = 0;
+    while (s[k] != '\0' && s[k] != ' ') { if (k + 1u >= cap) return false; out[k] = s[k]; k++; }
+    out[k] = '\0';
+    *p = s + k;
+    return k != 0u;
+}
+
+/* An entry number, 0..FCORE_ENTRIES-1. */
+static bool fcore_entry_arg(const char *w, uint8_t *entry)
+{
+    uint32_t v = 0;
+    if (*w == '\0') return false;
+    for (; *w != '\0'; w++) {
+        if (*w < '0' || *w > '9') return false;
+        v = v * 10u + (uint32_t)(*w - '0');
+        if (v >= FCORE_ENTRIES) return false;
+    }
+    *entry = (uint8_t)v;
+    return true;
+}
+
+static const char *fcore_family_label(uint8_t family, char *buf, uint32_t cap)
+{
+    const char *n = fcore_family_name(family);
+    if (n != NULL) return n;
+    snprintf(buf, cap, "family %u", (unsigned)family);
+    return buf;
+}
+
+/* One entry, its payload checked: "<n> empty" / "<n> damaged" / "<n> <family> seq ...". */
+static void fcore_print_entry(const char *prefix, uint8_t entry)
+{
+    fcore_info_t info;
+    fcore_status_t st = fcore_info(entry, &info);
+    if (st != FCORE_OK) { usb_debug_printf("%s err %s\r\n", prefix, fcore_status_str(st)); return; }
+    if (info.state != FCORE_VALID) {
+        usb_debug_printf("%s %u %s\r\n", prefix, (unsigned)entry,
+                         info.state == FCORE_EMPTY ? "empty" : "damaged (no valid header)");
+        return;
+    }
+    st = fcore_verify(entry, &info, fcore_tick);
+    char fb[16];
+    usb_debug_printf("%s %u %s seq %lu '%s' %lu B crc %08lX payload %s boot %s\r\n", prefix, (unsigned)entry,
+                     fcore_family_label(info.family, fb, sizeof fb), (unsigned long)info.seq, info.name,
+                     (unsigned long)info.len, (unsigned long)info.crc,
+                     st == FCORE_OK ? "OK" : st == FCORE_ERR_CRC ? "MISMATCH" : fcore_status_str(st),
+                     info.boot ? "on" : "off");
+}
+
+static void fcore_list(void)
+{
+    const flash_region_t *r = flash_region_get(FCORE_REGION);
+    usb_debug_printf("fpga cores: %u entries of %lu KB @0x%06lX, %s\r\n", (unsigned)FCORE_ENTRIES,
+                     (unsigned long)(FCORE_ENTRY_SPAN / 1024u), (unsigned long)(r ? r->start : 0),
+                     flash_regions_claimed() ? "claimed (writable)"
+                                             : "NOT claimed: read only (flash claim install CONFIRM)");
+    for (uint8_t e = 0; e < FCORE_ENTRIES; e++) fcore_print_entry("fpga cores:", e);
+    if (s_fpga_loaded[0] == '\0') {
+        const char *b = fpga_boot_design();
+        const uint8_t live = fpga_boot_live();
+        if (live == 2) snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "nothing (boot found a running design that PC6 did not remove; it stays)");
+        else if (b)    snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "core '%s' (boot%s)", b, live ? ", after removing a running design" : "");
+        else           snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "builtin (boot%s)", live ? ", after removing a running design" : "");
+    }
+    usb_debug_printf("fpga cores: FPGA was sent: %s\r\n", s_fpga_loaded);
+}
+
+void cmd_fpga_cores(const char *args)
 {
     static const char usage[] =
-        "Usage: fpga slot [info] | put <len> <crc32hex> <name> [force] | data <off> <hex> | pos | end | boot on|off | clear\r\n";
-    while (*args == ' ') args++;
-    if (*args == '\0' || strcmp(args, "info") == 0) {
-        fslot_info_t info;
-        fslot_status_t st = fslot_info(&info);
-        if (st != FSLOT_OK) { usb_debug_printf("fpga slot: err %s\r\n", fslot_status_str(st)); return; }
-        const flash_region_t *r = flash_region_get(FSLOT_REGION);
-        if (info.state == FSLOT_VALID) {
-            st = fslot_verify(&info, fslot_tick);
-            usb_debug_printf("fpga slot: valid '%s' %lu B crc %08lX payload %s @0x%06lX boot %s\r\n", info.name,
-                             (unsigned long)info.len, (unsigned long)info.crc,
-                             st == FSLOT_OK ? "OK" : "MISMATCH", (unsigned long)(r ? r->start : 0),
-                             info.boot ? "on" : "off");
-        } else {
-            bool blank = false;
-            st = fslot_span_blank(&blank, fslot_tick);
-            usb_debug_printf("fpga slot: %s; span %s\r\n",
-                             info.state == FSLOT_EMPTY ? "none stored" : "damaged slot",
-                             st != FSLOT_OK ? "unreadable" : blank ? "blank" : "NOT blank (foreign data or a torn upload)");
-        }
-        if (s_fpga_loaded[0] == '\0') {
-            const char *b = fpga_boot_design();
-            const uint8_t live = fpga_boot_live();
-            if (live == 2) snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "nothing (boot found a running design that PC6 did not remove; it stays)");
-            else if (b)    snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "slot '%s' (boot%s)", b, live ? ", after removing a running design" : "");
-            else           snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "builtin (boot%s)", live ? ", after removing a running design" : "");
-        }
-        usb_debug_printf("fpga slot: FPGA was sent: %s\r\n", s_fpga_loaded);
+        "Usage: fpga cores [info <n> | put <n|auto> <family> <len> <crc32hex> <name> | data <off> <hex> | pos | end"
+        " | boot <n> on|off | clear <n>]\r\n";
+    char w[FCORE_NAME_LEN + 2];
+    const char *p = args;
+    if (!fcore_word(&p, w, sizeof w)) { fcore_list(); return; }
+    if (strcmp(w, "info") == 0 || strcmp(w, "clear") == 0) {
+        const bool clear = (w[0] == 'c');
+        uint8_t entry;
+        if (!fcore_word(&p, w, sizeof w) || !fcore_entry_arg(w, &entry) || *p != '\0') { usb_send_str(usage); return; }
+        if (!clear) { fcore_print_entry("fpga cores:", entry); return; }
+        const fcore_status_t st = fcore_clear(entry);
+        if (st == FCORE_OK) usb_debug_printf("fpga cores: ok cleared %u\r\n", (unsigned)entry);
+        else usb_debug_printf("fpga cores: err %s\r\n", fcore_status_str(st));
         return;
     }
-    if (strcmp(args, "boot on") == 0 || strcmp(args, "boot off") == 0) {
-        fslot_status_t st = fslot_set_boot(args[6] == 'n');
-        if (st == FSLOT_OK) usb_debug_printf("fpga slot: ok boot %s\r\n", args[6] == 'n' ? "on (the slot loads at power-on)" : "off (the compiled-in design loads at power-on)");
-        else usb_debug_printf("fpga slot: err %s\r\n", fslot_status_str(st));
+    if (strcmp(w, "boot") == 0) {
+        uint8_t entry;
+        if (!fcore_word(&p, w, sizeof w) || !fcore_entry_arg(w, &entry) || !fcore_word(&p, w, sizeof w) ||
+            (strcmp(w, "on") != 0 && strcmp(w, "off") != 0) || *p != '\0') { usb_send_str(usage); return; }
+        const bool on = (w[1] == 'n');
+        const fcore_status_t st = fcore_set_boot(entry, on);
+        if (st == FCORE_OK) usb_debug_printf("fpga cores: ok boot %u %s\r\n", (unsigned)entry,
+                                             on ? "on (it loads at power-on)" : "off");
+        else usb_debug_printf("fpga cores: err %s\r\n", fcore_status_str(st));
         return;
     }
-    if (strncmp(args, "put ", 4) == 0) {
+    if (strcmp(w, "put") == 0) {
+        uint8_t entry = FCORE_ENTRY_AUTO;
+        fcore_family_t fam;
         uint32_t len, crc;
-        const char *p = args + 4;
         char *e;
-        len = strtoul(p, &e, 10);
-        if (e == p || *e != ' ') { usb_send_str(usage); return; }
-        char hex[9]; uint32_t k = 0; p = e + 1;
-        while (k < 8u && p[k] != '\0' && p[k] != ' ') { hex[k] = p[k]; k++; }
-        hex[k] = '\0';
-        if (k == 0u || p[k] != ' ' || parse_hex32(hex, &crc) != 0) { usb_send_str(usage); return; }
-        p += k + 1;
-        char name[FSLOT_NAME_LEN + 1]; k = 0;
-        while (k < FSLOT_NAME_LEN && p[k] != '\0' && p[k] != ' ') { name[k] = p[k]; k++; }
-        name[k] = '\0';
-        if (k == 0u) { usb_send_str(usage); return; }
-        while (p[k] != '\0' && p[k] != ' ') k++;
-        const bool force = (strcmp(p + k, " force") == 0);
-        /* First use of this flash range: never erase data nobody identified. */
-        fslot_info_t info; bool blank = false;
-        fslot_status_t st = fslot_info(&info);
-        if (st == FSLOT_OK && info.state != FSLOT_VALID) st = fslot_span_blank(&blank, fslot_tick);
-        if (st != FSLOT_OK) { usb_debug_printf("fpga slot: err %s\r\n", fslot_status_str(st)); return; }
-        if (info.state != FSLOT_VALID && !blank && !force) {
-            usb_send_str("fpga slot: err the slot's flash range is not blank and holds no valid design; "
-                         "look at it first, then repeat with `force`\r\n");
-            return;
-        }
-        st = fslot_put_begin(&s_fslot_up, len, crc, name, fslot_tick);
-        if (st == FSLOT_OK) usb_debug_printf("fpga slot: ok put %lu\r\n", (unsigned long)len);
-        else usb_debug_printf("fpga slot: err %s\r\n", fslot_status_str(st));
+        if (!fcore_word(&p, w, sizeof w) || (strcmp(w, "auto") != 0 && !fcore_entry_arg(w, &entry))) { usb_send_str(usage); return; }
+        if (!fcore_word(&p, w, sizeof w) || !fcore_family_parse(w, &fam)) { usb_send_str(usage); return; }
+        if (!fcore_word(&p, w, sizeof w)) { usb_send_str(usage); return; }
+        len = strtoul(w, &e, 10);
+        if (*e != '\0') { usb_send_str(usage); return; }
+        if (!fcore_word(&p, w, sizeof w) || strlen(w) > 8u || parse_hex32(w, &crc) != 0) { usb_send_str(usage); return; }
+        char name[FCORE_NAME_LEN + 1];
+        if (!fcore_word(&p, name, sizeof name) || *p != '\0') { usb_send_str(usage); return; }
+        const fcore_status_t st = fcore_put_begin(&s_fcore_up, entry, fam, len, crc, name, fcore_tick);
+        if (st == FCORE_OK) usb_debug_printf("fpga cores: ok put entry %u %lu\r\n", (unsigned)s_fcore_up.entry,
+                                             (unsigned long)len);
+        else usb_debug_printf("fpga cores: err %s\r\n", fcore_status_str(st));
         return;
     }
-    if (strncmp(args, "data ", 5) == 0) {
-        const char *p = args + 5;
+    if (strcmp(w, "data") == 0) {
         char *e;
         uint32_t off = strtoul(p, &e, 10);
         if (e == p || *e != ' ') { usb_send_str(usage); return; }
         p = e + 1;
-        uint8_t buf[FSLOT_CHUNK_MAX];
+        uint8_t buf[FCORE_CHUNK_MAX];
         uint32_t n = 0;
         while (p[0] != '\0' && p[1] != '\0') {
-            int b = fslot_hexbyte(p);
-            if (b < 0 || n >= sizeof buf) { usb_send_str("fpga slot: err bad hex\r\n"); return; }
+            int b = fcore_hexbyte(p);
+            if (b < 0 || n >= sizeof buf) { usb_send_str("fpga cores: err bad hex\r\n"); return; }
             buf[n++] = (uint8_t)b;
             p += 2;
         }
-        if (n == 0u || *p != '\0') { usb_send_str("fpga slot: err bad hex\r\n"); return; }
-        fslot_status_t st = fslot_put_data(&s_fslot_up, off, buf, n);
-        if (st == FSLOT_OK) usb_debug_printf("fpga slot: ok %lu\r\n", (unsigned long)s_fslot_up.received);
-        else usb_debug_printf("fpga slot: err %s (expect %lu)\r\n", fslot_status_str(st),
-                              (unsigned long)s_fslot_up.received);
+        if (n == 0u || *p != '\0') { usb_send_str("fpga cores: err bad hex\r\n"); return; }
+        const fcore_status_t st = fcore_put_data(&s_fcore_up, off, buf, n);
+        if (st == FCORE_OK) usb_debug_printf("fpga cores: ok %lu\r\n", (unsigned long)s_fcore_up.received);
+        else usb_debug_printf("fpga cores: err %s (expect %lu)\r\n", fcore_status_str(st),
+                              (unsigned long)s_fcore_up.received);
         return;
     }
-    if (strcmp(args, "pos") == 0) {
-        usb_debug_printf("fpga slot: pos %lu %s\r\n", (unsigned long)s_fslot_up.received,
-                         s_fslot_up.active ? "active" : "idle");
+    if (strcmp(w, "pos") == 0 && *p == '\0') {
+        usb_debug_printf("fpga cores: pos %lu %s\r\n", (unsigned long)s_fcore_up.received,
+                         s_fcore_up.active ? "active" : "idle");
         return;
     }
-    if (strcmp(args, "end") == 0) {
-        fslot_status_t st = fslot_put_end(&s_fslot_up, fslot_tick);
-        if (st == FSLOT_OK) usb_send_str("fpga slot: ok committed\r\n");
-        else usb_debug_printf("fpga slot: err %s (nothing committed)\r\n", fslot_status_str(st));
-        return;
-    }
-    if (strcmp(args, "clear") == 0) {
-        fslot_status_t st = fslot_clear();
-        usb_debug_printf(st == FSLOT_OK ? "fpga slot: ok cleared\r\n" : "fpga slot: err %s\r\n", fslot_status_str(st));
+    if (strcmp(w, "end") == 0 && *p == '\0') {
+        fcore_info_t info;
+        const fcore_status_t st = fcore_put_end(&s_fcore_up, &info, fcore_tick);
+        if (st == FCORE_OK) usb_debug_printf("fpga cores: ok committed entry %u seq %lu\r\n", (unsigned)info.entry,
+                                             (unsigned long)info.seq);
+        else usb_debug_printf("fpga cores: err %s (nothing committed)\r\n", fcore_status_str(st));
         return;
     }
     usb_send_str(usage);
 }
 
-static bool fslot_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
+static bool fcore_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
 {
-    (void)ctx;
-    return fslot_read(off, buf, n) == FSLOT_OK;
+    const fcore_info_t *core = ctx;
+    return fcore_read(core->entry, off, buf, n) == FCORE_OK;
 }
 
 void cmd_fpga_reload(const char *args)
 {
-    while (*args == ' ') args++;
-    const bool slot = (strcmp(args, "slot") == 0);
-    if (!slot && *args != '\0' && strcmp(args, "builtin") != 0) {
-        usb_send_str("Usage: fpga reload [builtin|slot]\r\n");
-        return;
-    }
-    fslot_info_t info;
+    static const char usage[] = "Usage: fpga reload [builtin | core <n> | <family>]\r\n";
+    char w[FCORE_NAME_LEN + 2];
+    const char *p = args;
+    bool stored = false;
+    fcore_info_t info;
     memset(&info, 0, sizeof info);
-    if (slot) {
-        /* Check the whole stored design BEFORE the FPGA loses its supply. */
-        fslot_status_t st = fslot_verify(&info, fslot_tick);
-        if (st != FSLOT_OK) {
-            usb_debug_printf("fpga reload: err slot: %s (FPGA not touched)\r\n", fslot_status_str(st));
+    if (fcore_word(&p, w, sizeof w) && strcmp(w, "builtin") != 0) {
+        /* Check the whole stored core BEFORE the FPGA loses its supply. */
+        fcore_status_t st;
+        uint8_t entry;
+        fcore_family_t fam;
+        if (strcmp(w, "core") == 0) {
+            if (!fcore_word(&p, w, sizeof w) || !fcore_entry_arg(w, &entry) || *p != '\0') { usb_send_str(usage); return; }
+            st = fcore_verify(entry, &info, fcore_tick);
+        } else if (fcore_family_parse(w, &fam) && *p == '\0') {
+            st = fcore_find(fam, &info, fcore_tick);
+        } else {
+            usb_send_str(usage);
             return;
         }
+        if (st != FCORE_OK) {
+            usb_debug_printf("fpga reload: err %s (FPGA not touched)\r\n", fcore_status_str(st));
+            return;
+        }
+        stored = true;
+    } else if (*p != '\0') {
+        usb_send_str(usage);
+        return;
     }
     fpga_reload_report_t rep;
-    const fpga_reload_status_t rs = slot ? fpga_reload(fslot_payload, NULL, info.len, &rep)
-                                         : fpga_reload(NULL, NULL, 0, &rep);
+    const fpga_reload_status_t rs = stored ? fpga_reload(fcore_payload, &info, info.len, &rep)
+                                           : fpga_reload(NULL, NULL, 0, &rep);
     switch (rs) {
     case FPGA_RELOAD_OK:
-        if (slot) snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "slot '%s'", info.name);
-        else      snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "builtin");
+        if (stored) snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "core %u '%s'", (unsigned)info.entry, info.name);
+        else        snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "builtin");
         usb_debug_printf("fpga reload: ok %s, %lu B sent, STATUS %08lX (DONE)\r\n", s_fpga_loaded,
                          (unsigned long)rep.sent, (unsigned long)rep.status);
         break;

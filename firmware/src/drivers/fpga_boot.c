@@ -2,7 +2,7 @@
  * OpenScope 2C53T - FPGA design upload
  *
  * The design upload: the FPGA configuration sequence bit-banged on the SPI3
- * pins, the boot choice between the compiled-in design and the flash slot,
+ * pins, the boot choice between the compiled-in design and the flash core store,
  * runtime reload, and the release and re-acquisition of the SPI3 bus.
  * Shared items: fpga_internal.h.
  */
@@ -82,7 +82,7 @@ void bb_cmd16(uint8_t hi, uint8_t lo)
 /* Options of the next fpga_bitbang_config_sequence() call, set by its callers
  * (fpga_boot_upload_once, fpga_reload) and cleared after it. By default it
  * sends the compiled-in design. A caller can give another payload source
- * (the flash slot), and can ask it to send nothing unless the FPGA first
+ * (a core of the flash store), and can ask it to send nothing unless the FPGA first
  * answers its IDCODE on the configuration port, which means it is empty. */
 static fpga_payload_fn bb_src_fn;        /* NULL: the compiled-in design */
 
@@ -166,7 +166,7 @@ uint8_t fpga_bitbang_config_sequence(void)
             (void)bb_xfer(fpga_bitstream_core[i]);
         fboot.h2_bytes_sent = FPGA_BITSTREAM_CORE_SIZE;
     } else {
-        /* Payload from a source (the flash slot), 256 bytes at a time. The
+        /* Payload from a source (the flash core store), 256 bytes at a time. The
          * clock simply stops between chunks; the frame stays open (CS low). */
         uint8_t  chunk[256];
         uint32_t off = 0;
@@ -290,7 +290,7 @@ bb_restore_pins:
  * says so: only a power cycle of the unit replaces that design.
  *
  * fn == NULL reloads the compiled-in design. The caller validates its source
- * BEFORE calling (a bad slot must never leave the FPGA empty).
+ * BEFORE calling (a bad stored core must never leave the FPGA empty).
  */
 fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
                                  fpga_reload_report_t *rep)
@@ -341,47 +341,53 @@ fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
 }
 
 /*
- * Boot upload. Normally the compiled-in design. When the flash slot holds a
- * valid design with its boot flag set (`fpga slot boot on`) and its payload
- * CRC holds, that design is uploaded instead, so a development design
+ * Boot upload. Normally the compiled-in design. When an entry of the FPGA core
+ * store (util/fpga_cores.h) carries the boot flag (`fpga cores boot N on`) and
+ * its payload CRC holds, that core is uploaded instead, so a development core
  * survives a power cycle. The flash region layer is not bound this early in
- * boot, so the slot is read through the raw flash primitive at the region's
- * address (reads only). Anything wrong with the slot: the compiled-in design.
+ * boot, so the store is read through the raw flash primitive at the region's
+ * address (reads only). Anything wrong with it: the compiled-in design.
  */
-static uint8_t  fpga_boot_from_slot;
+static uint8_t      fpga_boot_from_store;
+static fcore_info_t fpga_boot_core;      /* the boot core found, while it is sent and after */
 
-static char     fpga_boot_slot_name[FSLOT_NAME_LEN + 1];
-
-static bool boot_slot_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
+static bool boot_store_read(void *ctx, uint32_t region_off, void *buf, uint32_t n)
 {
     (void)ctx;
-    return flash_fs_raw_read_bytes(flash_region_table[FSLOT_REGION].start + FSLOT_DATA_OFFSET + off,
-                                   buf, n) == FLASH_FS_OK;
+    return flash_fs_raw_read_bytes(flash_region_table[FCORE_REGION].start + region_off, buf, n) == FLASH_FS_OK;
+}
+
+static bool boot_core_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
+{
+    const fcore_info_t *core = ctx;
+    return boot_store_read(NULL, fcore_entry_offset(core->entry) + FCORE_DATA_OFFSET + off, buf, n);
+}
+
+static void boot_store_tick(void)
+{
+    watchdog_boot_feed("fpga core check");
 }
 
 /* What the boot found: 0 = an empty FPGA (cold boot), 1 = a running design that
  * PC6 removed, 2 = a running design that stayed (nothing was uploaded). */
 static uint8_t  fpga_boot_live_state;
 
-/* One upload attempt of the boot design (slot if allowed and good, else the
- * compiled-in one), sending nothing unless the FPGA answers its IDCODE.
- * Returns the sequence's outcome (0 sent, 1 not empty). */
-static uint8_t fpga_boot_upload_once(bool slot_ok, const fslot_info_t *info, bool arm_live)
+/* One upload attempt of the boot design (the store's boot core if allowed and
+ * good, else the compiled-in one), sending nothing unless the FPGA answers its
+ * IDCODE. Returns the sequence's outcome (0 sent, 1 not empty). */
+static uint8_t fpga_boot_upload_once(bool core_ok, bool arm_live)
 {
     uint8_t outcome;
 
-    fpga_boot_from_slot = 0;
+    fpga_boot_from_store = 0;
     bb_require_empty = true;
     bb_arm_live = arm_live;
-    if (slot_ok) {
-        bb_src_fn = boot_slot_payload; bb_src_ctx = NULL; bb_src_len = info->len;
+    if (core_ok) {
+        bb_src_fn = boot_core_payload; bb_src_ctx = &fpga_boot_core; bb_src_len = fpga_boot_core.len;
         (void)fpga_bitbang_config_sequence();
         outcome = bb_outcome;
-        bb_src_fn = NULL; bb_src_len = 0; bb_outcome = 0;
-        if (outcome == 0) {
-            fpga_boot_from_slot = 1;
-            memcpy(fpga_boot_slot_name, info->name, sizeof fpga_boot_slot_name);
-        }
+        bb_src_fn = NULL; bb_src_ctx = NULL; bb_src_len = 0; bb_outcome = 0;
+        if (outcome == 0) fpga_boot_from_store = 1;
         if (outcome != 2) goto done;
         /* the flash read failed mid-upload: the FPGA is still empty */
     }
@@ -396,35 +402,20 @@ done:
 
 void fpga_boot_upload(void)
 {
-    uint8_t      hdr[FSLOT_HDR_LEN];
-    fslot_info_t info;
-    bool         slot_ok = false;
+    bool core_ok = false;
 
     fpga_boot_live_state = 0;
-    /* Only in images that carry the bench shell: `fpga slot boot off` lives
+    /* Only in images that carry the bench shell: `fpga cores boot N off` lives
      * there, and the flag is on the W25Q, where a reflash does not clear it. An
      * image without the shell must never be steered by a flag it cannot reset. */
 #if defined(FEATURE_BENCHSHELL) && FEATURE_BENCHSHELL
-    const bool slot_allowed = true;
+    const bool core_allowed = true;
 #else
-    const bool slot_allowed = false;
+    const bool core_allowed = false;
 #endif
-    if (slot_allowed &&
-        flash_fs_raw_read_bytes(flash_region_table[FSLOT_REGION].start, hdr, sizeof hdr) == FLASH_FS_OK) {
-        fslot_classify_header(hdr, &info);
-        if (info.state == FSLOT_VALID && info.boot) {
-            uint8_t  buf[256];
-            uint32_t c = CAL_BACKUP_CRC32_INIT;
-            bool     ok = true;
-            for (uint32_t off = 0; ok && off < info.len; off += sizeof buf) {
-                uint32_t n = info.len - off;
-                if (n > sizeof buf) n = sizeof buf;
-                ok = boot_slot_payload(NULL, off, buf, n);
-                if (ok) c = cal_backup_crc32_update(c, buf, n);
-            }
-            slot_ok = ok && cal_backup_crc32_final(c) == info.crc;
-            watchdog_boot_feed("fpga slot check");
-        }
+    if (core_allowed) {
+        core_ok = fcore_boot_find(boot_store_read, NULL, &fpga_boot_core, boot_store_tick) == FCORE_OK;
+        watchdog_boot_feed("fpga core check");
     }
 
     /* An MCU reset that kept the unit powered (a firmware flash) finds the FPGA
@@ -433,7 +424,7 @@ void fpga_boot_upload(void)
      * answers its IDCODE. If it does not, switch its supply off through PC6
      * (SPI lines released, as fpga_reload does) and try again. A design that
      * survives that (input clamps on: the stock design) stays and is armed. */
-    if (fpga_boot_upload_once(slot_ok, &info, false) == 1) {
+    if (fpga_boot_upload_once(core_ok, false) == 1) {
         gpio_init_type g;
         gpio_default_para_init(&g);
         g.gpio_pins = BB_SCK | BB_MOSI | BB_CS;
@@ -447,7 +438,7 @@ void fpga_boot_upload(void)
         GPIOC->scr = PC6_MASK;
         fpga_scope_delay_ms(FPGA_RELOAD_ON_MS);
         watchdog_boot_feed("fpga supply on");
-        fpga_boot_live_state = (fpga_boot_upload_once(slot_ok, &info, true) == 1) ? 2 : 1;
+        fpga_boot_live_state = (fpga_boot_upload_once(core_ok, true) == 1) ? 2 : 1;
     }
 }
 
@@ -456,10 +447,10 @@ uint8_t fpga_boot_live(void)
     return fpga_boot_live_state;
 }
 
-/* Name of the slot design uploaded at boot, or NULL for the compiled-in one. */
+/* Name of the store's core uploaded at boot, or NULL for the compiled-in design. */
 const char *fpga_boot_design(void)
 {
-    return fpga_boot_from_slot ? fpga_boot_slot_name : NULL;
+    return fpga_boot_from_store ? fpga_boot_core.name : NULL;
 }
 
 /* ═══════════════════════════════════════════════════════════════════

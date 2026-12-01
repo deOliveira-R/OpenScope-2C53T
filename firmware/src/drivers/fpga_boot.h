@@ -3,8 +3,9 @@
  *
  * The FPGA holds no design of its own that we use: at every boot the firmware
  * uploads the capture core through the FPGA's configuration port, on the SPI3
- * pins driven as plain GPIO. The design comes from the slot in the external
- * flash when one is stored and selected, else from the image itself.
+ * pins driven as plain GPIO. The design comes from the FPGA core store in the
+ * external flash (util/fpga_cores.h) when an entry of it carries the boot
+ * flag, else from the image itself.
  */
 #ifndef FPGA_BOOT_H
 #define FPGA_BOOT_H
@@ -60,7 +61,7 @@ fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
 typedef enum { FPGA_CORE_NONE = 0, FPGA_CORE_CAPTURE, FPGA_CORE_BUS } fpga_core_kind_t;
 fpga_core_kind_t fpga_core_kind(void);
 
-/* Name of the slot design the boot upload sent, or NULL when it sent the
+/* Name of the stored core the boot upload sent, or NULL when it sent the
  * compiled-in design. */
 const char *fpga_boot_design(void);
 /* What the boot found on the FPGA: 0 empty (cold boot), 1 a running design, removed

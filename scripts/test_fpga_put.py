@@ -29,9 +29,9 @@ def main():
             raise AssertionError("ragged .fs accepted")
         except SystemExit:
             pass
-    lines = list(fpga_put.command_lines(data, "t"))
-    assert lines[0] == "fpga slot put 1000 %08X t" % (zlib.crc32(data) & 0xFFFFFFFF), lines[0]
-    assert lines[-1] == "fpga slot end"
+    lines = list(fpga_put.command_lines(data, "t", "can"))
+    assert lines[0] == "fpga cores put auto can 1000 %08X t" % (zlib.crc32(data) & 0xFFFFFFFF), lines[0]
+    assert lines[-1] == "fpga cores end"
     got = b""
     for l in lines[1:-1]:
         _, _, _, off, hx = l.split()
@@ -40,9 +40,15 @@ def main():
         got += bytes.fromhex(hx)
     assert got == data, "data lines do not rebuild the payload"
     assert max(len(l) for l in lines) < 128, "line too long for the shell"
-    assert list(fpga_put.command_lines(data, "t", force=True))[0].endswith(" force")
+    assert list(fpga_put.command_lines(data, "t", "bus", "3"))[0].startswith("fpga cores put 3 bus 1000 ")
+    assert fpga_put.committed_entry("fpga cores: ok committed entry 5 seq 12") == 5
+    try:
+        fpga_put.committed_entry("fpga cores: ok 48")
+        raise AssertionError("a reply without an entry accepted")
+    except SystemExit:
+        pass
 
-    # A reply is everything up to the prompt. `fpga slot info` answers with two lines; the second
+    # A reply is everything up to the prompt. `fpga cores` answers with several lines; a later one
     # arrives in a later read and must not become the reply to the next command.
     class FakeSerial:
         """Hands out scripted bytes one piece per read(); a command written queues its reply."""
@@ -58,13 +64,14 @@ def main():
         def read(self, n):
             return self.pending.pop(0) if self.pending else b""
     fake = FakeSerial({
-        "fpga slot info": [b"fpga slot info\r\nfpga slot: valid 'x' 10 B\r\n", b"",
-                           b"fpga slot: FPGA was sent: slot 'x'\r\n> \r\n> "],
-        "fpga slot put 3 0 n": [b"fpga slot put 3 0 n\r\nfpga slot: ok put 3\r\n> \r\n> "],
+        "fpga cores": [b"fpga cores\r\nfpga cores: 8 entries\r\n", b"",
+                       b"fpga cores: 0 empty\r\nfpga cores: FPGA was sent: builtin\r\n> \r\n> "],
+        "fpga cores put auto bus 3 0 n": [b"fpga cores put auto bus 3 0 n\r\nfpga cores: ok put entry 0 3\r\n> \r\n> "],
     })
     sh = fpga_put.Shell(None, stream=fake)
-    assert sh.cmd("fpga slot info") == "fpga slot: valid 'x' 10 B"
-    assert sh.cmd("fpga slot put 3 0 n") == "fpga slot: ok put 3", "a late line of the last reply was taken as this one"
+    assert sh.cmd("fpga cores") == "fpga cores: 8 entries"
+    assert sh.cmd("fpga cores put auto bus 3 0 n") == "fpga cores: ok put entry 0 3", \
+        "a late line of the last reply was taken as this one"
     print("test_fpga_put: ok")
 
 

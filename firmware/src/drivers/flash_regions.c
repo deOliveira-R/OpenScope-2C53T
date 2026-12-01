@@ -111,18 +111,19 @@ const flash_region_t flash_region_table[FLASH_REGION_COUNT] = {
     /* modules gives its top 192 KB to the boot logo (logo_store.h): one
      * 320x240 RGB565 image is 153,600 B = 38 sectors; the region is 48 sectors
      * so the header sector and a spare fit. Its first sector went to the
-     * session snapshot above. Nothing used modules yet. */
+     * session snapshot above. Nothing uses modules: the FPGA cores, once at
+     * its start, are in fpgacores (util/fpga_cores.h). */
     [FLASH_REGION_MODULES]  = { "modules",  0xF21000u, 0x04D000u, FLASH_REGION_KIND_RW       },
     /* stock_fat's claim log (util/stock_fat.h): the last sector of what was
-     * modules (2026-11-30; the FPGA slot uses its first 128 KB). Its newest
+     * modules (2026-11-30). Its newest
      * record, open while an install of the claim runs, is the journal that lets
      * only an install of ours be finished from stock's second FAT copy; once
      * closed (DONE) it says the span was ours, so a reformat of "2:" does not
      * strand our data in the claimed regions. */
     [FLASH_REGION_CLAIMLOG] = { "claimlog", 0xF6E000u, 0x001000u, FLASH_REGION_KIND_RW       },
     /* The session log's second bank: the top sector of what was "modules". The
-     * sector after the session's first one holds the FPGA slot, so the two
-     * banks of this log are not adjacent. See "Append log" below. */
+     * sectors after the session's first one are modules', so the two banks of
+     * this log are not adjacent. See "Append log" below. */
     [FLASH_REGION_SESSION_B] = { "session2", 0xF6F000u, 0x001000u, FLASH_REGION_KIND_LOG_BANK },
     [FLASH_REGION_LOGO]     = { "logo",     0xF70000u, 0x030000u, FLASH_REGION_KIND_RW       },
     /* scratch loses its top 8 KB to the cal-backup region below (0x05F000 ->

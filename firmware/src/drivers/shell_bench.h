@@ -70,7 +70,7 @@ void cmd_fpga_scope_freq(const char *args);
 void cmd_fpga_scope_cal(void);
 void cmd_fpga_diag_clear(void);
 void cmd_fpga_configbb(void);
-void cmd_fpga_slot(const char *args);
+void cmd_fpga_cores(const char *args);
 void cmd_fpga_reload(const char *args);
 void cmd_bus(const char *args);          /* shell_bus.c: the bus analyser core (fpga_bus.h) */
 void cmd_fpga_meter_reinit(const char *args);
@@ -123,13 +123,13 @@ void cmd_spi3_seq(const char *args);
           "fpga diag clear                 Clear FPGA bench counters/state\r\n"), \
     CMD_V("fpga selftest", cmd_fpga_selftest, SC_EXACT, \
           "fpga selftest                   Precondition table: SPI3 clk, IDCODE anchor,\r\n" "                                USART2 state, every driven pin's mode+level\r\n"), \
-    CMD_A("fpga slot", cmd_fpga_slot, 0, \
-          "fpga slot [info|put <len> <crc32hex> <name> [force]|data <off> <hex>|pos|end|boot on|off|clear]\r\n" "                                FPGA design stored on the flash (scripts/fpga_put.py)\r\n"), \
+    CMD_A("fpga cores", cmd_fpga_cores, 0, \
+          "fpga cores [info <n>|put <n|auto> <family> <len> <crc32hex> <name>|data <off> <hex>|pos|end|boot <n> on|off|clear <n>]\r\n" "                                FPGA cores stored on the flash: every entry, its CRC, the claim; uploads (scripts/fpga_put.py)\r\n"), \
     CMD_A("bus", cmd_bus, 0, \
           "bus level 1|2 | read [n]|stop | mark | stat | cat [clear]  Bus analyser: thresholds | records | event mark | counters | CAN IDs\r\n" \
           "                                (enter: set sys.instrument bus; settings: set bus.*)\r\n"), \
     CMD_A("fpga reload", cmd_fpga_reload, 0, \
-          "fpga reload [builtin|slot]      Power-cycle the FPGA (PC6) and load a design, no unit power cycle\r\n"), \
+          "fpga reload [builtin|core <n>|<family>]  Power-cycle the FPGA (PC6) and load a design, no unit power cycle\r\n"), \
     CMD_V("fpga configbb", cmd_fpga_configbb, SC_EXACT, \
           "fpga configbb                   Run GPIO bit-bang SSPI config on demand (H7 step 1)\r\n"), \
     CMD_V("fpga scope cal", cmd_fpga_scope_cal, SC_EXACT, \

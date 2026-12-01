@@ -117,7 +117,7 @@ of their instrument and the read-outs diagnostics of it.
 
 `usart tx`, `gpio set`, `gpio mode`, `bench snapshot`, `bench restore`, `gpio read`, `gpio scan`, `buzzer test`,
 `mem read`, `mem write`, `trig2`, `trig`, `flash wtest`, `flash diag`, `fpga diag clear`, `fpga selftest`,
-`fpga slot`, `fpga reload`, `fpga configbb`, `fpga scope cal`, `fpga scope freq`, `fpga scope zero`,
+`fpga cores`, `fpga reload`, `fpga configbb`, `fpga scope cal`, `fpga scope freq`, `fpga scope zero`,
 `fpga scope coupling`, `fpga pollgap`, `fpga acqbr`, `fpga usart`, `fpga autowait`, `fpga meter reinit`,
 `lcd readback`, `lcd`, `spi3 xfer`, `spi3 seq`, `spi3 read`, `spi3 frame`, `spi3 acqread`, `spi3 opread`
 

@@ -371,7 +371,7 @@ static bool bus_posture_enter(void)
     scope_show_popup("Loading the bus core");
     scope_apply_pool_lend();
     bus_pool_t *const pool = (bus_pool_t *)shared_mem_acquire(SHMEM_OWNER_BUS);
-    if (fpga_bus_enter(&why) && fpga_bus_attach(pool, &why)) {
+    if (fpga_bus_enter(FCORE_FAMILY_BUS, &why) && fpga_bus_attach(pool, &why)) {
         fpga_set_channel_mask(FE_ROUTE_BOTH);
         /* the wires found last time may not be the probes' now: forgotten; then what is missing, from the lines */
         for (unsigned ch = 0; ch < BUS_PROBES; ch++) bus_setup.found[ch] = BUS_WIRE_UNKNOWN;
