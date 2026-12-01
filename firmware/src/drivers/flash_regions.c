@@ -72,7 +72,8 @@
  * host and fsck all leave them alone; stock keeps 0x209000-0x5FFFFF. The marks
  * are written once per unit by `flash claim install CONFIRM`, which refuses
  * if a stock file holds any of those clusters; the CLAIMED regions stay locked
- * until each boot finds the marks. Only a reformat of "2:" removes them.
+ * until each boot finds the marks (and the claim's record). Only a reformat of
+ * "2:" removes them; the install then takes the span back, our data with it.
  * ═══════════════════════════════════════════════════════════════════ */
 
 const flash_region_t flash_region_table[FLASH_REGION_COUNT] = {
@@ -112,10 +113,12 @@ const flash_region_t flash_region_table[FLASH_REGION_COUNT] = {
      * so the header sector and a spare fit. Its first sector went to the
      * session snapshot above. Nothing used modules yet. */
     [FLASH_REGION_MODULES]  = { "modules",  0xF21000u, 0x04D000u, FLASH_REGION_KIND_RW       },
-    /* stock_fat's install journal (util/stock_fat.h): the last sector of what
-     * was modules (2026-11-30; the FPGA slot uses its first 128 KB). Present
-     * only while an install of the claim runs, so that only an install of ours
-     * is ever finished from stock's second FAT copy. */
+    /* stock_fat's claim log (util/stock_fat.h): the last sector of what was
+     * modules (2026-11-30; the FPGA slot uses its first 128 KB). Its newest
+     * record, open while an install of the claim runs, is the journal that lets
+     * only an install of ours be finished from stock's second FAT copy; once
+     * closed (DONE) it says the span was ours, so a reformat of "2:" does not
+     * strand our data in the claimed regions. */
     [FLASH_REGION_CLAIMLOG] = { "claimlog", 0xF6E000u, 0x001000u, FLASH_REGION_KIND_RW       },
     /* The session log's second bank: the top sector of what was "modules". The
      * sector after the session's first one holds the FPGA slot, so the two

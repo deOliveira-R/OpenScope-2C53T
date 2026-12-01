@@ -89,7 +89,8 @@ typedef enum {
                                       * flash_regions_set_claimed(true), which
                                       * util/stock_fat.c calls once it has read
                                       * this unit's FAT and found every cluster
-                                      * of the span marked as stock's "bad"   */
+                                      * of the span marked as stock's "bad"
+                                      * and the claim's record DONE           */
     FLASH_REGION_KIND_STOCK_FAT = 5, /* stock FAT "2:"'s boot sector, FATs and
                                       * root: refused to every path but
                                       * flash_region_stock_fat_*() below      */
@@ -120,7 +121,7 @@ typedef enum {
     FLASH_REGION_SETTINGS,     /* append: our saved settings                    */
     FLASH_REGION_SESSION,      /* append: the session snapshot (session_store.h) */
     FLASH_REGION_MODULES,      /* rw: module data assets                        */
-    FLASH_REGION_CLAIMLOG,     /* rw: stock_fat's install journal (one sector)  */
+    FLASH_REGION_CLAIMLOG,     /* rw: stock_fat's claim log (one sector)        */
     FLASH_REGION_SESSION_B,    /* log bank: second bank of the session log      */
     FLASH_REGION_LOGO,         /* rw: boot logo image (logo_store.h)            */
     FLASH_REGION_SCRATCH,      /* rw: screenshot gallery slots (gallery_store.h) */

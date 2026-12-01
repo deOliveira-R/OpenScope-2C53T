@@ -7,7 +7,11 @@
  * stops the flash at every erase and program of an install, with the op in
  * flight either not started or half done (a random subset of its bits moved),
  * then reboots and requires the next install to finish to the exact image of an
- * uninterrupted one, and that no FAT1 entry ever went from used to free.
+ * uninterrupted one, that no FAT1 entry ever went from used to free and that
+ * no byte of the claimed regions changed. The same sweep runs over a re-claim
+ * after a reformat (our data in the regions, a DONE record in the log), over
+ * writing the record for marks a firmware before the log left, and over an
+ * install that starts the full log again.
  *
  * SFAT_IMAGE=path writes the claimed volume (0x200000-0xFFFFFF, with one stock
  * file below the span) for a check with real FAT tools (mtools, fsck_msdos).
@@ -129,19 +133,59 @@ static void add_file(const char *name83, uint32_t first, uint32_t nclus)
 }
 static uint8_t *snap(void) { uint8_t *s = malloc(CHIP); memcpy(s, mem, CHIP); return s; }
 static bool same(const uint8_t *s) { return memcmp(s, mem, CHIP) == 0; }
-/* the same, the install journal's sector aside (a claim is complete before its
- * journal is erased; the next install erases what a cut left) */
-static bool same_but_journal(const uint8_t *s)
-{
-    const uint32_t j = 0xF6E000u;   /* FLASH_REGION_CLAIMLOG, checked in test_geometry */
-    return memcmp(s, mem, j) == 0 &&
-           memcmp(s + j + FLASH_REGION_SECTOR_SIZE, mem + j + FLASH_REGION_SECTOR_SIZE,
-                  CHIP - j - FLASH_REGION_SECTOR_SIZE) == 0;
-}
 static void counters_reset(void) { ops = erases = programs = 0; }
 
 static uint32_t FIRST, LAST;
 static const flash_region_id_t CLAIMED_IDS[] = { FLASH_REGION_FPGACORES, FLASH_REGION_BUSDATA, FLASH_REGION_GALLERY2 };
+
+/* ── the claimed regions and the claim's log ────────────────────────── */
+#define CLAIMED_START 0x600000u   /* fpgacores ..                          */
+#define CLAIMED_END   0xD00000u   /* .. the end of gallery2, test_geometry */
+#define LOG_AT        0xF6E000u   /* FLASH_REGION_CLAIMLOG, test_geometry  */
+#define REC_WORDS     8u          /* the record as stock_fat.h spells it   */
+#define REC_BYTES     (REC_WORDS * 4u)
+#define LOG_SLOTS     (FLASH_REGION_SECTOR_SIZE / REC_BYTES)
+#define REC_DONE      0x00000000u
+#define REC_OPEN      0xFFFFFFFFu
+
+/* our data: a pattern over the three claimed regions, no 0xFF run anywhere */
+static void fill_regions(void)
+{
+    for (uint32_t a = CLAIMED_START; a < CLAIMED_END; a++) mem[a] = (uint8_t)((a * 7u + 3u) % 0xFFu);
+}
+static bool regions_same(const uint8_t *s)
+{
+    return memcmp(s + CLAIMED_START, mem + CLAIMED_START, CLAIMED_END - CLAIMED_START) == 0;
+}
+/* a record in slot n, written straight into the model */
+static void rec_put(uint32_t n, uint32_t version, uint32_t end, uint32_t state)
+{
+    const uint32_t rec[REC_WORDS] = { 0x4C434653u, FIRST, LAST, ~0x4C434653u, version, CLAIMED_START, end, state };
+    memcpy(mem + LOG_AT + n * REC_BYTES, rec, sizeof rec);
+}
+static void log_blank(void) { memset(mem + LOG_AT, 0xFF, FLASH_REGION_SECTOR_SIZE); }
+/* the log holds exactly ndone DONE records from slot 0, the rest erased */
+static bool log_is(uint32_t ndone)
+{
+    uint8_t want[FLASH_REGION_SECTOR_SIZE];
+    memcpy(want, mem + LOG_AT, sizeof want);
+    uint8_t *keep = malloc(CHIP); memcpy(keep, mem, CHIP);
+    log_blank();
+    for (uint32_t n = 0; n < ndone; n++) rec_put(n, 2u, CLAIMED_END, REC_DONE);
+    const bool ok = memcmp(want, mem + LOG_AT, sizeof want) == 0;
+    memcpy(mem, keep, CHIP); free(keep);
+    return ok;
+}
+/* what a reformat of "2:" does: a new boot sector, FATs and root; the data
+ * clusters (our regions and the log among them) keep what they hold */
+static void reformat(root_kind_t root, bool tail_erased)
+{
+    uint8_t *keep = snap();
+    make_volume(root, tail_erased);
+    memcpy(mem, keep, VOL);
+    memcpy(mem + VOL + SFAT_DATA_OFFSET, keep + VOL + SFAT_DATA_OFFSET, CHIP - VOL - SFAT_DATA_OFFSET);
+    free(keep);
+}
 
 /* ── tests ──────────────────────────────────────────────────────────── */
 static void test_geometry(void)
@@ -164,8 +208,13 @@ static void test_geometry(void)
     }
     CHECK(end == flash_region_get(FLASH_REGION_FWCACHE)->start, "claimed regions must reach fwcache");
     CHECK(flash_region_get(FLASH_REGION_GALLERY2 + 1)->kind != FLASH_REGION_KIND_CLAIMED, "claim ids end at gallery2");
-    CHECK(flash_region_get(SFAT_JOURNAL_REGION)->start == 0xF6E000u &&
-          flash_region_get(SFAT_JOURNAL_REGION)->kind == FLASH_REGION_KIND_RW, "journal region");
+    CHECK(end == CLAIMED_END && stock_fat_claim_start() == CLAIMED_START, "claimed bytes");
+    CHECK(flash_region_get(SFAT_LOG_REGION)->start == LOG_AT &&
+          flash_region_get(SFAT_LOG_REGION)->length == FLASH_REGION_SECTOR_SIZE &&
+          flash_region_get(SFAT_LOG_REGION)->kind == FLASH_REGION_KIND_RW, "log region");
+    CHECK(SFAT_RECORD_BYTES == REC_BYTES && SFAT_LOG_SLOTS == LOG_SLOTS &&
+          SFAT_RECORD_DONE == REC_DONE && SFAT_RECORD_OPEN == REC_OPEN, "record format");
+    CHECK(LOG_AT >= CLAIMED_END && LOG_AT >= stock_fat_claim_start(), "the log must lie in the marked span");
 }
 
 static void test_unclaimed_refuses(void)
@@ -200,8 +249,9 @@ static void test_unclaimed_refuses(void)
 
 static uint8_t *reference[2];   /* installed images: [root zero + file, root erased] */
 
-static void check_installed(const uint8_t *before)
+static void check_installed(const uint8_t *before, uint32_t ndone)
 {
+    CHECK(log_is(ndone), "the log is not %u DONE records", (unsigned)ndone);
     for (uint32_t k = 0; k < SFAT_NUM_FATS; k++)
         for (uint32_t n = 0; n < SFAT_CLUSTERS + SFAT_FIRST_CLUSTER; n++) {
             uint16_t want = (n >= FIRST && n <= LAST) ? SFAT_BAD : ent_get(before, k, n);
@@ -212,6 +262,7 @@ static void check_installed(const uint8_t *before)
     for (uint32_t a = 0; a < CHIP; a++) {
         bool in_fat = false;
         for (uint32_t k = 0; k < SFAT_NUM_FATS; k++) in_fat |= a >= fat_at(k) && a < fat_at(k) + ent_end;
+        if (a >= LOG_AT && a < LOG_AT + FLASH_REGION_SECTOR_SIZE) continue;
         if (!in_fat && mem[a] != before[a]) { CHECK(0, "byte 0x%06X changed", (unsigned)a); return; }
     }
 }
@@ -226,9 +277,9 @@ static void install_case(root_kind_t root, bool tail_erased, bool with_file, int
     CHECK(ops == 0 && same(s), "check wrote");
     CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED, "install failed");
     CHECK(flash_regions_claimed(), "install did not confirm");
-    CHECK(erases == SFAT_NUM_FATS * SFAT_SECTORS_PER_FAT + 1u,
-          "%u erases, want one per FAT sector and the journal's", (unsigned)erases);
-    check_installed(s);
+    CHECK(erases == SFAT_NUM_FATS * SFAT_SECTORS_PER_FAT,
+          "%u erases, want one per FAT sector", (unsigned)erases);
+    check_installed(s, 1u);
     uint8_t d[16]; memset(d, 0xA5, sizeof d);
     for (unsigned i = 0; i < 3; i++)
         CHECK(flash_region_write(CLAIMED_IDS[i], 0, d, sizeof d) == FLASH_REGION_OK, "claimed region still refused");
@@ -328,18 +379,17 @@ static void test_refusals(void)
               (unsigned)tear_at[k], stock_fat_strstate(st), (unsigned)ops);
         free(s);
     }
-    /* a claimed unit with a journal left by a cut after the confirm */
+    /* a marked unit whose record was cut before DONE: locked until the
+     * install closes it (in the same slot, nothing else written) */
     make_volume(ROOT_ERASED, true); power_on();
-    CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED, "claim for the stale-journal case");
+    CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED, "claim for the open-record case");
     s = snap();
-    {
-        const flash_region_t *j = flash_region_get(SFAT_JOURNAL_REGION);
-        const uint32_t rec[SFAT_JOURNAL_WORDS] = { SFAT_JOURNAL_MAGIC, FIRST, LAST, ~SFAT_JOURNAL_MAGIC };
-        memcpy(mem + j->start, rec, sizeof rec);
-        power_on();
-        CHECK(stock_fat_confirm(), "a stale journal blocked the boot confirm");
-        CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED && det == 0u && same(s), "stale journal not cleared");
-    }
+    rec_put(0, 2u, CLAIMED_END, 0x00FF00FFu);   /* DONE cut half way */
+    power_on(); counters_reset();
+    CHECK(!stock_fat_confirm() && !flash_regions_claimed(), "an open record unlocked the regions");
+    CHECK(stock_fat_check(&det) == STOCK_FAT_UNRECORDED && ops == 0, "open record: %s", stock_fat_strstate(stock_fat_check(&det)));
+    CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED && det == 0u && same(s) && erases == 0u && programs == 1u,
+          "open record not closed in place (%u erases, %u programs)", (unsigned)erases, (unsigned)programs);
     free(s);
 }
 
@@ -353,10 +403,10 @@ static bool none_freed(const uint8_t *before)
     return true;
 }
 
-static void sweep(root_kind_t root, bool tail_erased, bool with_file, const uint8_t *ref, bool nested)
+/* start: the image before the install; ref: what an uncut install leaves */
+static void sweep(const uint8_t *start, const uint8_t *ref, bool nested)
 {
-    make_volume(root, tail_erased);
-    if (with_file) add_file("SHOT1   BMP", 40, 10);
+    memcpy(mem, start, CHIP);
     power_on(); counters_reset();
     (void)stock_fat_install(NULL);
     const uint32_t total = ops;
@@ -364,30 +414,29 @@ static void sweep(root_kind_t root, bool tail_erased, bool with_file, const uint
     unsigned cuts = 0, bad = 0;
     for (uint32_t k = 0; k < total && bad < 5u; k++)
         for (int t = 0; t < 2; t++) {
-            make_volume(root, tail_erased);
-            if (with_file) add_file("SHOT1   BMP", 40, 10);
-            uint8_t *before = snap();
+            memcpy(mem, start, CHIP);
             power_on(); budget = (int32_t)k; torn = t;
             stock_fat_install(NULL);
             cuts++;
-            if (!none_freed(before)) { CHECK(0, "cut %u/%d freed a used cluster", (unsigned)k, t); bad++; }
+            if (!none_freed(start)) { CHECK(0, "cut %u/%d freed a used cluster", (unsigned)k, t); bad++; }
+            if (!regions_same(start)) { CHECK(0, "cut %u/%d changed the claimed regions", (unsigned)k, t); bad++; }
             power_on();
-            if (stock_fat_confirm() && !same_but_journal(ref)) { CHECK(0, "cut %u/%d: confirmed a partial install", (unsigned)k, t); bad++; }
+            if (stock_fat_confirm() && !same(ref)) { CHECK(0, "cut %u/%d: confirmed a partial install", (unsigned)k, t); bad++; }
             if (nested && (k % 3u) == 0u) {     /* a second cut in the recovery */
                 counters_reset(); stock_fat_install(NULL); uint32_t rec = ops;
                 for (uint32_t k2 = 0; k2 < rec; k2 += 2u) {
                     /* rebuild the same first-cut state */
-                    memcpy(mem, before, CHIP); power_on(); budget = (int32_t)k; torn = t; rng = 0x12345678u + k;
+                    memcpy(mem, start, CHIP); power_on(); budget = (int32_t)k; torn = t; rng = 0x12345678u + k;
                     stock_fat_install(NULL);
                     power_on(); budget = (int32_t)k2; torn = !t;
                     stock_fat_install(NULL);
                     power_on();
-                    if (!none_freed(before)) { CHECK(0, "cut %u then %u freed a cluster", (unsigned)k, (unsigned)k2); bad++; }
+                    if (!none_freed(start)) { CHECK(0, "cut %u then %u freed a cluster", (unsigned)k, (unsigned)k2); bad++; }
                     stock_fat_state_t st = stock_fat_install(NULL);
                     if (st != STOCK_FAT_CLAIMED || !same(ref)) { CHECK(0, "cut %u then %u: %s", (unsigned)k, (unsigned)k2, stock_fat_strstate(st)); bad++; }
                     cuts++;
                 }
-                memcpy(mem, before, CHIP); power_on(); budget = (int32_t)k; torn = t; rng = 0x12345678u + k;
+                memcpy(mem, start, CHIP); power_on(); budget = (int32_t)k; torn = t; rng = 0x12345678u + k;
                 stock_fat_install(NULL); power_on();
             }
             counters_reset();
@@ -402,12 +451,159 @@ static void sweep(root_kind_t root, bool tail_erased, bool with_file, const uint
             if (!nested && k + ops > total + SECTOR_OPS) {
                 CHECK(0, "cut at op %u: recovery took %u ops", (unsigned)k, (unsigned)ops); bad++;
             }
-            free(before);
         }
     printf("      %u ops per install, %u cuts\n", (unsigned)total, cuts);
 }
-static void test_power_cut_mkfs(void)  { sweep(ROOT_ZERO, false, true, reference[0], true); }
-static void test_power_cut_unit2(void) { sweep(ROOT_ERASED, true, false, reference[1], false); }
+static uint8_t *fresh_image(root_kind_t root, bool tail_erased, bool with_file)
+{
+    make_volume(root, tail_erased);
+    if (with_file) add_file("SHOT1   BMP", 40, 10);
+    return snap();
+}
+static void test_power_cut_mkfs(void)
+{
+    uint8_t *s = fresh_image(ROOT_ZERO, false, true); sweep(s, reference[0], true); free(s);
+}
+static void test_power_cut_unit2(void)
+{
+    uint8_t *s = fresh_image(ROOT_ERASED, true, false); sweep(s, reference[1], false); free(s);
+}
+
+/* ── after a reformat: the log lets the install take our data back ──── */
+static uint8_t *reclaim_start, *reclaim_ref;   /* unit #2's volume, data in, reformatted */
+
+static void test_reclaim_after_reformat(void)
+{
+    uint32_t det = 1;
+    memcpy(mem, reference[1], CHIP); fill_regions(); power_on();
+    CHECK(stock_fat_confirm(), "claimed unit not confirmed");
+    uint8_t d[16]; memset(d, 0x5A, sizeof d);   /* and a write through the layer */
+    CHECK(flash_region_erase(FLASH_REGION_BUSDATA, 0x10000u, FLASH_REGION_SECTOR_SIZE) == FLASH_REGION_OK &&
+          flash_region_write(FLASH_REGION_BUSDATA, 0x10000u, d, sizeof d) == FLASH_REGION_OK, "write busdata");
+    reformat(ROOT_ERASED, true);
+    power_on(); counters_reset();
+    uint8_t *s = snap();
+    CHECK(!stock_fat_confirm() && !flash_regions_claimed(), "a reformatted volume unlocked the regions");
+    CHECK(flash_region_write(FLASH_REGION_BUSDATA, 0x20000u, d, sizeof d) == FLASH_REGION_ERR_READ_ONLY, "locked");
+    CHECK(stock_fat_check(&det) == STOCK_FAT_FREE && ops == 0u, "reformatted: %s", stock_fat_strstate(stock_fat_check(&det)));
+    stock_fat_state_t st = stock_fat_install(&det);
+    CHECK(st == STOCK_FAT_CLAIMED && det == 0u, "re-claim: %s (det %u)", stock_fat_strstate(st), (unsigned)det);
+    CHECK(erases == SFAT_NUM_FATS * SFAT_SECTORS_PER_FAT,
+          "re-claim took %u erases: one per FAT sector, none in the log", (unsigned)erases);
+    CHECK(regions_same(s), "the re-claim changed our data");
+    check_installed(s, 2u);
+    counters_reset();
+    CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED && ops == 0u, "second install wrote (%u ops)", (unsigned)ops);
+    power_on();
+    CHECK(stock_fat_confirm() && flash_region_write(FLASH_REGION_BUSDATA, 0x10000u, d, sizeof d) == FLASH_REGION_OK,
+          "re-claimed regions not writable after a reboot");
+    reclaim_start = s; reclaim_ref = snap();
+}
+
+/* what the log does not vouch for is refused, writing nothing */
+static void refuse_case(const char *what, stock_fat_state_t want, uint32_t want_det)
+{
+    uint32_t det = 0;
+    power_on(); counters_reset();
+    uint8_t *s = snap();
+    stock_fat_state_t st = stock_fat_install(&det);
+    CHECK(st == want && det == want_det && ops == 0u && same(s) && !flash_regions_claimed(),
+          "%s: %s (det 0x%X), %u ops", what, stock_fat_strstate(st), (unsigned)det, (unsigned)ops);
+    free(s);
+}
+static void test_reclaim_refusals(void)
+{
+    memcpy(mem, reclaim_start, CHIP); log_blank();
+    refuse_case("no record", STOCK_FAT_NOT_BLANK, CLAIMED_START);
+    memcpy(mem, reclaim_start, CHIP); log_blank(); rec_put(0, 2u, CLAIMED_END, REC_OPEN);
+    refuse_case("an open record only", STOCK_FAT_NOT_BLANK, CLAIMED_START);
+    memcpy(mem, reclaim_start, CHIP); log_blank(); rec_put(0, 2u, CLAIMED_END, 0x0000FF00u);
+    refuse_case("a DONE cut half way", STOCK_FAT_NOT_BLANK, CLAIMED_START);
+    memcpy(mem, reclaim_start, CHIP); log_blank(); rec_put(0, 1u, CLAIMED_END, REC_DONE);
+    refuse_case("a record of another version", STOCK_FAT_NOT_BLANK, CLAIMED_START);
+    memcpy(mem, reclaim_start, CHIP); log_blank(); rec_put(0, 2u, CLAIMED_END - FLASH_REGION_SECTOR_SIZE, REC_DONE);
+    refuse_case("a record of another span", STOCK_FAT_NOT_BLANK, CLAIMED_START);
+    memcpy(mem, reclaim_start, CHIP); log_blank(); memset(mem + LOG_AT, 0x00, FLASH_REGION_SECTOR_SIZE);
+    refuse_case("a log of zeros", STOCK_FAT_NOT_BLANK, CLAIMED_START);
+    /* a DONE record, but stock saved a file in the span since the reformat */
+    memcpy(mem, reclaim_start, CHIP); add_file("SHOT6   BMP", 1500, 3);
+    refuse_case("a stock file over our data", STOCK_FAT_IN_USE, 1500u);
+    /* a DONE record is no journal: stock cut between its own two FAT writes */
+    memcpy(mem, reclaim_start, CHIP); add_file("SHOT7   BMP", 40, 3);
+    for (uint32_t n = 40u; n < 43u; n++) {
+        uint8_t *f = mem + fat_at(1) + n * 3u / 2u;
+        if (n & 1u) { f[0] &= 0x0Fu; f[1] = 0; } else { f[0] = 0; f[1] &= 0xF0u; }
+    }
+    refuse_case("stock's tear with a DONE record", STOCK_FAT_INCONSISTENT, 0u);
+    /* a full log with a DONE record and no free slot: not reached by our own
+     * writes (every install leaves a slot), refused rather than erased */
+    memcpy(mem, reclaim_start, CHIP); log_blank(); rec_put(0, 2u, CLAIMED_END, REC_DONE);
+    memset(mem + LOG_AT + REC_BYTES, 0x00, FLASH_REGION_SECTOR_SIZE - REC_BYTES);
+    refuse_case("a DONE record and a full log", STOCK_FAT_IO, 0u);
+}
+
+/* marks a firmware before the log wrote, our data in the regions: the install
+ * writes the record alone */
+static uint8_t *migrate_start, *migrate_ref;
+static void test_marks_without_record(void)
+{
+    uint32_t det = 1;
+    memcpy(mem, reference[1], CHIP); fill_regions(); log_blank();
+    power_on(); counters_reset();
+    uint8_t *s = snap();
+    CHECK(!stock_fat_confirm() && !flash_regions_claimed(), "marks without a record unlocked");
+    CHECK(stock_fat_check(&det) == STOCK_FAT_UNRECORDED && ops == 0u, "check: %s", stock_fat_strstate(stock_fat_check(&det)));
+    stock_fat_state_t st = stock_fat_install(&det);
+    CHECK(st == STOCK_FAT_CLAIMED && det == 0u && erases == 0u && programs == 2u,
+          "record: %s, %u erases, %u programs", stock_fat_strstate(st), (unsigned)erases, (unsigned)programs);
+    CHECK(regions_same(s) && log_is(1u), "data or log");
+    check_installed(s, 1u);
+    power_on();
+    CHECK(stock_fat_confirm(), "not confirmed after the record");
+    migrate_start = s; migrate_ref = snap();
+}
+
+/* a full log starts again after the claim that filled it */
+static uint8_t *full_start, *full_ref;
+static void test_full_log(void)
+{
+    uint32_t det = 1;
+    /* re-claim with one free slot left: the record takes it, then the log
+     * starts again with that claim's record alone */
+    memcpy(mem, reclaim_start, CHIP);
+    for (uint32_t n = 0; n + 1u < LOG_SLOTS; n++) rec_put(n, 2u, CLAIMED_END, REC_DONE);
+    power_on(); counters_reset();
+    uint8_t *s = snap();
+    stock_fat_state_t st = stock_fat_install(&det);
+    CHECK(st == STOCK_FAT_CLAIMED && erases == SFAT_NUM_FATS * SFAT_SECTORS_PER_FAT + 1u,
+          "re-claim into the last slot: %s, %u erases", stock_fat_strstate(st), (unsigned)erases);
+    CHECK(regions_same(s) && log_is(1u), "the log did not start again");
+    full_start = s; full_ref = snap();
+    /* marked, every slot DONE (a firmware that let it fill): the install starts it again */
+    memcpy(mem, full_ref, CHIP);
+    for (uint32_t n = 0; n < LOG_SLOTS; n++) rec_put(n, 2u, CLAIMED_END, REC_DONE);
+    power_on(); counters_reset();
+    CHECK(stock_fat_confirm(), "a full log of DONE records is still ours");
+    CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED && erases == 1u && same(full_ref), "full DONE log");
+    /* marked, no record, one free slot left at the very end: the record must
+     * not take it (the next claim would find no room); the log starts again */
+    memcpy(mem, full_ref, CHIP);
+    memset(mem + LOG_AT, 0x00, FLASH_REGION_SECTOR_SIZE - REC_BYTES);
+    memset(mem + LOG_AT + FLASH_REGION_SECTOR_SIZE - REC_BYTES, 0xFF, REC_BYTES);
+    power_on(); counters_reset();
+    CHECK(stock_fat_check(&det) == STOCK_FAT_UNRECORDED, "one free slot: not UNRECORDED");
+    CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED && erases == 1u && same(full_ref),
+          "record into the last free slot (%u erases)", (unsigned)erases);
+    /* a log of something else and blank regions: nothing of ours to keep, erased */
+    make_volume(ROOT_ERASED, true); memset(mem + LOG_AT, 0x00, FLASH_REGION_SECTOR_SIZE);
+    power_on(); counters_reset();
+    CHECK(stock_fat_install(&det) == STOCK_FAT_CLAIMED && same(reference[1]),
+          "a foreign log over blank regions not started again");
+}
+
+static void test_power_cut_reclaim(void)  { sweep(reclaim_start, reclaim_ref, true); }
+static void test_power_cut_migrate(void)  { sweep(migrate_start, migrate_ref, true); }
+static void test_power_cut_full_log(void) { sweep(full_start, full_ref, false); }
 
 int main(void)
 {
@@ -422,6 +618,13 @@ int main(void)
     run("refusals write nothing: in use, not blank, foreign, inconsistent", test_refusals);
     run("power cut at every op (and a second cut in the recovery)", test_power_cut_mkfs);
     run("power cut at every op, unit #2's volume", test_power_cut_unit2);
+    run("re-claim after a reformat keeps our data", test_reclaim_after_reformat);
+    run("re-claim refusals write nothing: no record, open, other span, stock file", test_reclaim_refusals);
+    run("marks without a record: the install writes the record alone", test_marks_without_record);
+    run("a full log starts again after the claim that filled it", test_full_log);
+    run("power cut at every op of a re-claim (and a second cut)", test_power_cut_reclaim);
+    run("power cut at every op of the record alone (and a second cut)", test_power_cut_migrate);
+    run("power cut at every op of a claim that starts the log again", test_power_cut_full_log);
     const char *img = getenv("SFAT_IMAGE");
     if (img != NULL && reference[0] != NULL) {
         FILE *f = fopen(img, "wb");

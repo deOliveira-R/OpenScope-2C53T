@@ -278,9 +278,10 @@ void cmd_flash_dump(const char *args)
 
 /* flash claim [install CONFIRM]: our span of stock's FAT volume "2:"
  * (util/stock_fat.h). Without arguments it reports the FAT's state (quick);
- * install first reads the claimed regions (~20 s), then marks
- * the span's clusters bad in both FAT copies, once per unit, and unlocks the
- * CLAIMED regions. */
+ * install first reads the claimed regions (~20 s; skipped when the claim's log
+ * says they were ours, e.g. after a reformat of "2:"), then marks the span's
+ * clusters bad in both FAT copies and closes the claim's record, and unlocks
+ * the CLAIMED regions. */
 void cmd_flash_claim(const char *args)
 {
     const TickType_t t0 = xTaskGetTickCount();
@@ -302,7 +303,7 @@ void cmd_flash_claim(const char *args)
     if (st == STOCK_FAT_IN_USE) {
         usb_debug_printf(" (cluster %lu)", (unsigned long)detail);
     } else if (st == STOCK_FAT_CLAIMED && args != NULL && args[0] != '\0') {
-        usb_debug_printf(" (empty directory clusters left in place: %lu; 0 if it was claimed already)",
+        usb_debug_printf(" (empty directory clusters left in place: %lu; 0 if it was claimed already or held our data)",
                          (unsigned long)detail);
     } else if (st == STOCK_FAT_NOT_BLANK) {
         usb_debug_printf(" (0x%06lX)", (unsigned long)detail);

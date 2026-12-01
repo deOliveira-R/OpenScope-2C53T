@@ -27,6 +27,7 @@ const char *stock_fat_strstate(stock_fat_state_t s)
     case STOCK_FAT_CLAIMED:      return "claimed";
     case STOCK_FAT_FREE:         return "free (not claimed yet)";
     case STOCK_FAT_INTERRUPTED:  return "install interrupted";
+    case STOCK_FAT_UNRECORDED:   return "marked, but our record is missing or open";
     case STOCK_FAT_IN_USE:       return "a stock file holds a cluster of the span";
     case STOCK_FAT_NOT_BLANK:    return "free in the FAT but not blank";
     case STOCK_FAT_FOREIGN:      return "boot sector is not stock's 2: geometry";
@@ -163,49 +164,128 @@ static stock_fat_state_t view_fats(fat_view_t *v)
     return STOCK_FAT_CLAIMED;   /* = "read ok" */
 }
 
-/* The install journal: one record in SFAT_JOURNAL_REGION, written before the
- * first FAT erase and erased after the claim is confirmed. FAT copies that
- * differ are only ever finished as an install of ours when it is there; any
- * other difference (stock cut between its own two FAT writes) is refused. */
-static void journal_record(uint32_t rec[SFAT_JOURNAL_WORDS])
+/* The claim's log (stock_fat.h, THE CLAIM'S LOG): SFAT_LOG_SLOTS slots of one
+ * record each in SFAT_LOG_REGION, appended in order. A record is written OPEN
+ * (its state word left erased) before the first FAT erase and closed by
+ * programming that word to SFAT_RECORD_DONE once the marks are verified, so
+ * neither step needs an erase. */
+typedef struct {
+    int32_t last;        /* slot of the newest valid record, -1 if none          */
+    bool    last_done;   /* ... and it is DONE: no install of ours is open        */
+    bool    owned;       /* some record is DONE: the span was ours, data and all  */
+    int32_t next;        /* first slot after last that takes a new record (erased,
+                          * or a cut write of one), -1 if none                    */
+    int32_t next2;       /* the second such slot, -1 if none                      */
+} claim_log_t;
+
+/* End of the CLAIMED regions (they follow each other from the first). */
+static uint32_t claimed_end(void)
 {
-    rec[0] = SFAT_JOURNAL_MAGIC;
-    rec[1] = stock_fat_claim_first_cluster();
-    rec[2] = stock_fat_claim_last_cluster();
-    rec[3] = ~SFAT_JOURNAL_MAGIC;
+    uint32_t end = stock_fat_claim_start();
+    for (uint32_t id = SFAT_CLAIM_FIRST_REGION; id < FLASH_REGION_COUNT; id++) {
+        const flash_region_t *r = flash_region_get((flash_region_id_t)id);
+        if (r == NULL || r->kind != FLASH_REGION_KIND_CLAIMED) break;
+        end = r->start + r->length;
+    }
+    return end;
 }
 
-static stock_fat_state_t journal_present(bool *present)
+/* The record this firmware writes, OPEN. Words 0-3 are the version-1 journal. */
+static void record_open(uint32_t rec[SFAT_RECORD_WORDS])
 {
-    uint32_t want[SFAT_JOURNAL_WORDS], got[SFAT_JOURNAL_WORDS];
-    journal_record(want);
-    if (flash_region_read(SFAT_JOURNAL_REGION, 0u, got, sizeof got) != FLASH_REGION_OK) {
-        return STOCK_FAT_IO;
+    rec[0] = SFAT_RECORD_MAGIC;
+    rec[1] = stock_fat_claim_first_cluster();
+    rec[2] = stock_fat_claim_last_cluster();
+    rec[3] = ~SFAT_RECORD_MAGIC;
+    rec[4] = SFAT_RECORD_VERSION;
+    rec[5] = stock_fat_claim_start();
+    rec[6] = claimed_end();
+    rec[SFAT_RECORD_STATE] = SFAT_RECORD_OPEN;
+}
+
+static stock_fat_state_t log_scan(claim_log_t *log)
+{
+    uint32_t want[SFAT_RECORD_WORDS];
+    record_open(want);
+    const uint8_t *w = (const uint8_t *)want;
+    log->last = -1; log->last_done = false; log->owned = false; log->next = -1; log->next2 = -1;
+    for (uint32_t pg = 0; pg < FLASH_REGION_SECTOR_SIZE; pg += FLASH_REGION_PAGE_SIZE) {
+        if (flash_region_read(SFAT_LOG_REGION, pg, s_one, FLASH_REGION_PAGE_SIZE) != FLASH_REGION_OK) {
+            return STOCK_FAT_IO;
+        }
+        for (uint32_t o = 0; o < FLASH_REGION_PAGE_SIZE; o += SFAT_RECORD_BYTES) {
+            const int32_t slot = (int32_t)((pg + o) / SFAT_RECORD_BYTES);
+            const uint8_t *p = s_one + o;
+            if (memcmp(p, w, SFAT_RECORD_STATE * sizeof want[0]) == 0) {
+                uint32_t state;
+                memcpy(&state, p + SFAT_RECORD_STATE * sizeof want[0], sizeof state);
+                log->last = slot;
+                log->last_done = state == SFAT_RECORD_DONE;
+                log->owned |= log->last_done;
+                log->next = log->next2 = -1;
+                continue;
+            }
+            bool takes = true;
+            for (uint32_t i = 0; i < SFAT_RECORD_BYTES && takes; i++) takes = has_bits_of(p[i], w[i]);
+            if (takes && log->next < 0) log->next = slot;
+            else if (takes && log->next2 < 0) log->next2 = slot;
+        }
     }
-    *present = memcmp(want, got, sizeof want) == 0;
     return STOCK_FAT_CLAIMED;   /* = "read ok" */
 }
 
-static stock_fat_state_t journal_write(void)
+/* Open a record in the next free slot. When none is left the log is erased
+ * first, but only when the caller says what it holds may go (may_erase). */
+static stock_fat_state_t log_open(claim_log_t *log, bool may_erase)
 {
-    uint32_t rec[SFAT_JOURNAL_WORDS];
-    journal_record(rec);
-    flash_region_status_t st = flash_region_write(SFAT_JOURNAL_REGION, 0u, rec, sizeof rec);
-    if (st == FLASH_REGION_ERR_NEEDS_ERASE) {
-        st = flash_region_reset(SFAT_JOURNAL_REGION);
-        if (st == FLASH_REGION_OK) st = flash_region_write(SFAT_JOURNAL_REGION, 0u, rec, sizeof rec);
+    uint32_t rec[SFAT_RECORD_WORDS];
+    record_open(rec);
+    if (log->next < 0) {
+        if (!may_erase || flash_region_reset(SFAT_LOG_REGION) != FLASH_REGION_OK) return STOCK_FAT_IO;
+        log->next = 0;
     }
-    return (st == FLASH_REGION_OK) ? STOCK_FAT_CLAIMED : STOCK_FAT_IO;
+    if (flash_region_write(SFAT_LOG_REGION, (uint32_t)log->next * SFAT_RECORD_BYTES, rec,
+                           sizeof rec) != FLASH_REGION_OK) {
+        return STOCK_FAT_IO;
+    }
+    log->last = log->next;
+    log->last_done = false;
+    log->next = log->next2;
+    log->next2 = -1;   /* unknown until the next scan, and not needed before it */
+    return STOCK_FAT_CLAIMED;
 }
 
-static stock_fat_state_t journal_clear(void)
+/* The marks are verified on both copies: close the newest record, so that it
+ * is DONE with a free slot after it for the next claim (a reformat must always
+ * find room). Without one, this claim's record starts the log again: the marks
+ * make the span ours whatever the log says, so here, and only here, a log
+ * holding a DONE record may be erased; a cut after the erase reads UNRECORDED
+ * and the next install writes the record again. */
+static stock_fat_state_t log_close(claim_log_t *log)
 {
-    return (flash_region_reset(SFAT_JOURNAL_REGION) == FLASH_REGION_OK) ? STOCK_FAT_CLAIMED : STOCK_FAT_IO;
+    const uint32_t done = SFAT_RECORD_DONE;
+    if (log->last >= 0 && log->next >= 0) {
+        /* the newest record (open or DONE) can stay where it is */
+    } else if (log->last < 0 && log->next2 >= 0) {
+        /* no record (marks written by a firmware before the log): open one */
+        if (log_open(log, false) != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
+    } else {
+        if (flash_region_reset(SFAT_LOG_REGION) != FLASH_REGION_OK) return STOCK_FAT_IO;
+        log->last = -1; log->last_done = false; log->next = 0; log->next2 = 1;
+        if (log_open(log, false) != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
+    }
+    if (log->last_done) return STOCK_FAT_CLAIMED;
+    if (flash_region_write(SFAT_LOG_REGION, (uint32_t)log->last * SFAT_RECORD_BYTES +
+                           SFAT_RECORD_STATE * sizeof done, &done, sizeof done) != FLASH_REGION_OK) {
+        return STOCK_FAT_IO;
+    }
+    log->last_done = log->owned = true;
+    return STOCK_FAT_CLAIMED;
 }
 
 typedef enum { PLAN_NONE, PLAN_BOTH, PLAN_SECOND } plan_t;
 
-static stock_fat_state_t classify(plan_t *plan, uint32_t *detail)
+static stock_fat_state_t classify(plan_t *plan, claim_log_t *log, uint32_t *detail)
 {
     fat_view_t v;
     stock_fat_state_t st = check_boot_sector();
@@ -213,8 +293,10 @@ static stock_fat_state_t classify(plan_t *plan, uint32_t *detail)
     if (st != STOCK_FAT_CLAIMED) return st;
     st = view_fats(&v);
     if (st != STOCK_FAT_CLAIMED) return st;
+    st = log_scan(log);
+    if (st != STOCK_FAT_CLAIMED) return st;
 
-    if (v.equal && v.one_marked) return STOCK_FAT_CLAIMED;
+    if (v.equal && v.one_marked) return log->last_done ? STOCK_FAT_CLAIMED : STOCK_FAT_UNRECORDED;
     if (v.equal) {
         if (!v.two_span_ok) {
             if (detail != NULL) *detail = v.two_first_in_use;
@@ -223,10 +305,9 @@ static stock_fat_state_t classify(plan_t *plan, uint32_t *detail)
         *plan = PLAN_BOTH;
         return STOCK_FAT_FREE;
     }
-    bool journal = false;
-    st = journal_present(&journal);
-    if (st != STOCK_FAT_CLAIMED) return st;
-    if (!journal) return STOCK_FAT_INCONSISTENT;
+    /* Copies that differ are finished only as an install of ours: its record
+     * open. A DONE record is never a journal. */
+    if (log->last < 0 || log->last_done) return STOCK_FAT_INCONSISTENT;
     /* Interrupted installs. FAT1 is rebuilt first and in ascending pages, so
      * once its claimed entries are all BAD everything before them is written
      * too, and only FAT2 is left (its copy from FAT1 may have been cut). */
@@ -309,13 +390,15 @@ static stock_fat_state_t check_blank(uint32_t *detail, uint32_t *stubs)
 stock_fat_state_t stock_fat_check(uint32_t *detail)
 {
     plan_t plan;
-    return classify(&plan, detail);
+    claim_log_t log;
+    return classify(&plan, &log, detail);
 }
 
 bool stock_fat_confirm(void)
 {
     plan_t plan;
-    const bool ok = classify(&plan, NULL) == STOCK_FAT_CLAIMED;
+    claim_log_t log;
+    const bool ok = classify(&plan, &log, NULL) == STOCK_FAT_CLAIMED;
     flash_regions_set_claimed(ok);
     return ok;
 }
@@ -360,31 +443,38 @@ static stock_fat_state_t rebuild(uint32_t dst, uint32_t src)
 stock_fat_state_t stock_fat_install(uint32_t *detail)
 {
     plan_t plan;
+    claim_log_t log;
     uint32_t stubs = 0u;
-    stock_fat_state_t st = classify(&plan, detail);
-    if (st == STOCK_FAT_CLAIMED) {
-        /* already ours; what a cut after the confirm left of the journal goes
-         * (a blank sector is not erased again) */
-        if (journal_clear() != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
+    stock_fat_state_t st = classify(&plan, &log, detail);
+    if (st == STOCK_FAT_CLAIMED || st == STOCK_FAT_UNRECORDED) {
+        /* marked: ours already; what is left is the record (none, or open) */
+        if (log_close(&log) != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
         if (detail != NULL) *detail = 0u;
-        flash_regions_set_claimed(true);
-        return STOCK_FAT_CLAIMED;
+        return stock_fat_confirm() ? STOCK_FAT_CLAIMED : STOCK_FAT_INCONSISTENT;
     }
     if (st != STOCK_FAT_FREE && st != STOCK_FAT_INTERRUPTED) return st;
-    /* Every path that writes: the regions hold nothing. They stay locked until
-     * the claim is confirmed, so an interrupted install of ours finds them as
-     * it left them. */
-    st = check_blank(detail, &stubs);
-    if (st != STOCK_FAT_FREE) return st;
-    if (journal_write() != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
+    /* Every path that writes: the regions hold nothing, or a record says they
+     * were ours (a reformat dropped the marks, not our data). They stay locked
+     * until the claim is confirmed, so an interrupted install of ours finds
+     * them as it left them. */
+    if (!log.owned) {
+        st = check_blank(detail, &stubs);
+        if (st != STOCK_FAT_FREE) return st;
+    }
+    /* The record is open before the first FAT erase: reuse the one a cut left
+     * open, or open one (a full log may go only if no record in it is DONE). */
+    if (log.last < 0 || log.last_done) {
+        if (log_open(&log, !log.owned) != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
+    }
     if (plan == PLAN_BOTH) {
         st = rebuild(0u, 1u);
         if (st != STOCK_FAT_CLAIMED) return st;
     }
     st = rebuild(1u, 0u);
     if (st != STOCK_FAT_CLAIMED) return st;
+    if (classify(&plan, &log, NULL) != STOCK_FAT_UNRECORDED) return STOCK_FAT_INCONSISTENT;
+    if (log_close(&log) != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
     if (!stock_fat_confirm()) return STOCK_FAT_INCONSISTENT;
-    if (journal_clear() != STOCK_FAT_CLAIMED) return STOCK_FAT_IO;
     if (detail != NULL) *detail = stubs;
     return STOCK_FAT_CLAIMED;
 }
