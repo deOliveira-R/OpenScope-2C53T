@@ -37,7 +37,8 @@ _Static_assert(STARTUP_SCOPE == 0 && STARTUP_METER == 1 && STARTUP_HOME == 2 &&
                STARTUP_SIGGEN == 3 && STARTUP_RESTORE == 4 && STARTUP_COUNT == 5,
                "sys.startup values = startup_mode_t");
 _Static_assert(STARTUP_SCREEN_NONE == 0 && STARTUP_SCREEN_SCOPE == 1 && STARTUP_SCREEN_METER == 2 &&
-               STARTUP_SCREEN_SIGGEN == 3 && STARTUP_SCREEN_MAX == 3, "sys.lastscreen values = the record's");
+               STARTUP_SCREEN_SIGGEN == 3 && STARTUP_SCREEN_BUS == 4 && STARTUP_SCREEN_MAX == 4,
+               "sys.lastscreen values = the record's");
 _Static_assert(THEME_COUNT == 4 && THEME_DARK_BLUE == 0, "sys.theme 0..3");
 _Static_assert(SYS_BRIGHT_MIN == 25u && SYS_BRIGHT_MAX == 100u && SYS_BRIGHT_STEP == 5u &&
                SYS_BRIGHT_DEFAULT == 100u, "sys.brightness 25..100 step 5, default 100");
@@ -126,7 +127,7 @@ uint8_t model_last_screen(void) { return g_last_screen; }
 void    model_last_screen_note_power_off(uint8_t screen) { g_screen_record = startup_screen_clamp(screen); }
 uint8_t model_last_screen_record(void) { return g_screen_record; }
 
-const char *const lbl_sys_lastscreen[STARTUP_SCREEN_MAX + 1] = { "none", "scope", "meter", "siggen" };
+const char *const lbl_sys_lastscreen[STARTUP_SCREEN_MAX + 1] = { "none", "scope", "meter", "siggen", "bus" };
 int32_t sys_lastscreen_get(const prop_desc_t *p) { (void)p; return (int32_t)g_last_screen; }
 
 int32_t sys_startup_get(const prop_desc_t *p) { (void)p; return (int32_t)startup_mode; }

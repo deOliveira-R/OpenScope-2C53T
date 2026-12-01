@@ -1084,6 +1084,10 @@ static void vInputTask(void *pvParameters)
     /* After the logo: its "any key skips" would take a wake for a key. Until
      * here a shell `set` answers BUSY. */
     model_fw_start(xDisplayQueue);
+    /* A boot into Bus started on Home (startup_first_mode): its design is loaded now, as the Home tile does; with no
+     * design to load, Home stays and the popup says why. */
+    const device_mode_t boot_mode = startup_target_mode(model_last_screen());
+    if (boot_mode != current_mode) (void)input_mode_switch(boot_mode);
 
     for (;;) {
         button_id_t pressed;
@@ -1440,7 +1444,7 @@ int main(void)
     /* Startup-on-Boot, now restored (M6): the mode the display and FPGA tasks
      * and the mode entry below start in. Restore needs the record's last
      * screen, so this is the assignment that decides. */
-    current_mode = startup_target_mode(model_last_screen());
+    current_mode = startup_first_mode(startup_target_mode(model_last_screen()));   /* Bus: entered below */
 
 #if defined(CAL_BACKUP_AUTO_RESTORE) && CAL_BACKUP_AUTO_RESTORE
     /* OFF by default. Manual `cal restore` is the primary path. Even when built

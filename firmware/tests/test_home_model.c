@@ -27,8 +27,14 @@ static void test_order_and_labels(void)
           strcmp(home_item_label(HOME_ITEM_BUS), "Bus Analyser") == 0 &&
           home_tile(HOME_ITEM_BUS)->mode == MODE_BUS && home_tile(HOME_ITEM_BUS)->instrument == (uint8_t)MODE_BUS   /* sys.instrument bus */ &&
           HOME_ITEM_COUNT == 5);
-    CHECK("a power-off in Bus records no last screen: the next boot is Home (the bus core is never in at boot)",
-          startup_screen_of_mode(MODE_BUS) == STARTUP_SCREEN_NONE);
+    CHECK("a power-off in Bus records Bus; Restore boots it, first on Home while the input task loads its design",
+          startup_screen_of_mode(MODE_BUS) == STARTUP_SCREEN_BUS &&
+          startup_boot_mode(STARTUP_RESTORE, STARTUP_SCREEN_BUS) == MODE_BUS &&
+          startup_first_mode(MODE_BUS) == MODE_HOME);
+    int first = 1;
+    for (int m = 0; m < (int)MODE_COUNT; m++)
+        if (m != (int)MODE_BUS) first &= startup_first_mode((device_mode_t)m) == (device_mode_t)m;
+    CHECK("every other boot mode is its own first screen", first);
     int ok = 1;
     for (int i = 0; i < (int)HOME_ITEM_COUNT; i++)
         ok &= home_item_for_mode(home_item_mode((home_item_t)i)) == (home_item_t)i;
@@ -148,22 +154,22 @@ static void test_startup_policy(void)
     printf("Startup on Boot (stock 0x0804C208: None, Multimeter, Oscilloscope, Signal Generator; ours: Restore)\n");
     /* The whole table: (choice, last screen, warm handoff, meter submodes).
      * want[choice][last screen] is the boot screen of every image but the
-     * scope-only warm one. Last screen 4 and 255 are garbage. */
-    static const uint8_t last[6] = { STARTUP_SCREEN_NONE, STARTUP_SCREEN_SCOPE, STARTUP_SCREEN_METER,
-                                     STARTUP_SCREEN_SIGGEN, 4, 255 };
-#define ALL6(m) { m, m, m, m, m, m }
-    static const device_mode_t want[STARTUP_COUNT][6] = {
-        [STARTUP_SCOPE]   = ALL6(MODE_OSCILLOSCOPE),
-        [STARTUP_METER]   = ALL6(MODE_MULTIMETER),
-        [STARTUP_HOME]    = ALL6(MODE_HOME),
-        [STARTUP_SIGGEN]  = ALL6(MODE_SIGNAL_GEN),
+     * scope-only warm one. Last screen 5 and 255 are garbage. */
+    static const uint8_t last[7] = { STARTUP_SCREEN_NONE, STARTUP_SCREEN_SCOPE, STARTUP_SCREEN_METER,
+                                     STARTUP_SCREEN_SIGGEN, STARTUP_SCREEN_BUS, 5, 255 };
+#define ALL7(m) { m, m, m, m, m, m, m }
+    static const device_mode_t want[STARTUP_COUNT][7] = {
+        [STARTUP_SCOPE]   = ALL7(MODE_OSCILLOSCOPE),
+        [STARTUP_METER]   = ALL7(MODE_MULTIMETER),
+        [STARTUP_HOME]    = ALL7(MODE_HOME),
+        [STARTUP_SIGGEN]  = ALL7(MODE_SIGNAL_GEN),
         [STARTUP_RESTORE] = { MODE_HOME, MODE_OSCILLOSCOPE, MODE_MULTIMETER, MODE_SIGNAL_GEN,
-                              MODE_HOME, MODE_HOME },
+                              MODE_BUS, MODE_HOME, MODE_HOME },
     };
-#undef ALL6
+#undef ALL7
     int table = 1;
     for (int m = 0; m < (int)STARTUP_COUNT; m++)
-        for (int l = 0; l < 6; l++)
+        for (int l = 0; l < 7; l++)
             table &= startup_boot_mode((startup_mode_t)m, last[l]) == want[m][l];
     CHECK("every choice honoured; Restore = the last instrument, else Home", table);
     CHECK("the bug: Startup = Home in the bench image booted the scope",
@@ -173,18 +179,18 @@ static void test_startup_policy(void)
           startup_boot_mode((startup_mode_t)42, STARTUP_SCREEN_METER) == MODE_OSCILLOSCOPE);
 
     /* The last screen in the record: mode + 1 for the instruments, 0 otherwise. */
-    CHECK("a capture records scope 1, meter 2, generator 3",
+    CHECK("a capture records scope 1, meter 2, generator 3, bus 4",
           startup_screen_of_mode(MODE_OSCILLOSCOPE) == 1 && startup_screen_of_mode(MODE_MULTIMETER) == 2 &&
-          startup_screen_of_mode(MODE_SIGNAL_GEN) == 3);
+          startup_screen_of_mode(MODE_SIGNAL_GEN) == 3 && startup_screen_of_mode(MODE_BUS) == 4);
     CHECK("home, settings and garbage record none (0)",
           startup_screen_of_mode(MODE_HOME) == 0 && startup_screen_of_mode(MODE_SETTINGS) == 0 &&
           startup_screen_of_mode(MODE_COUNT) == 0 && startup_screen_of_mode((device_mode_t)200) == 0);
     int ok = 1;
     for (int v = 0; v < 256; v++)
-        ok &= startup_screen_clamp((uint8_t)v) == (v <= 3 ? v : 0);
-    CHECK("a load keeps 0..3 and reads anything else as none", ok);
+        ok &= startup_screen_clamp((uint8_t)v) == (v <= 4 ? v : 0);
+    CHECK("a load keeps 0..4 and reads anything else as none", ok);
     ok = 1;
-    for (int m = 0; m <= (int)MODE_SIGNAL_GEN; m++)
+    for (int m = 0; m <= (int)MODE_BUS; m++)
         ok &= startup_boot_mode(STARTUP_RESTORE, startup_screen_of_mode((device_mode_t)m))
               == (device_mode_t)m;
     CHECK("Restore after a save on an instrument boots that instrument", ok);

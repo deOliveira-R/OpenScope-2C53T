@@ -1267,10 +1267,11 @@ static uint8_t stored_last_screen(void)
  * power-off, and only a power-off saves it (owner decision, 2026-11-14). */
 static void test_restore_boots_the_screen_of_the_last_power_off(void)
 {
-    static const struct { device_mode_t mode; uint8_t code; const char *name; } inst[3] = {
+    static const struct { device_mode_t mode; uint8_t code; const char *name; } inst[4] = {
         { MODE_MULTIMETER, STARTUP_SCREEN_METER, "meter" },
         { MODE_OSCILLOSCOPE, STARTUP_SCREEN_SCOPE, "scope" },
-        { MODE_SIGNAL_GEN, STARTUP_SCREEN_SIGGEN, "generator" },
+        { MODE_BUS, STARTUP_SCREEN_BUS, "bus" },
+        { MODE_SIGNAL_GEN, STARTUP_SCREEN_SIGGEN, "generator" },   /* last: the checks below go on from it */
     };
     static const device_mode_t every[5] = { MODE_OSCILLOSCOPE, MODE_MULTIMETER, MODE_SIGNAL_GEN,
                                             MODE_SETTINGS, MODE_HOME };
@@ -1297,7 +1298,7 @@ static void test_restore_boots_the_screen_of_the_last_power_off(void)
     CHECK(settings_store_get_status()->writes == writes0 && model.programs == 0,
           "screen changes reached the flash (%lu programs)", (unsigned long)model.programs);
 
-    for (unsigned i = 0; i < 3; i++) {
+    for (unsigned i = 0; i < 4; i++) {
         /* Power off on the instrument: one record, the byte = that screen. */
         current_mode = inst[i].mode;
         t += 4000;

@@ -30,7 +30,8 @@
 #define STARTUP_SCREEN_SCOPE   1u
 #define STARTUP_SCREEN_METER   2u
 #define STARTUP_SCREEN_SIGGEN  3u
-#define STARTUP_SCREEN_MAX     STARTUP_SCREEN_SIGGEN
+#define STARTUP_SCREEN_BUS     4u   /* a record from before Bus clamps it to none on load: Home */
+#define STARTUP_SCREEN_MAX     STARTUP_SCREEN_BUS
 
 /* What a power-off writes for the screen shown then. */
 static inline uint8_t startup_screen_of_mode(device_mode_t m)
@@ -39,6 +40,7 @@ static inline uint8_t startup_screen_of_mode(device_mode_t m)
     case MODE_OSCILLOSCOPE: return STARTUP_SCREEN_SCOPE;
     case MODE_MULTIMETER:   return STARTUP_SCREEN_METER;
     case MODE_SIGNAL_GEN:   return STARTUP_SCREEN_SIGGEN;
+    case MODE_BUS:          return STARTUP_SCREEN_BUS;
     default:                return STARTUP_SCREEN_NONE;
     }
 }
@@ -96,10 +98,19 @@ static inline device_mode_t startup_boot_mode(startup_mode_t m, uint8_t last_scr
         case STARTUP_SCREEN_SCOPE:  return MODE_OSCILLOSCOPE;
         case STARTUP_SCREEN_METER:  return MODE_MULTIMETER;
         case STARTUP_SCREEN_SIGGEN: return MODE_SIGNAL_GEN;
+        case STARTUP_SCREEN_BUS:    return MODE_BUS;
         default:                    return MODE_HOME;
         }
     default:             return MODE_OSCILLOSCOPE;
     }
+}
+
+/* The screen the boot shows first for a boot mode. Bus runs on its own FPGA design, which only the input task loads
+ * (input_mode_switch, as the Home tile does: it can take seconds and can fail), so a boot into Bus starts on Home and
+ * the input task enters Bus once it runs; with no design to load, Home stays and says why. */
+static inline device_mode_t startup_first_mode(device_mode_t boot)
+{
+    return boot == MODE_BUS ? MODE_HOME : boot;
 }
 
 /* The order the Settings row steps through: stock's (0x0804C208), then

@@ -959,7 +959,8 @@ static void test_out_of_range_policy(void)
     FRESH(); c.last_screen = 1;   CHECK(load_get(&c, PROP_ID_SYS_LASTSCREEN) == STARTUP_SCREEN_SCOPE);
     FRESH(); c.last_screen = 2;   CHECK(load_get(&c, PROP_ID_SYS_LASTSCREEN) == STARTUP_SCREEN_METER);
     FRESH(); c.last_screen = 3;   CHECK(load_get(&c, PROP_ID_SYS_LASTSCREEN) == STARTUP_SCREEN_SIGGEN);
-    FRESH(); c.last_screen = 4;   CHECK(load_get(&c, PROP_ID_SYS_LASTSCREEN) == STARTUP_SCREEN_NONE);
+    FRESH(); c.last_screen = 4;   CHECK(load_get(&c, PROP_ID_SYS_LASTSCREEN) == STARTUP_SCREEN_BUS);
+    FRESH(); c.last_screen = 5;   CHECK(load_get(&c, PROP_ID_SYS_LASTSCREEN) == STARTUP_SCREEN_NONE);
     FRESH(); c.last_screen = 0xFF; CHECK(load_get(&c, PROP_ID_SYS_LASTSCREEN) == STARTUP_SCREEN_NONE);
     /* brightness: 0 or > 100 -> 100, < 25 -> 25, else down to a 5 step */
     FRESH(); c.display_brightness = 0;   CHECK(load_get(&c, PROP_ID_SYS_BRIGHTNESS) == 100);
