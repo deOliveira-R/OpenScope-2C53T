@@ -43,8 +43,8 @@ RATE_MIN_DELTA_FRAMES = 3
 # Fewer frames of an ID in the first window than this cannot show a counter changing, so the "noisy" split is
 # unknown and the entry is flagged low confidence.
 NOISE_MIN_FRAMES = 3
-# Rates are per second; a window or capture shorter than this is counted as this long, so one frame does not
-# read as a thousand per second.
+# Rates are per second; a window or capture shorter than this gives no rate comparison (a mark this close to the
+# capture's start or end), so one frame does not read as a thousand per second.
 MIN_DURATION_S = 1.0
 FIELD_EOF = "eof"            # bus_capture's field name of a frame that ran to its end
 KIND_CAN, KIND_BROKEN, KIND_MARK = "can", "can_broken", "mark"
@@ -89,7 +89,7 @@ class Profile:
     the bits in or_mask but not in and_mask changed within the window."""
 
     def __init__(self, duration, errors=0, lost=0):
-        self.duration, self.errors, self.lost, self.ids = max(duration, MIN_DURATION_S), errors, lost, {}
+        self.duration, self.errors, self.lost, self.ids = duration, errors, lost, {}
 
     def add(self, f):
         e = self.ids.setdefault(f["id"], {"n": 0, "dlcs": set(), "bytes": {}})
@@ -102,9 +102,19 @@ class Profile:
             m["n"] += 1
 
 
+def capture_span(cap):
+    """The first and last record's times; (None, None) for an empty capture."""
+    ts = [f["t"] for f in cap["frames"]] + cap["errors"] + [t for t, _, _ in cap["losses"]]
+    return (min(ts), max(ts)) if ts else (None, None)
+
+
 def window_profile(cap, t0, t1):
-    """Frames with t0 <= t < t1."""
-    p = Profile(t1 - t0,
+    """Frames with t0 <= t < t1, the window cut to the capture's span (a mark near its start or end has a shorter
+    window: its rates are over the time there is, not the time asked for)."""
+    first, last = capture_span(cap)
+    if first is not None:
+        t0, t1 = max(t0, first), min(t1, last)
+    p = Profile(max(t1 - t0, 0),
                 errors=sum(1 for t in cap["errors"] if t0 <= t < t1),
                 lost=sum(n for t, _, n in cap["losses"] if t0 <= t < t1))
     for f in cap["frames"]:
@@ -129,6 +139,9 @@ def compare(a, b):
            "frames": [sum(e["n"] for e in a.ids.values()), sum(e["n"] for e in b.ids.values())]}
     for fid in sorted(set(a.ids) & set(b.ids)):
         ea, eb = a.ids[fid], b.ids[fid]
+        if a.duration < MIN_DURATION_S or b.duration < MIN_DURATION_S:
+            out["short"] = True                        # a window (cut by the capture's start or end) too short for rates
+            continue
         ra, rb = ea["n"] / a.duration, eb["n"] / b.duration
         if abs(ra - rb) > RATE_CHANGE_FRACTION * max(ra, rb) and abs(ea["n"] - eb["n"]) >= RATE_MIN_DELTA_FRAMES:
             out["rates"].append({"id": fid, "before_hz": round(ra, 2), "after_hz": round(rb, 2),
@@ -141,8 +154,8 @@ def compare(a, b):
             noisy_a = ma["or"] & ~ma["and"] & 0xFF
             if noisy_a:
                 entry["noisy"].append({"byte": i, "mask": "%02X" % noisy_a})
-            if ma["n"] < NOISE_MIN_FRAMES:
-                entry["low_confidence"] = True
+            if ma["n"] < NOISE_MIN_FRAMES or mb["n"] < NOISE_MIN_FRAMES:
+                entry["low_confidence"] = True             # too few frames on either side to tell moving bits
             noisy_b = mb["or"] & ~mb["and"] & 0xFF
             settled = noisy_a & ~noisy_b & 0xFF
             if settled:
@@ -185,6 +198,8 @@ def text_report(label, r):
          % (r["frames"][0], r["frames"][1], r["errors"][0], r["errors"][1], r["lost"][0], r["lost"][1])]
     if r["lost"][0] or r["lost"][1]:
         L.append("  WARNING: records were lost in a window: new/gone IDs and rates may be false")
+    if r.get("short"):
+        L.append("  rates: a window is cut short by the capture's start or end (under %.0f s): not compared" % MIN_DURATION_S)
     L.append("  new IDs:  " + (" ".join(r["new"]) or "-"))
     L.append("  gone IDs: " + (" ".join(r["gone"]) or "-"))
     for x in r["rates"]:

@@ -37,12 +37,18 @@ CSV_COLUMNS = ("time_s", "ts_cycles", "load", "kind", "id", "ext", "rtr", "dlc",
                "detail")
 
 
+CAN_W2_HAS_NWHOLE = 1 << 9        # record word 2 bit 9: it carries the whole-bytes count (fpga/bus/rtl/bus_pkg.sv CAN_W2_*)
+CAN_W2_NWHOLE_MASK = 0xF          # ... bits 3:0: the data bytes received whole
+
+
 def can_frame(pay, flags):
     """A CAN record's payload -> dict (dsp/can_catalog.c can_frame_from_rec)."""
     ide, rtr = bool(pay[0] & 0x8000), bool(pay[0] & 0x4000)
     fid = ((pay[0] & 0x1FFF) << 16) | pay[1]
     dlc, field = pay[2] >> 12, (pay[2] >> 4) & 0x1F
     nd = 0 if rtr else min(dlc, CAN_DATA_MAX)
+    if pay[2] & CAN_W2_HAS_NWHOLE:                     # a core that counts the bytes that came whole (B2 on):
+        nd = min(nd, pay[2] & CAN_W2_NWHOLE_MASK)      # a frame that broke carries no stale bytes
     nd = min(nd, 2 * (len(pay) - 3))
     data = []
     for i in range(nd):
