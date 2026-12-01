@@ -83,8 +83,10 @@ int main(void)
     id = bus_ident_parse(b3);
     CHECK(id.valid && id.tag == 0xB3u && id.tag == FPGA_BUS_TAG && id.caps == FPGA_BUS_CAPS && id.depth_log2 == 10);
     CHECK(id.family == FPGA_CAN_ID_FAM_BUS && id.caps2 == 0u);   /* zeros past byte 8: no extension, the bus family */
-    /* the CAN core (C1): the bus core's nine bytes with its own tag and CAPS, then family, CAPS2 and their check */
-    uint8_t c1[BUS_IDENT_EXT_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, FPGA_CAN_CAN_TAG, 0xF0, 0x0A, 0x37,
+    /* the CAN core: the bus core's nine bytes with its own tag and CAPS (the check byte follows the tag), then family,
+     * CAPS2 and their check */
+    uint8_t c1[BUS_IDENT_EXT_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, FPGA_CAN_CAN_TAG, 0xF0, 0x0A,
+                                      (uint8_t)(0x4F ^ 0x42 ^ 0x01 ^ FPGA_CAN_CAN_TAG ^ 0xF0 ^ 0x0A),
                                       FPGA_CAN_ID_FAM_CAN, FPGA_CAN_CAPS2_CAN,
                                       FPGA_CAN_ID_FAM_CAN ^ FPGA_CAN_CAPS2_CAN ^ FPGA_CAN_ID_XCHECK_SEED };
     id = bus_ident_parse(c1);

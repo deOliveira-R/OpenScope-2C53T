@@ -130,11 +130,14 @@ module edge_win (
     else if (s_close) begin seam <= pos; pos <= SW'(LD); end   // pos: the next place, the oldest sample's
     else if (s_info) pos <= ilast ? '0 : pos + 1'b1;
     else if (s_park) pos <= '0;
-    // the slot: 0 when a frame's filling starts (PARK keeps the frame before, for a trigger at its end), the next after
-    // each window (DONE keeps the last)
-    if (p_go) begin seg <= '0; full <= 1'b0; end
-    else if (w_end && w_more) seg <= seg + 1'b1;
-    if (w_end && seg_last) full <= 1'b1;
+    // the slot: 0 when a frame's filling starts (PARK keeps the frame before, for a trigger at its end) and at a restart
+    // (a hold before PARK ends, in the frame the restart came in, has no windows); the next after each window (DONE
+    // keeps the last)
+    if (rst_r || p_go) begin seg <= '0; full <= 1'b0; end
+    else begin
+      if (w_end && w_more) seg <= seg + 1'b1;
+      if (w_end && seg_last) full <= 1'b1;
+    end
     if (fend_r && (s_post || s_close || s_info)) end_pend <= 1'b1;
     else if (s_park) end_pend <= 1'b0;
     // transitions

@@ -11,9 +11,7 @@
 //                                       └─ edge windows (BSRAM)
 //                 bus_sync, can_sync ══ crossing ══ can_cmd ── spi_slave ── MCU          (read side of all: SCLK)
 `default_nettype none
-module top #(
-  parameter int FIFO_BLOCKS = 1                        // 1: 1024 words, 2: 2048 words (a block from the windows: no room)
-) (
+module top (
   input  wire        clk25,        // pin 16
   output wire        cha_clk,      // pin 47
   input  wire [7:0]  cha_d,        // pins 39..46
@@ -26,7 +24,7 @@ module top #(
   output wire        ready_n,      // pin 38 -> PC0: low while the FIFO holds words
   input  wire        ctl30         // pin 30: not used
 );
-  localparam int FAW = (FIFO_BLOCKS == 2) ? 11 : 10;
+  localparam int FAW = can_pkg::MEM_AW;                 // the FIFO: one block RAM (the fourth holds the windows)
   localparam logic [7:0] INC = 8'((1 << bus_pkg::EN_CAN) | (1 << bus_pkg::EN_WAVE));   // the enables this core has
   localparam int TSW = bus_pkg::TS_W;
   localparam int PM = bus_pkg::REC_PAY_MAX;
@@ -193,11 +191,12 @@ module top #(
   // ---------------- SCLK side
   wire [2:0] bit_i; wire [3:0] byte_i, tx_byte_i; wire [7:0] rx_byte, tx_byte;
   wire [FAW:0] rp, snap_wp, snap_used; wire [15:0] fifo_rd, wave_rd; wire [bus_pkg::WAVE_AW-1:0] snap_wwp;
-  wire [5:0] wr_addr; wire [7:0] wr_data; wire wr_tog, wforce_tog, wave_pair, snap_wforced; wire [TSW-1:0] snap_wts;
+  wire [5:0] wr_addr; wire [7:0] wr_data; wire wr_tog, wforce_tog, wave_pair, snap_wforced;
   bus_pkg::wave_state_e snap_wst;
   spi_slave u_spi (.sclk(spi_sclk), .cs_n(spi_cs_n), .mosi(spi_mosi), .miso(spi_miso),
                    .bit_i(bit_i), .byte_i(byte_i), .rx_byte(rx_byte), .tx_byte_i(tx_byte_i), .tx_byte(tx_byte));
-  // (E0's waveform time is read as it stands, as E3's bytes: still once held, when it is read; can_pkg)
+  // (E0's waveform time is wts as it stands, as E3's bytes: still once held, when it is read; can_pkg. bus_sync's
+  // snapshot of it, the bus core's, is left open)
   can_cmd #(.FAW(FAW)) u_cmd (.sclk(spi_sclk), .cs_n(spi_cs_n), .bit_i(bit_i), .byte_i(byte_i),
     .rx_byte(rx_byte), .tx_byte_i(tx_byte_i), .tx_byte(tx_byte), .rp(rp), .fifo_rd(fifo_rd), .wave_ra(wave_ra),
     .wave_rd(wave_rd), .wr_addr(wr_addr), .wr_data(wr_data), .wr_tog(wr_tog), .wforce_tog(wforce_tog),
@@ -209,31 +208,16 @@ module top #(
     .wforce_tog(wforce_tog), .wave_pair(wave_pair), .rp(rp), .reg_wr(reg_wr_s), .reg_addr(reg_addr),
     .reg_data(reg_data), .force_ev(force_ev), .rearm_ev(rearm_ev), .rp_c(rp_c), .ready_n(ready_n), .wp(fwp),
     .wwp(wwp), .wst(wst), .wforced(wforced), .wts(wts), .snap_wp(snap_wp), .snap_used(snap_used),
-    .snap_wwp(snap_wwp), .snap_wst(snap_wst), .snap_wforced(snap_wforced), .snap_wts(snap_wts));
+    .snap_wwp(snap_wwp), .snap_wst(snap_wst), .snap_wforced(snap_wforced), .snap_wts());
   can_sync u_csync (.clk(clk), .cs_n(spi_cs_n), .arm_tog(arm_tog), .arm_ev(deep_arm), .log_st(lg_st), .log_wrap(lg_wrap),
     .win_held(wn_held), .snap_log_st(sn_log_st), .snap_log_wrap(sn_log_wrap), .snap_win_held(sn_win_held));
 
   // ---------------- memories: 1024 x 16 per block, written at 125 MHz, read on SCLK
-  wire [15:0] fdo0, fdo1;
-  logic       rsel = 1'b0;                              // FIFO block of the word on fdo (one SCLK edge after rp)
-  SDPB fifo0 (.DO(fdo0), .DI(fwd), .BLKSELA(3'b000), .BLKSELB(3'b000),
-              .ADA({fwa[9:0], 4'b0011}), .ADB({rp[9:0], 4'b0000}),
-              .CLKA(clk), .CLKB(spi_sclk), .CEA(fwe && (FIFO_BLOCKS == 1 || !fwa[FAW-1])), .CEB(1'b1), .OCE(1'b1),
-              .RESETA(1'b0), .RESETB(1'b0));
-  defparam fifo0.READ_MODE = 1'b0; defparam fifo0.BIT_WIDTH_0 = 16; defparam fifo0.BIT_WIDTH_1 = 16;
-  defparam fifo0.BLK_SEL_0 = 3'b000; defparam fifo0.BLK_SEL_1 = 3'b000; defparam fifo0.RESET_MODE = "SYNC";
-  generate if (FIFO_BLOCKS == 2) begin : g_fifo2
-    SDPB fifo1 (.DO(fdo1), .DI(fwd), .BLKSELA(3'b000), .BLKSELB(3'b000),
-                .ADA({fwa[9:0], 4'b0011}), .ADB({rp[9:0], 4'b0000}),
-                .CLKA(clk), .CLKB(spi_sclk), .CEA(fwe && fwa[FAW-1]), .CEB(1'b1), .OCE(1'b1),
-                .RESETA(1'b0), .RESETB(1'b0));
-    defparam fifo1.READ_MODE = 1'b0; defparam fifo1.BIT_WIDTH_0 = 16; defparam fifo1.BIT_WIDTH_1 = 16;
-    defparam fifo1.BLK_SEL_0 = 3'b000; defparam fifo1.BLK_SEL_1 = 3'b000; defparam fifo1.RESET_MODE = "SYNC";
-    always_ff @(posedge spi_sclk) rsel <= rp[FAW-1];
-  end else begin : g_fifo1
-    assign fdo1 = 16'd0;
-  end endgenerate
-  assign fifo_rd = rsel ? fdo1 : fdo0;
+  SDPB fifo (.DO(fifo_rd), .DI(fwd), .BLKSELA(3'b000), .BLKSELB(3'b000),
+             .ADA({fwa, 4'b0011}), .ADB({rp[FAW-1:0], 4'b0000}),
+             .CLKA(clk), .CLKB(spi_sclk), .CEA(fwe), .CEB(1'b1), .OCE(1'b1), .RESETA(1'b0), .RESETB(1'b0));
+  defparam fifo.READ_MODE = 1'b0; defparam fifo.BIT_WIDTH_0 = 16; defparam fifo.BIT_WIDTH_1 = 16;
+  defparam fifo.BLK_SEL_0 = 3'b000; defparam fifo.BLK_SEL_1 = 3'b000; defparam fifo.RESET_MODE = "SYNC";
   // converter A in the high byte: op 13 sends each pair's high byte first, A then B (bus_pkg OP_WAVE_RD)
   SDPB wave (.DO(wave_rd), .DI({cha_q, chb_q}), .BLKSELA(3'b000), .BLKSELB(3'b000),
              .ADA({wwp, 4'b0011}), .ADB({wave_ra, 4'b0000}),

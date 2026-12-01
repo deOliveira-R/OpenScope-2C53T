@@ -38,7 +38,7 @@ def parse(path):
             out['ra'].append(cur)
         elif p[0] == 'rw': cur['w'].append(int(p[1], 16))
         elif p[0] == 'arm': out['arm'].append(int(p[1]))
-        elif p[0] == 'r': out['wr'].append((int(p[1]), int(p[2])))
+        elif p[0] == 'r': out['wr'].append((int(p[1]), int(p[2]), int(p[3])))
     return out
 
 class Clock:
@@ -109,13 +109,18 @@ def image(reads, op):
     return img, bad
 
 def split_captures(d, restarts=()):
-    """the reads and E3 replies of each capture: [(reads, s3s)], a re-arm (op 18) or a write of a register that
-    restarts the capture (restarts: their addresses) starting the next"""
-    caps, arms = [], sorted(d['arm'] + [ts for ts, a in d['wr'] if a in restarts])
+    """the reads and E3 replies of each capture: [(reads, s3s, start)], a re-arm (op 18) or a write of a register that
+    restarts the capture (restarts: their addresses) starting the next (start: its time, -1 for the first)"""
+    caps, arms = [], sorted(d['arm'] + [ts for ts, a, _ in d['wr'] if a in restarts])
     edges = [-1] + arms + [1 << 62]
     for lo, hi in zip(edges, edges[1:]):
-        caps.append(([r for r in d['ra'] if lo < r['ts'] < hi], [s for s in d['s3'] if lo < s['ts'] < hi]))
+        caps.append(([r for r in d['ra'] if lo < r['ts'] < hi], [s for s in d['s3'] if lo < s['ts'] < hi], lo))
     return caps
+
+def log_cfg_at(dp, d, t):
+    """REG_LOG_CFG as it stood before time t: the case's setting, or the last write of it logged before t"""
+    w = [v for ts, a, v in d['wr'] if a == K['REG_LOG_CFG'] and ts < t]
+    return w[-1] if w else dp['log_cfg']
 
 def st3(s):
     """op E3's reply: state, log WP, wrapped, log time, windows' slot and full"""
@@ -127,12 +132,12 @@ def st3(s):
                 slot=b[K['ST3_I_WIN']] & (SLOTS - 1), full=(b[K['ST3_I_WIN']] >> K['ST3_WIN_FULL']) & 1)
 
 # ---------------------------------------------------------------- the level log
-def log_truth(meta, a, b, n0):
+def log_truth(meta, a, b, n0, cfg=None):
     """the logged lines' changes [(entry time, (A, B))] and their levels at each n (from n0): the front ends' models
-    on the codes, each line with its lag to the log"""
+    on the codes, each line with its lag to the log; cfg: REG_LOG_CFG (None: the case's)"""
     dp = meta['deep']; th = dp.get('th', {}); inv = dp.get('inv', [0, 0])
     tha = th.get('a', (K['RST_TH_HI'], K['RST_TH_LO'])); thb = th.get('b', (K['RST_TH_HI'], K['RST_TH_LO']))
-    cfg = dp['log_cfg']; on_a, on_b = (cfg >> K['LOG_ON_A']) & 1, (cfg >> K['LOG_ON_B']) & 1
+    cfg = dp['log_cfg'] if cfg is None else cfg; on_a, on_b = (cfg >> K['LOG_ON_A']) & 1, (cfg >> K['LOG_ON_B']) & 1
     la, ca = front(a, tha[0], tha[1], dp['glitch'][0], inv[0])
     lb, cb = front(b, thb[0], thb[1], dp['glitch'][1], inv[1])
     lag_a = LOG_B_LAG
@@ -151,23 +156,42 @@ def log_truth(meta, a, b, n0):
     level = lambda t: (la[min(max(t - lag_a - n0, 0), len(la) - 1)], lb[min(max(t - LOG_B_LAG - n0, 0), len(lb) - 1)])
     return sorted(ev), level
 
-def log_check(meta, cap_reads, s3s, clk, a, b, n0, races, t_trig, tag=''):
+def log_times(cap_reads, s):
+    """the log's entries in order (oldest first) from the addressed reads and op E3's reply s (st3): (entries, times),
+    or None when the reads miss some"""
+    img, _ = image(cap_reads, K['OP_LOG_RD'])
+    order = list(range(s['wp'], MEM)) + list(range(s['wp'])) if s['wrap'] else list(range(s['wp']))
+    if any(x not in img for x in order): return None
+    ent = [img[x] for x in order]
+    times = [0] * len(ent); times[-1] = s['t']
+    for k in range(len(ent) - 1, 0, -1): times[k - 1] = times[k] - (ent[k] & K['LOG_DT_MAX'])
+    return ent, times
+
+def log_check(meta, cap_reads, s3s, clk, a, b, n0, races, t_trig, tag='', cfg=None, cfg_before=None, restart_chg=False):
     """one capture's log against the truth: every entry (the start entry, changes, saturation entries) to the clock,
-    the newest at E3's time, the entries after the trigger, the state; and every read of it the same"""
+    the newest at E3's time, the entries after the trigger, the state; and every read of it the same. cfg: REG_LOG_CFG
+    in this capture; cfg_before: before the write that restarted it (entry 0 has the lines as logged then, the next
+    clock as the write set them); restart_chg: a line must change on the clock after entry 0 (the restart's)"""
     out = {}
     img, bad = image(cap_reads, K['OP_LOG_RD'])
     out['log reads' + tag] = (not bad, '%d words read, %d addresses read differently by two reads' % (len(img), len(bad)))
     if not s3s: return {'log' + tag: (False, 'no op E3 read')}
     s = st3(s3s[-1])
     if s['log'] != K['LS_HELD']: return {'log' + tag: (False, 'log state %d, not held (%d)' % (s['log'], K['LS_HELD']))}
-    order = list(range(s['wp'], MEM)) + list(range(s['wp'])) if s['wrap'] else list(range(s['wp']))
-    if any(x not in img for x in order): return {'log' + tag: (False, 'the reads miss entries')}
-    ent = [img[x] for x in order]
+    lt = log_times(cap_reads, s)
+    if lt is None: return {'log' + tag: (False, 'the reads miss entries')}
+    ent, times = lt
     dts = [e & K['LOG_DT_MAX'] for e in ent]
     lvs = [((e >> K['LOG_LINE_A']) & 1, (e >> K['LOG_LINE_B']) & 1) for e in ent]
-    times = [0] * len(ent); times[-1] = s['t']
-    for k in range(len(ent) - 1, 0, -1): times[k - 1] = times[k] - dts[k]
-    chg, level = log_truth(meta, a, b, n0)
+    chg, level = log_truth(meta, a, b, n0, cfg)
+    if cfg_before is not None and cfg_before != cfg and not s['wrap']:
+        _, level_old = log_truth(meta, a, b, n0, cfg_before)
+        t0, level_new = times[0], level
+        level = lambda t: level_old(t) if t <= t0 else level_new(t)
+        if level_old(t0) != level_new(t0 + 1): chg = sorted(set(chg) | {t0 + 1})
+    if restart_chg and not s['wrap']:
+        out['log restart on a change' + tag] = (times[0] + 1 in chg, 'a logged line changes on the clock after entry 0 '
+                                                '(%d): %s' % (times[0], times[0] + 1 in chg))
     first = 0 if s['wrap'] else 1                       # entry 0 is the restart's (DT 0), unless the ring went round
     if not s['wrap']:
         ok0 = dts[0] == 0 and lvs[0] == level(times[0]) and all(d for d in dts[1:])
@@ -290,21 +314,59 @@ def deep(meta, recs, path, stim):
         out['diff spikes'] = (n_0 > n_g, '%d crossings of the difference without the glitch filter, %d with it (%d)' % (n_0, n_g, df['glitch']))
     caps = split_captures(d, dp.get('restarts', ()))
     holds = dp.get('holds') or [dp['match']]
-    for ci, (reads, s3s) in enumerate(caps):
+    park = []                                           # restarts inside the held frame: (capture, clocks to its trigger)
+    for ci, (reads, s3s, t_start) in enumerate(caps):
         if not reads and not s3s: continue
         tag = '' if ci == 0 else ' %d' % ci
-        if ci > 0:                                      # right after op 18 or a restarting write: everything runs again
+        if dp.get('wave_off'): out.update(wave_off_check(d, s3s))
+        if ci > 0 and dp.get('rearm_e3', True):         # right after op 18 or a restarting write: everything runs again
             st = st3(s3s[0])
-            out['rearm'] = (st['log'] == K['LS_RUN'] and not st['winheld'] and not st['wheld'],
-                            'after op 18: log state %d, windows held %d, wave held %d' % (st['log'], st['winheld'], st['wheld']))
+            out['rearm' + tag] = (st['log'] == K['LS_RUN'] and not st['winheld'] and not st['wheld'],
+                                  'after op 18: log state %d, windows held %d, wave held %d' % (st['log'], st['winheld'], st['wheld']))
+        if ci in dp.get('no_win', ()):                  # the restart came inside the held frame: it gets no windows
+            st = st3(s3s[-1])
+            out['win none' + tag] = (st['winheld'] and st['slot'] == 0 and not st['full'],
+                                     'windows held %d, slot %d, FULL %d (want held, slot 0, not FULL)' % (st['winheld'], st['slot'], st['full']))
         if not reads: continue
         i_m = holds[min(ci, len(holds) - 1)]
         t_trig = clk.edge_after(frame_end_ps(meta, i_m))[0] if i_m is not None else None
-        if dp['log_cfg'] & ((1 << K['LOG_ON_A']) | (1 << K['LOG_ON_B'])):
-            out.update(log_check(meta, reads, s3s, clk, a, b, n0, races, t_trig, tag))
+        cfg = log_cfg_at(dp, d, t_start + 1)
+        if cfg & ((1 << K['LOG_ON_A']) | (1 << K['LOG_ON_B'])):
+            out.update(log_check(meta, reads, s3s, clk, a, b, n0, races, t_trig, tag, cfg=cfg,
+                                 cfg_before=log_cfg_at(dp, d, t_start) if ci > 0 else None,
+                                 restart_chg=ci > 0 and dp.get('restart_on_change', False)))
         if dp.get('win') and any(r['op'] == K['OP_WIN_RD'] for r in reads):
             out.update({k + tag: v for k, v in win_check(meta, reads, s3s, clk, a, b, n0, i_m).items()})
         out.update({k + tag: v for k, v in wave_check(meta, reads, clk, t_trig).items()})
+        if ci in dp.get('no_win', ()) and t_trig is not None:
+            park.append((ci, restart_to_trigger(meta, reads, s3s, t_trig)))
         if len(s3s) >= 2:                               # the reads changed nothing: E3 the same before and after
             out['e3 still' + tag] = (s3s[-2]['b'] == s3s[-1]['b'], 'op E3 before the reads %s, after %s' % (s3s[-2]['b'][1:], s3s[-1]['b'][1:]))
+    if park:                                            # the case tests what it says: a hold came while the windows were
+        ok = any(dt is not None and 0 < dt < K['DEEP_PARK_CLKS'] for _, dt in park)   # still parked after a restart
+        out['win restart in park'] = (ok, 'restart to trigger sample (clocks), by capture: %s; one within DEEP_PARK_CLKS (%d)' % (
+            park, K['DEEP_PARK_CLKS']))
     return out
+
+def restart_to_trigger(meta, reads, s3s, t_trig):
+    """clocks from a capture's restart (its log's entry 0) to its trigger sample (the waveform read by address, converter A
+    the timestamp: the sample PRE from the seam, its clock the one near the decoder's lag), or None"""
+    from compare import WAVE_TRIG_LAG_CLKS             # (compare imports this module)
+    lt = log_times(reads, st3(s3s[-1]))
+    rr = [r for r in reads if r['op'] == K['OP_WAVE_RDA']]
+    img, _ = image(reads, K['OP_WAVE_RDA'])
+    if lt is None or not rr or len(img) != MEM or meta['deep']['sh'] != 0: return None
+    h = rr[0]['hdr']; seam = ((h[0] & 3) << 8) | h[1]
+    a_trig = img[(seam + meta['deep']['pre']) % MEM] >> 8
+    est = t_trig + WAVE_TRIG_LAG_CLKS['can_match']
+    n = est - ((est - a_trig) % 256)                    # converter A: the clock's low 8 bits; the one nearest the estimate
+    if est - n > 128: n += 256
+    return n - lt[1][0]
+
+def wave_off_check(d, s3s):
+    """EN_WAVE turned off (REG_EN without it) while the capture runs: every E3 after that write has the log off, at the
+    same newest entry and time (nothing written after it)"""
+    t_off = min((ts for ts, a, v in d['wr'] if a == K['REG_EN'] and not (v >> K['EN_WAVE']) & 1), default=None)
+    after = [st3(s) for s in s3s if t_off is not None and s['ts'] > t_off]
+    ok = len(after) >= 2 and all(s['log'] == K['LS_OFF'] and (s['wp'], s['t']) == (after[0]['wp'], after[0]['t']) for s in after)
+    return {'log wave off': (ok, 'E3 after EN_WAVE off: %s' % [(s['log'], s['wp'], s['t']) for s in after])}

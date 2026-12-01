@@ -1,6 +1,7 @@
 // The level log of the CAN core (can_pkg, "Level log"): one 16-bit entry per level change of either of two lines, with
 // the clocks since the entry before, in a ring of 1024 entries (a block RAM), so a whole frame's edges are kept to
-// the clock in a few hundred words. Held some entries after the capture's trigger, until a restart.
+// the clock in a few hundred words. Held some entries after the capture's trigger, until a restart; off (nothing
+// written, no trigger taken) while no line is on (REG_LOG_CFG, or EN_WAVE off).
 // Every decision is registered: a change is seen two clocks after the level (stage 1 the levels, stage 2 the compare),
 // the entry is written the clock after (we/wa/wd registered: the block RAM's write port is a long way off).
 `default_nettype none
@@ -10,7 +11,7 @@ module lvl_log #(
 ) (
   input  wire          clk,
   input  wire  [1:0]   lv,          // {line A, line B}
-  input  wire  [1:0]   on,          // REG_LOG_CFG LOG_ON_A/B: a line off reads 0; neither: nothing is written
+  input  wire  [1:0]   on,          // REG_LOG_CFG LOG_ON_A/B (and EN_WAVE): a line off reads 0; neither: off
   input  wire          restart,     // entry 0 (the levels, DT 0); RUN
   input  wire          fire,        // the trigger was taken: POST (n entries more), then HELD
   input  wire          hold,        // op 14 held the capture: HELD now
@@ -46,9 +47,7 @@ module lvl_log #(
       pcnt <= '1;
       if (any_on) begin wp <= AW'(1); t_last <= ts; end
       else wp <= '0;
-      wrapped <= 1'b0; dt <= DW'(1); sat <= 1'b0;
-      chg <= 1'b0;                                     // a change before the restart is in entry 0's levels
-                                                       // (also the one a REG_LOG_CFG write makes of a line turned off)
+      wrapped <= 1'b0; dt <= DW'(1); sat <= 1'b0;      // (a change on this clock is the next entry, DT 1)
     end else begin
       if (entry) begin
         wp <= wp + 1'b1; t_last <= ts; dt <= DW'(1);
@@ -56,7 +55,8 @@ module lvl_log #(
         if (st == can_pkg::LS_POST) pcnt <= (sat && !chg) ? '1 : pcnt - 1'b1;   // a saturation entry: the bus went quiet
       end else if (dt != DT_MAX) dt <= dt + 1'b1;
       sat <= !entry && (dt == DT_MAX - 1'b1);         // the next clock's dt is DT_MAX: a saturation entry then
-      if (hold_r && st != can_pkg::LS_OFF) st <= can_pkg::LS_HELD;
+      if (!any_on) st <= can_pkg::LS_OFF;              // EN_WAVE off: the log idles (turning it on restarts)
+      else if (hold_r && st != can_pkg::LS_OFF) st <= can_pkg::LS_HELD;
       else if (fire_r && st == can_pkg::LS_RUN) begin st <= can_pkg::LS_POST; pcnt <= {1'b0, post_n} - 1'b1; end
       else if (st == can_pkg::LS_POST && pcnt[AW]) st <= can_pkg::LS_HELD;
     end

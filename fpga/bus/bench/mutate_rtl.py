@@ -158,6 +158,14 @@ MUTATIONS += [
     ('log_on_swapped', 'rtl/can_regs.sv', '{data[can_pkg::LOG_ON_A], data[can_pkg::LOG_ON_B]}', '{data[can_pkg::LOG_ON_B], data[can_pkg::LOG_ON_A]}',
      'deep_log_line_off', 'deep_log_match'),
                  # REG_LOG_CFG's line bits on the other lines (as first written): B off, A on
+    ('log_restart_drops', 'rtl/lvl_log.sv', "sat <= 1'b0;      // (a change", "sat <= 1'b0; chg <= 1'b0;      // (a change",
+     'deep_log_restart_chg', 'deep_log_match'),
+    ('log_restart_drops_mask', 'rtl/lvl_log.sv', "sat <= 1'b0;      // (a change", "sat <= 1'b0; chg <= 1'b0;      // (a change",
+     'deep_log_mask_write', None),
+                 # (as first written) the restart drops a change on its clock, and a REG_LOG_CFG write's change of a line
+    ('log_runs_wave_off', 'rtl/lvl_log.sv', 'if (!any_on) st <= can_pkg::LS_OFF;', 'if (1\'b0) st <= can_pkg::LS_OFF;',
+     'deep_log_wave_off', None),
+                 # (as first written) the log runs on with EN_WAVE off: saturation entries, and a trigger holds it
     ('log_t_stale', 'rtl/lvl_log.sv', "wp <= wp + 1'b1; t_last <= ts;", "wp <= wp + 1'b1;", 'deep_log_match', None),
                  # E3's time not the newest entry's
     # the edge windows (edge_win.sv)
@@ -169,9 +177,14 @@ MUTATIONS += [
     ('win_te_late', 'rtl/edge_win.sv', 'if (take) begin te <= ts;', "if (take) begin te <= ts + 1'b1;", 'deep_win_first', None),
     ('win_not_held', 'rtl/top_can.sv', '.hold(deep_fire || deep_force)', '.hold(deep_force)', 'deep_win_first', None),
                  # the trigger does not hold the windows: they go on with later frames
-    ('win_park_clears', 'rtl/edge_win.sv', "if (p_go) begin seg <= '0; full <= 1'b0; end", "if (s_park) begin seg <= '0; full <= 1'b0; end",
+    ('win_park_clears', 'rtl/edge_win.sv', "if (rst_r || p_go) begin seg <= '0; full <= 1'b0; end", "if (s_park) begin seg <= '0; full <= 1'b0; end",
      'deep_win_first', None),
                  # (as first written) PARK clears the slot: a trigger just after the frame's end finds no windows
+    ('win_restart_keeps', 'rtl/edge_win.sv', "if (rst_r || p_go) begin seg <= '0; full <= 1'b0; end", "if (p_go) begin seg <= '0; full <= 1'b0; end",
+     'deep_win_restart_end', 'deep_win_first'),
+    ('win_restart_keeps_force', 'rtl/edge_win.sv', "if (rst_r || p_go) begin seg <= '0; full <= 1'b0; end",
+     "if (p_go) begin seg <= '0; full <= 1'b0; end", 'deep_win_restart_force', None),
+                 # (as first written) only PARK's end clears the slot: a hold before it reports the previous capture's windows
     # the differential front end (top.sv g_diff)
     ('diff_reversed', 'rtl/top_can.sv', 'dcode <= dsub[8:1] ^ can_pkg::DIFF_MID;', 'dcode <= ~dsub[8:1] ^ can_pkg::DIFF_MID;', 'deep_diff_cm', None),
                  # B - A: CAN-H on A reads inverted

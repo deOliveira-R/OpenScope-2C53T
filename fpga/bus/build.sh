@@ -2,9 +2,10 @@
 # Bus analyser core for the FNIRSI 2C53T: open flow (Yosys, nextpnr-himbaechel, Apicula) -> build/top.fs
 #   sh build.sh            build (the test bench is bench/, see bench/README.md)
 #   FAMILY=can sh build.sh the CAN core (rtl/can_pkg.sv) from the same sources -> build/can.fs (its files build/can_*)
-# CAN core (this flow, seeds 1..32, 2026-12-01; rtl/files_can.f): 19 of 32 seeds meet both clocks; the default 9 has
-# the largest clk margin (139.45 / 70.60 MHz: 11.6 %), then 7 (135.48 / 76.25: 8.4 %), 4 (133.90 / 80.20); seeds 1, 28,
-# 31 and 32 do not place (84 % LUT4, 80 % DFF).
+# CAN core C2 (this flow, seeds 1..32, 2026-12-01; rtl/files_can.f): 17 of 32 seeds meet both clocks; the default 4
+# has the largest clk margin (134.68 / 74.55 MHz: 7.7 %), then 8 (133.51 / 73.30: 6.8 %), 9 (132.98 / 79.16); seeds 6,
+# 7, 24 and 28 do not place (84 % LUT4, 79 % DFF), the other misses reach 112.31-123.17 MHz. (C1: 19 of 32, seed 9 at
+# 139.45 / 70.60.)
 # Tools are taken from PATH unless YOSYS, NEXTPNR, GOWIN_PACK or IVERILOG say otherwise. FREQ = the target in MHz.
 # SEED = nextpnr's placement seed. Measured (this flow over seeds 1..32, FIFO_BLOCKS=1, 2026-11-30): build B3 (a CAN
 # record's last byte the error flag may hold: 1933 LUT4 of 2304) passes on 23 of 32; the default 26 has the largest
@@ -16,17 +17,17 @@
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
 # the family: the bus core (rtl/files.f) or the CAN core (rtl/files_can.f: its own top and command decoder), each with
-# its files, its outputs and its seed
+# its files, its outputs, its seed and its parameters (FIFO_BLOCKS: the bus core's; the CAN core has one FIFO block)
 case "${FAMILY:-bus}" in
-  bus) N=top; J=build/top.json; P=build/pnr; L=build/; F=rtl/files.f; DSEED=26 ;;
-  can) N=can; J=build/can.json; P=build/can_pnr; L=build/can_; F=rtl/files_can.f; DSEED=9 ;;
+  bus) N=top; J=build/top.json; P=build/pnr; L=build/; F=rtl/files.f; DSEED=26; PAR="chparam -set FIFO_BLOCKS ${FIFO_BLOCKS:-1} top;" ;;
+  can) N=can; J=build/can.json; P=build/can_pnr; L=build/can_; F=rtl/files_can.f; DSEED=4; PAR= ;;
   *) echo "FAMILY is bus or can"; exit 1 ;;
 esac
 # nextpnr's constraint reader wants one statement per line and no comments
 python3 -c "import re; t=re.sub(r'//[^\n]*','',open('pins.cst').read()); print('\n'.join(x.strip()+';' for x in t.split(';') if x.strip()))" > build/pins_open.cst
 SYN="synth_gowin -nowidelut -top top"
 MAP_LUTS="sort; read_verilog -icells -lib -specify +/abc9_model.v; abc9 -maxlut 4 -W 500; clean"
-${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < $F); chparam -set FIFO_BLOCKS ${FIFO_BLOCKS:-1} top; $SYN -run begin:map_luts; $MAP_LUTS; $SYN -run map_cells: -json $J" > ${L}yosys.log 2>&1 \
+${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < $F); $PAR $SYN -run begin:map_luts; $MAP_LUTS; $SYN -run map_cells: -json $J" > ${L}yosys.log 2>&1 \
   || { echo "FAIL yosys"; tail -5 ${L}yosys.log; exit 1; }
 ${NEXTPNR:-nextpnr-himbaechel} --device GW1N-UV2QN48C7/I6 --vopt family=GW1N-2 --vopt cst=build/pins_open.cst --vopt ff_sel \
   --freq ${FREQ:-125} --seed ${SEED:-$DSEED} --sdc clocks.sdc --json $J --write $P.json > $P.log 2>&1 \

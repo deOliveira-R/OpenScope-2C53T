@@ -1,4 +1,4 @@
-// The CAN core's own registers (can_pkg REG_DIFF_CFG .. REG_WIN_FMASK), on the 125 MHz side, beside bus_regs (which
+// The CAN core's own registers (can_pkg REG_DIFF_CFG .. REG_WIN_FIRST), on the 125 MHz side, beside bus_regs (which
 // ignores these addresses). wr: one cycle, the address and value still.
 `default_nettype none
 module can_regs (

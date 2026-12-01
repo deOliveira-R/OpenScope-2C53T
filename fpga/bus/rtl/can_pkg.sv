@@ -1,4 +1,4 @@
-// OpenScope bus analyser core: the CAN family build (top FAMILY = FAM_CAN), the numbers it adds to bus_pkg's.
+// OpenScope bus analyser core: the CAN family build (build.sh FAMILY=can), the numbers it adds to bus_pkg's.
 // The CAN core is the bus core's own sources built with the CAN decoder alone, plus:
 //   - a deep capture of one frame, next to the plain waveform and taken by the same trigger: a level log (every level
 //     change of the two lines, to the clock) and edge windows (both converters at every clock around chosen edges);
@@ -11,13 +11,13 @@
 // This file is the one place where these numbers live; the firmware's fpga_can_regs.h is generated from it.
 `default_nettype none
 package can_pkg;
-  // ---- family
-  localparam int FAM_BUS = 0;                   // top FAMILY: the bus core, every decoder
-  localparam int FAM_CAN = 1;                   // ... the CAN core
-  localparam logic [7:0] CAN_TAG = 8'hC1;       // the CAN core's build tag (op E2 byte 5): a series of its own, C1 first
+  // ---- build
+  localparam logic [7:0] CAN_TAG = 8'hC2;       // the CAN core's build tag (op E2 byte 5): a series of its own from C1
+                                                // (C2: a restart keeps the log's change on its clock, clears the windows'
+                                                // slot; the log off with EN_WAVE)
 
   // ---- identity (op E2). Bytes 0..8 are bus_pkg's (magic 'O' 'B', PROTO_VER 1, the tag, CAPS, depth, check); the
-  // CAN core's CAPS name only what it has: CAP_CAN, CAP_WAVE, CAP_CAN_MATCH, CAP_WAVE_PRE_NWHOLE (top.sv ID_CAPS). Three
+  // CAN core's CAPS name only what it has: CAP_CAN, CAP_WAVE, CAP_CAN_MATCH, CAP_WAVE_PRE_NWHOLE (can_cmd.sv CAPS). Three
   // bytes follow, the family and its own capability bits:
   localparam int ID_I_FAMILY = 9;               // ID_FAM_*
   localparam int ID_I_CAPS2 = 10;               // CAP2_*
@@ -65,7 +65,8 @@ package can_pkg;
   // All three restart together on: a write of the waveform's settings (REG_WAVE_TRIG, any value: re-arming with it after
   // resting the trigger at 0 restarts the log and the windows too; REG_WAVE_SH, REG_WAVE_PRE), of REG_LOG_* or REG_WIN_*,
   // EN_WAVE turning on, an op 13 read of a held waveform (the bus core's way; a reader of the deep capture uses op 17),
-  // and OP_DEEP_ARM. The log and the windows run only while EN_WAVE is set (the trigger is the waveform's).
+  // and OP_DEEP_ARM. The log and the windows run only while EN_WAVE is set (the trigger is the waveform's): with it off
+  // the log is off (LS_OFF, nothing written; a held log too) and the windows park; turning it on restarts all three.
 
   // ---- registers (bus_pkg op 10 aa vv; addresses the bus core leaves free). Reset: every part off.
   localparam logic [5:0] REG_DIFF_CFG = 6'h10;  // DIFF_* bits; bits 7:4 the differential level's glitch filter (as REG_GLITCH)
@@ -100,8 +101,11 @@ package can_pkg;
   // Level log (4th block RAM, 1024 entries, a ring). Entry = {line A, line B, DT}: the levels after a change of either
   // line (the front ends' levels, after hysteresis, glitch filter and inversion), and DT, the clocks since the entry
   // before. A run longer than LOG_DT_MAX clocks writes an entry with the same levels (a saturation entry), so the chain
-  // of times stays exact. A restart writes entry 0 with the levels then and DT 0 (the only entry with DT 0). Times: the
-  // newest entry is at ST3 LOG_T; each entry before it is its successor's time minus the successor's DT. After the
+  // of times stays exact. A restart writes entry 0 with the levels then and DT 0 (the only entry with DT 0); a
+  // change on the restart's own clock is the next entry (DT 1). A REG_LOG_CFG write's restart: entry 0 has the lines as
+  // logged before the write, the next clock's entry (DT 1) has them as the write set them (when that changes a level:
+  // a line turned on that is high, or off that was high). Times: the newest entry is at ST3 LOG_T; each entry before
+  // it is its successor's time minus the successor's DT. After the
   // trigger the log writes n entries more (REG_LOG_POST), or fewer: a saturation entry (the bus quiet for LOG_DT_MAX
   // clocks) ends it there; then it holds. An entry's time is LOG_LAG_CLKS after the clock that sampled the first code of
   // the new level (the timestamp after that clock edge), plus the glitch filter's count (REG_GLITCH); line A as the CAN
@@ -137,8 +141,10 @@ package can_pkg;
   // moves on only when a window is complete; the first WIN_SLOTS windows are kept, or with WIN_WRAP the slots go round
   // and the newest are kept. The windows stop at the frame's end and run again DEEP_PARK_CLKS later. At the trigger
   // they hold (a window being written is cut). The held frame's windows are: slots 0 .. slot - 1 (ST3 WIN slot); with
-  // FULL, every slot (without WIN_WRAP) or every slot but slot (with WIN_WRAP: oldest at slot + 1). A recessive-to-
-  // dominant glitch between frames starts a frame of its own: the edge numbers start again from 0 in a later slot.
+  // FULL, every slot (without WIN_WRAP) or every slot but slot (with WIN_WRAP: oldest at slot + 1). A restart clears the
+  // slot and FULL: a capture held before the windows run again (inside the frame the restart came in) has none. A
+  // recessive-to-dominant glitch between frames starts a frame of its own: the edge numbers start again from 0 in a
+  // later slot.
   localparam int WIN_SW = 6;
   localparam int WIN_SLOTS = 1 << (MEM_AW - WIN_SW);   // 16
   localparam int WIN_INFO_W = 3;                // info words after a window's samples

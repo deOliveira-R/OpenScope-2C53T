@@ -3,10 +3,8 @@
 #ifndef FPGA_CAN_REGS_H
 #define FPGA_CAN_REGS_H
 
-/* family */
-#define FPGA_CAN_FAM_BUS            0u       /* top FAMILY: the bus core, every decoder */
-#define FPGA_CAN_FAM_CAN            1u       /* ... the CAN core */
-#define FPGA_CAN_CAN_TAG            0xC1u    /* the CAN core's build tag (op E2 byte 5): a series of its own, C1 first */
+/* build */
+#define FPGA_CAN_CAN_TAG            0xC2u    /* the CAN core's build tag (op E2 byte 5): a series of its own from C1 */
 
 /* identity (op E2). Bytes 0..8 are bus_pkg's (magic 'O' 'B', PROTO_VER 1, the tag, CAPS, depth, check); the */
 #define FPGA_CAN_ID_I_FAMILY        9u       /* ID_FAM_* */

@@ -38,6 +38,24 @@ READ_GAP_PS = 30_000_000         # ops after the capture holds start this long a
 READ_WORD_PS = 600_000           # an addressed read takes 32 SPI clocks of 16 ns a word (512 ns), with room
 READ_SLACK_PS = 10_000_000       # ... and the next starts this long after (FIFO reads go between)
 MEM_WORDS = 1 << K['MEM_AW']
+ARM_PS = (DEEP_PRE << K['WAVE_PRE_STEP_SH']) * (1 << DEEP_SH) * CLK_PS   # the waveform arms PRE samples after a restart
+LONG_IFS_BITS = 1000             # the restart cases: 2 ms between frames at 500 kbit/s, room to read a capture whole
+# the restart cases (deep_log_restart_chg, deep_win_restart_*): the waveform at every clock with 4 samples before the
+# trigger (REG_WAVE_PRE 1), so it arms within clocks of a restart and op 14 can hold within microseconds of one
+RESTART_SH, RESTART_PRE = 0, 1
+BURST_IFS_BITS = 10              # deep_log_restart_chg: 20 us between frames at 500 kbit/s, the burst inside one
+RESTART_BURST_PS = (500_000, 2_000_000)   # deep_log_restart_chg: line A toggles every clock from this long before op 18
+                                 # is sent to this long after (it lands OP18_LAND_CLKS later)
+OP18_LAND_CLKS = 20              # op 18's chip select falling to the restart's clock (the log's entry 0 time), with the
+                                 # FIFO not read: its byte (8 SCLK of 16 ns after 20 ns) and can_sync's crossing; measured
+                                 # (deep_chunks: arm at 553879, entry 0 at 553899)
+MATCH_HOLD_LAG_CLKS = 180 + K['CAN_M_LAT']   # a frame's end bit's start to the trigger sample of a CAN match at shift 0
+                                 # (compare.py WAVE_TRIG_LAG_CLKS['can_match']); the windows hold a clock or two after it
+FORCE_ARM_BITS, FORCE_HOLD_BITS = 30, 50   # deep_win_restart_force: op 18, then op 14, this many bits into an 8-byte
+                                 # frame (~130 bits); op 14 long after the waveform's ring is all newer than the restart
+                                 # (1024 clocks at shift 0: 4 bits at 500 kbit/s)
+RESTART_BEFORE_HOLD_CLKS = (8, 16, 24)   # deep_win_restart_end: the restarts this long before the hold, all inside
+                                 # DEEP_PARK_CLKS (the windows still parked when the hold comes)
 OP_STATUS3, OP_ADDR, OP_ARM = 7, 8, 9    # stimulus kinds (tb_bench)
 R = random.Random()              # gen.py's own (cases() takes it), seeded by each case's name: the same reads whichever cases run
 
@@ -156,6 +174,13 @@ def stretch(c, t_end):
     total = sum(s[1] for s in c['stim'] if s[0] in (3, 4))
     if t_end > total - 1e6: c['stim'][-1] = (4, c['stim'][-1][1] + round(t_end - total + 2e6), 0, 0)
     return c
+
+def on_clock(t_ps):
+    """t_ps moved to a whole number of clocks from the signal's start: an edge there stays START_PHASE_PS off a clock edge"""
+    return round(t_ps / CLK_PS) * CLK_PS
+
+def clean_codes(ln, g):
+    return [(t, g.HI if x else g.LO) for t, x in ln]
 
 # ---------------------------------------------------------------- the cases
 def log_match(g):
@@ -314,6 +339,115 @@ def rearm_writes(g):
     c['deep'].update(match=3, holds=holds, restarts=[K['REG_LOG_POST'], K['REG_WAVE_TRIG']])
     return with_ops(stretch(c, t), ops)
 
+def log_restart_chg(g):
+    """op 18 lands on a clock where a logged line changes level: line A toggles every clock (glitch filter 0) in a burst
+    around it, the FIFO not read (op 18 then lands a fixed time after it is sent). The change on the restart's clock is
+    the entry after entry 0 (DT 1), not dropped; compare_can checks that a change came on that clock (the case tests what
+    it says). A matched frame later holds the capture, checked whole"""
+    frames = [g.fr(0x110 + i, 8) for i in range(7)]
+    i_m = 4
+    c = g.can_case('deep_log_restart_chg', 500000, frames, chan='B', ifs_bits=BURST_IFS_BITS,
+                   match=g.match_filter(id=0x110 + i_m, idm=g.MW_ID_STD))
+    (la, lb), end = g.stim_lines(c['stim'])
+    bt = 1e12 / 500000
+    t_arm = on_clock(c['truth'][0]['t_ev_ps'] + bt)
+    a, v, t = [(0, 1)], 1, t_arm - RESTART_BURST_PS[0]
+    while t < t_arm + RESTART_BURST_PS[1]: v ^= 1; a.append((t, v)); t += CLK_PS
+    if not v: a.append((t, 1))                         # idle high again after the burst
+    assert t < c['truth'][1]['t_ps'], ('deep_log_restart_chg', 'the burst runs into the next frame')
+    assert t_arm + ARM_PS < c['truth'][i_m]['t_ps'], ('deep_log_restart_chg', 'the waveform not armed by the match')
+    c['stim'] = merge_codes(clean_codes(a, g), clean_codes(lb, g), end)
+    deep_regs(c)
+    c['drain_us'] = 0                                   # tb_bench: no FIFO reads (op 18 is not kept waiting by one)
+    ops = [(t_arm, OP_ARM, 0, 0, 0), (t + READ_SLACK_PS, OP_STATUS3, 0, 0, 0)]
+    o, t = readout(c['truth'][-1]['t_ev_ps'] + READ_GAP_PS); ops += o
+    c['deep'].update(match=i_m, restart_on_change=True)
+    return with_ops(stretch(c, t), ops)
+
+def log_mask_write(g):
+    """a REG_LOG_CFG write while EN_WAVE is on turns line A on, which sits high (read as 0 while off): the write restarts
+    the capture; entry 0 has the lines as logged before it (A 0), the next clock's entry (DT 1) has them as the write set
+    them (A 1). A matched frame later holds the capture, checked whole with each part's setting"""
+    frames = [g.fr(0x120 + i, 8) for i in range(7)]
+    i_m = 4
+    c = g.can_case('deep_log_mask_write', 500000, frames, chan='B', match=g.match_filter(id=0x120 + i_m, idm=g.MW_ID_STD))
+    deep_regs(c, log_cfg=1 << K['LOG_ON_B'])
+    t_w = on_clock(c['truth'][0]['t_ev_ps'] + 1e12 / 500000)
+    assert t_w + ARM_PS < c['truth'][i_m]['t_ps'], ('deep_log_mask_write', 'the waveform not armed by the match')
+    ops = [(t_w, 1, K['REG_LOG_CFG'], LOG_ON_BOTH, 0), (t_w + READ_SLACK_PS, OP_STATUS3, 0, 0, 0)]
+    o, t = readout(c['truth'][-1]['t_ev_ps'] + READ_GAP_PS); ops += o
+    c['deep'].update(match=i_m, restarts=[K['REG_LOG_CFG']])
+    return with_ops(stretch(c, t), ops)
+
+def restart_case(g, name, frames, match):
+    """the windows' restart cases: CAN on converter B with shaped edges, converter A the timestamp (tb_bench +ts_on_a=0),
+    the log of B, windows from edge 0, the waveform at every clock (RESTART_SH, RESTART_PRE), frames LONG_IFS_BITS apart"""
+    c = g.can_case(name, 500000, frames, chan='B', match=match, ifs_bits=LONG_IFS_BITS)
+    (la, lb), end = g.stim_lines(c['stim'])
+    c['stim'] = merge_codes([(0, g.HI)], shaped(lb, g.HI, g.LO), end)
+    deep_regs(c, log_cfg=1 << K['LOG_ON_B'], win=dict(post=K['RST_WIN_POST']), sh=RESTART_SH, pre=RESTART_PRE)
+    c.update(t_tol_clks=ANALOG_T_TOL_CLKS, ts_on_a=0, drain_us=0)
+    c['deep'].update(ts_on_a=True)
+    return c
+
+def quiet_readout(c, i, **kw):
+    """the readout once capture i's log has held: at frame i's end, then the quiet that ends its entries after the trigger
+    (a saturation entry), with each memory read whole"""
+    return readout(c['truth'][i]['t_ev_ps'] + 2 * K['LOG_DT_MAX'] * CLK_PS + READ_GAP_PS, whole=True, **kw)
+
+def win_restart_end(g):
+    """a restart (op 18) inside the frame that then holds the capture, fewer than DEEP_PARK_CLKS before the hold (the
+    windows still parked: they run again only between frames): the held capture has no windows (E3: slot 0, not FULL),
+    not the previous capture's. Capture 0 (frame 1, a stuff error matched) has its 16 windows; captures 1-3 restart
+    RESTART_BEFORE_HOLD_CLKS before the hold of frames 3, 5, 7 (also errors); compare_can checks from the log's entry 0
+    and the waveform's trigger sample that one restart did land within DEEP_PARK_CLKS of its trigger"""
+    err = lambda i: g.fr(0x7E0 + i, 8, fault='stuff', stuff_at=70)
+    frames = [g.fr(0x30, 8), err(1), g.fr(0x32, 8), err(3), g.fr(0x34, 8), err(5), g.fr(0x36, 8), err(7)]
+    c = restart_case(g, 'deep_win_restart_end', frames, g.match_filter(kinds=1 << K['F_CAN_STUFF']))
+    ops, o_t = quiet_readout(c, 1, log=True, win=True, wave=True)
+    holds = [1]
+    for i, k in zip((3, 5, 7), RESTART_BEFORE_HOLD_CLKS):
+        t_op = on_clock(c['truth'][i]['t_err_ps']) + (MATCH_HOLD_LAG_CLKS - OP18_LAND_CLKS - k) * CLK_PS
+        assert o_t < t_op, ('deep_win_restart_end', 'the reads of a capture run into the next restart')
+        ops.append((t_op, OP_ARM, 0, 0, 0)); holds.append(i)
+        o, o_t = quiet_readout(c, i, log=True, wave=True); ops += o
+    c['deep'].update(match=1, holds=holds, no_win=[1, 2, 3], rearm_e3=False)
+    return with_ops(stretch(c, o_t), ops)
+
+def win_restart_force(g):
+    """a restart (op 18) inside a frame, then op 14 inside the same frame: the capture holds before the windows run again
+    (between frames): no windows (E3: slot 0, not FULL), not the previous capture's (frame 1's, matched, 16 windows)"""
+    frames = [g.fr(0x40 + i, 8) for i in range(5)]
+    c = restart_case(g, 'deep_win_restart_force', frames, g.match_filter(id=0x41, idm=g.MW_ID_STD))
+    ops, o_t = quiet_readout(c, 1, log=True, win=True)
+    bt = 1e12 / 500000; t3 = c['truth'][3]['t_ps']
+    t_arm, t_force = t3 + FORCE_ARM_BITS * bt, t3 + FORCE_HOLD_BITS * bt
+    assert o_t < t_arm and t_force + READ_GAP_PS < frame_end(c, 3), ('deep_win_restart_force', 'the ops are not inside frame 3')
+    assert t_arm + READ_SLACK_PS < t_force, ('deep_win_restart_force', 'E3 after op 18 runs into op 14')
+    ops += [(t_arm, OP_ARM, 0, 0, 0), (t_arm + READ_SLACK_PS, OP_STATUS3, 0, 0, 0), (t_force, g.OP_FORCE, 0, 0, 0)]
+    o, o_t = readout(t_force + READ_GAP_PS, whole=True); ops += o
+    c['deep'].update(match=1, holds=[1, None], no_win=[1])
+    return with_ops(stretch(c, o_t), ops)
+
+def frame_end(c, i):
+    """the start of frame i's last EOF bit"""
+    return c['truth'][i]['t_ev_ps'] - 1e12 / c['cdec'][0]['rate']
+
+def log_wave_off(g):
+    """EN_WAVE turned off (REG_EN = EN_CAN) while the capture runs: the log stops (E3: LS_OFF) and writes nothing more,
+    no saturation entries over the quiet and no hold at the matched frame after it (can_pkg: the log and the windows
+    run only while EN_WAVE is set)"""
+    frames = [g.fr(0x140 + i, 8) for i in range(6)]
+    i_m = 4
+    c = g.can_case('deep_log_wave_off', 500000, frames, chan='B', match=g.match_filter(id=0x140 + i_m, idm=g.MW_ID_STD))
+    deep_regs(c)
+    t_off = c['truth'][2]['t_ev_ps'] + 1e12 / 500000
+    assert ARM_PS < t_off, ('deep_log_wave_off', 'the waveform not armed when EN_WAVE goes off')
+    t_late = c['truth'][-1]['t_ev_ps'] + 2 * K['LOG_DT_MAX'] * CLK_PS
+    ops = [(t_off, 1, K['REG_EN'], 1 << K['EN_CAN'], 0), (t_off + READ_SLACK_PS, OP_STATUS3, 0, 0, 0), (t_late, OP_STATUS3, 0, 0, 0)]
+    c['deep'].update(match=i_m, wave_off=True)
+    return with_ops(stretch(c, t_late + READ_GAP_PS), ops)
+
 FIXTURE_MATCH = 3               # deep_fixture_diff: the frame that triggers (the C fixture's, c_deep_fixture.py)
 
 def fixture_diff(g):
@@ -355,4 +489,9 @@ def cases(g):
         'deep_chunks': lambda: chunks(g),
         'deep_rearm_writes': lambda: rearm_writes(g),
         'deep_fixture_diff': lambda: fixture_diff(g),
+        'deep_log_restart_chg': lambda: log_restart_chg(g),
+        'deep_log_mask_write': lambda: log_mask_write(g),
+        'deep_win_restart_end': lambda: win_restart_end(g),
+        'deep_win_restart_force': lambda: win_restart_force(g),
+        'deep_log_wave_off': lambda: log_wave_off(g),
     }

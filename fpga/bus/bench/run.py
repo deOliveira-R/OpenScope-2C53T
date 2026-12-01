@@ -31,11 +31,12 @@ def build(out, fifo_blocks, bus=BUS, fam='bus'):
     """the testbench for FIFO_BLOCKS = fifo_blocks and the family fam, in the simulator SIM, of the RTL in bus (rtl/, sim/)"""
     src = f'-f {FILES[fam]} {HERE}/tb_bench.sv {CELLS}'
     tag = f'{fifo_blocks}{fam}'
+    dfn = ' -DCAN_CORE' if fam == 'can' else ''          # tb_bench: the CAN core's top has no FIFO_BLOCKS
     if SIM == 'verilator':
         sh(f'cd {bus} && verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style -GFIFO_BLOCKS={fifo_blocks} '
-           f'--top-module tb_bench -Mdir {out}/vl{tag} {src} > {out}/verilator{tag}.log 2>&1')
+           f'--top-module tb_bench -Mdir {out}/vl{tag}{dfn} {src} > {out}/verilator{tag}.log 2>&1')
     else:
-        sh(f'cd {bus} && iverilog -g2012 -s tb_bench -P tb_bench.FIFO_BLOCKS={fifo_blocks} '
+        sh(f'cd {bus} && iverilog -g2012{dfn} -s tb_bench -P tb_bench.FIFO_BLOCKS={fifo_blocks} '
            f'-o {out}/tb{tag}.vvp -c {FILES[fam]} {HERE}/tb_bench.sv {CELLS} > {out}/iverilog{tag}.log 2>&1')
 
 def sim_cmd(out, fifo_blocks, fam='bus'):

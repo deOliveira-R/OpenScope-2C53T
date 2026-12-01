@@ -14,7 +14,7 @@
 // (ps), the last core clock edge before it and the clock's period, so a stimulus time names the clock edge that samples it.
 // Register writes before the start are made in line; after it they go to a queue that one process writes in order,
 // so a write (which may wait for a FIFO read to finish) never delays the signal.
-module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.FIFO_BLOCKS=2: the 2048-word FIFO
+module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.FIFO_BLOCKS=2: the 2048-word FIFO (bus core)
   localparam real SCLK_HALF_NS = 8.0;                  // 62.5 MHz SPI, the core's SCLK constraint
   localparam integer DRAIN_US = 40;                    // FIFO read every 40 us + up to 20 us (1024 words: a full
                                                        // 500 kbit/s CAN bus fills ~1/4 of it in that time)
@@ -25,7 +25,12 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
   reg sclk = 1, cs = 1, mosi = 1; wire miso, ca, cb, rdy;
   reg [7:0] a = 8'hC0, b = 8'hC0;
   GSR GSR(.GSRI(1'b1));
-  top #(.FIFO_BLOCKS(FIFO_BLOCKS)) dut(.clk25(clk), .cha_clk(ca), .cha_d(a), .chb_clk(cb), .chb_d(b), .spi_miso(miso), .spi_sclk(sclk),
+`ifdef CAN_CORE                                          // run.py: the CAN core's top (one FIFO block, no parameter)
+  top dut(
+`else
+  top #(.FIFO_BLOCKS(FIFO_BLOCKS)) dut(
+`endif
+          .clk25(clk), .cha_clk(ca), .cha_d(a), .chb_clk(cb), .chb_d(b), .spi_miso(miso), .spi_sclk(sclk),
           .spi_cs_n(cs), .spi_mosi(mosi), .ready_n(rdy), .ctl30(1'b1));
   integer fo, seed = 1, drain_us = DRAIN_US;           // +drain_us=0: no reads until the signal has ended
   // The testbench's own random numbers (+seed): the same sequence in every simulator ($urandom(seed) is not: Icarus
