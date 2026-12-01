@@ -5,7 +5,8 @@ and the record the RTL gave for that frame in a bench run. One frame of each kin
 error in the CRC, a CRC error, a form error (dominant CRC delimiter), no acknowledgement, an overload frame (dominant
 last EOF bit), and a clean frame; and a frame broken after an odd count of whole data bytes (the last of them
 completed by the error flag's dominant bits). Per frame also the count of whole data bytes the line carried (the
-truth's), which the record's own count (bus_pkg CAN_W2_NWHOLE) must equal.
+truth's), which the record's own count (bus_pkg CAN_W2_NWHOLE) must equal, and whether the last of them may hold
+error-flag bits (the truth's, from the line; the record's CAN_W2_LAST_UNSURE must agree).
   SIM=verilator python3 run.py OUTDIR $(python3 c_err_fixture.py --cases)     # the bench run (README.md)
   python3 c_err_fixture.py OUTDIR > ../../../firmware/tests/can_err_fixture.h"""
 import json, math, os, sys
@@ -89,7 +90,7 @@ def one(out, kind, case, fid, field, errs):
     if flagged:                                                                 # the flag is on the line where we say
         assert all(level(a, t_sof + (flag_bit + i + 0.5) * bt) == 0 for i in range(FLAG_BITS)), kind
     return dict(kind=kind, case=case, lv=lv, sof_k=sof_k, sof_clk=sof_clk, ts=ts_clk, typ=r['typ'], flags=r['flags'],
-                ovr=r['ovr'], pay=r['pay'], diff=diff, stuff=stuff_bit, flag=flag_bit, nwhole=len(tr['data_rx']))
+                ovr=r['ovr'], pay=r['pay'], diff=diff, stuff=stuff_bit, flag=flag_bit, nwhole=len(tr['data_rx']), unsure=tr['unsure'])
 
 def main():
     if sys.argv[1] == '--cases':
@@ -102,7 +103,7 @@ def main():
     print(' * its end, its first dominant sample, the SOF\'s edge and the RTL\'s record (its timestamp in core clocks from')
     print(' * the first sample), and from the bench\'s truth, in bits from the SOF: the first bit where the line departs from')
     print(' * the frame as it would have been whole and acknowledged, the stuff error\'s bit, the error or overload flag\'s')
-    print(' * first bit (-1: none), and the data bytes it carried whole. */')
+    print(' * first bit (-1: none), the data bytes it carried whole, and whether the last of them may hold error-flag bits. */')
     print('#ifndef CAN_ERR_FIXTURE_H\n#define CAN_ERR_FIXTURE_H\n')
     print('#define FXE_RATE    %du' % RATE)
     print('#define FXE_SH      %du\n' % WAVE_SH)
@@ -110,9 +111,10 @@ def main():
     for f in fr:
         print('    {"%s", /* %s */' % (f['kind'], f['case']))
         print('     "%s",' % ''.join(str(x) for x in f['lv']))
-        print('     %d, %d, %du, 0x%02Xu, %d, %d, %du, {%s}, %d, %d, %d, %du},' % (
+        print('     %d, %d, %du, 0x%02Xu, %d, %d, %du, {%s}, %d, %d, %d, %du, %s},' % (
             f['sof_k'], f['sof_clk'], f['typ'], f['flags'], f['ovr'], f['ts'], len(f['pay']),
-            ', '.join('0x%04X' % x for x in f['pay']), f['diff'], f['stuff'], f['flag'], f['nwhole']))
+            ', '.join('0x%04X' % x for x in f['pay']), f['diff'], f['stuff'], f['flag'], f['nwhole'],
+            'true' if f['unsure'] else 'false'))
     print('};\n#endif')
 
 if __name__ == '__main__':

@@ -4,7 +4,7 @@
 #ifndef FPGA_BUS_REGS_H
 #define FPGA_BUS_REGS_H
 
-#define FPGA_BUS_TAG                 0xB2u   /* the build this header was made with */
+#define FPGA_BUS_TAG                 0xB3u   /* the build this header was made with */
 
 /* opcodes (first byte of a frame) */
 #define FPGA_BUS_OP_REG_WR          0x10u    /* 10 aa vv  write register aa (REG_*) with vv */
@@ -156,6 +156,7 @@
 #define FPGA_BUS_CAN_W2_NWHOLE_W    4u
 #define FPGA_BUS_CAN_W2_FIELD       4u       /* bits 8:4: the field the frame ended in (can_field_e; CF_EOF when complete) */
 #define FPGA_BUS_CAN_W2_HAS_NWHOLE  9u       /* bit 9: 1, the record carries CAN_W2_NWHOLE */
+#define FPGA_BUS_CAN_W2_LAST_UNSURE 10u      /* bit 10: the last whole byte may hold error-flag bits (B3 on) */
 #define FPGA_BUS_CAN_W2_DLC         12u      /* bits 15:12: the DLC as received */
 #define FPGA_BUS_REC_LOST           0x0Fu    /* payload: records dropped since the last one of these */
 #define FPGA_BUS_REC_HDR_W          3u       /* header + timestamp */
@@ -200,6 +201,7 @@
 #define FPGA_BUS_CAN_CRC_BITS       15u
 #define FPGA_BUS_CAN_CRC_POLY       0x4599u
 #define FPGA_BUS_CAN_STUFF_RUN      5u       /* equal bits before a stuff bit */
+#define FPGA_BUS_CAN_FLAG_REACH     5u       /* error-flag bits that can come before a stuff error's bit (the 6th equal one) */
 #define FPGA_BUS_CAN_EOF_BITS       7u
 #define FPGA_BUS_CAN_IFS_BITS       3u
 #define FPGA_BUS_CAN_RAM_TS         0u       /* CAN record memory: SOF timestamp (low, high) */

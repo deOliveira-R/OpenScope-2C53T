@@ -1,4 +1,4 @@
-C decoders: firmware 27e3e463
+C decoders: firmware 26db846e
 wave_rec_sh3                   rtl UB  PASS      5 events, time within 0.011 bit
 wave_rec_sh3                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
 wave_rec_sh3                   wave 0  PASS      held, seam 559, A one tick apart all round
@@ -160,6 +160,14 @@ wave_pre_write                 wave 1 B PASS      0 of 1024 samples differ from 
 wave_pre_write                 wave 1 order PASS      converter A sent first (bus_pkg: A first)
 wave_pre_write                 wave 1 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_pre_write                 wave 1 trigger PASS      sample 64 is 3 clocks after the rec reference (bound 3..10)
+wave_pre_restart_sh3           rtl UB  PASS      2 events, time within 0.010 bit
+wave_pre_restart_sh3           rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_restart_sh3           wave 0  PASS      held, seam 495, A one tick apart all round
+wave_pre_restart_sh3           wave 0 B PASS      0 of 1024 samples differ from the line
+wave_pre_restart_sh3           wave 0 newer PASS      oldest sample 139822 clocks after the restart
+wave_pre_restart_sh3           wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_pre_restart_sh3           wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_pre_restart_sh3           wave 0 trigger PASS      sample 800 is 5 clocks after the rec reference (bound 3..10)
 wave_force_pre_low             rtl UB  PASS      1 events, time within 0.005 bit
 wave_force_pre_low             rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
 wave_force_pre_low             wave 0  PASS      held (forced), seam 60, A one tick apart all round

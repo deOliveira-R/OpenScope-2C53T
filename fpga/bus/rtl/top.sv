@@ -7,8 +7,9 @@
 //                 bus_sync ══ crossing ══ bus_cmd ── spi_slave ── MCU                  (read side of both: SCLK)
 `default_nettype none
 module top #(
-  parameter logic [7:0] TAG = 8'hB2,                   // B2: a CAN record's whole data bytes (B1: the CAN match trigger
-                                                       // and the waveform's time)
+  parameter logic [7:0] TAG = 8'hB3,                   // B3: a CAN record says when its last whole byte may hold error-flag
+                                                       // bits (B2: its whole data bytes; B1: the CAN match trigger and
+                                                       // the waveform's time)
   parameter int FIFO_BLOCKS = 1,                       // 1: 1024 words, 2: 2048 words
   parameter logic [7:0] INC = 8'hFF                    // a 0 at EN_x builds without that decoder (a smaller design)
 ) (
@@ -86,7 +87,7 @@ module top #(
   i2c_dec u_i2c (.clk(clk), .en_in(en[bus_pkg::EN_I2C]), .sen_in(sen), .scl(i2c_scl), .sda(i2c_sda),
     .ev(ic_ev), .ev_stop(ic_stop), .data(ic_d), .ack(ic_ack), .f_start(ic_st), .f_rstart(ic_rs),
     .f_addr(ic_ad));
-  wire cn_sof, cn_ev, cn_err, cn_ide, cn_rtr, cn_fs, cn_fc, cn_ff, cn_fa;
+  wire cn_sof, cn_ev, cn_err, cn_ide, cn_rtr, cn_fs, cn_fc, cn_ff, cn_fa, cn_lu;
   wire [28:0] cn_id; wire [3:0] cn_dlc, cn_nb, cn_nw; bus_pkg::can_field_e cn_field;
   wire cn_we; wire [3:0] cn_wa, cn_ra; wire [15:0] cn_wd, cn_rd;
   wire cn_dtake, cn_dbit, cn_dend; wire [5:0] cn_didx; wire cn_mev, cn_match;
@@ -95,7 +96,7 @@ module top #(
     .tseg2(cfg.ua_bit[bus_pkg::CAN_T_TSEG2 +: 3]), .sjw(cfg.ua_bit[bus_pkg::CAN_T_SJW +: 2]),
     .ev_sof(cn_sof), .ev(cn_ev), .ev_err(cn_err), .id(cn_id), .ide(cn_ide), .rtr(cn_rtr), .dlc(cn_dlc),
     .nbytes(cn_nb), .nwhole(cn_nw), .f_stuff(cn_fs), .f_crc(cn_fc), .f_form(cn_ff), .f_ack(cn_fa),
-    .field(cn_field), .d_take(cn_dtake), .d_bit(cn_dbit), .d_byte_end(cn_dend), .d_idx(cn_didx), .ram_we(cn_we), .ram_wa(cn_wa), .ram_wd(cn_wd));
+    .field(cn_field), .last_unsure(cn_lu), .d_take(cn_dtake), .d_bit(cn_dbit), .d_byte_end(cn_dend), .d_idx(cn_didx), .ram_we(cn_we), .ram_wa(cn_wa), .ram_wd(cn_wd));
   // the CAN match (bus_pkg REG_CAN_M_*): the CAN record goes out with it, CAN_M_LAT clocks after the frame's end
   can_match u_cm (.clk(clk), .wr(reg_wr), .addr(reg_addr), .data(reg_data), .en_can(en[bus_pkg::EN_CAN]),
     .sof(cn_sof), .d_take(cn_dtake), .d_bit(cn_dbit), .d_byte_end(cn_dend), .d_idx(cn_didx), .ev(cn_ev), .id(cn_id), .ide(cn_ide),
@@ -113,6 +114,7 @@ module top #(
     can_w2[bus_pkg::CAN_W2_NWHOLE +: bus_pkg::CAN_W2_NWHOLE_W] = cn_nw;
     can_w2[bus_pkg::CAN_W2_FIELD +: bus_pkg::CAN_FIELD_W] = cn_field;
     can_w2[bus_pkg::CAN_W2_HAS_NWHOLE] = 1'b1;
+    can_w2[bus_pkg::CAN_W2_LAST_UNSURE] = cn_lu;
     can_w2[bus_pkg::CAN_W2_DLC +: 4] = cn_dlc;
   end
   always_comb begin

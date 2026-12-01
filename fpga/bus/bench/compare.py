@@ -177,6 +177,7 @@ def match(truth, got, keys, tkey_truth, tkey_got, tol_ps, unit_ps):
 # (2^shift clocks) and the edge's phase against the clock (1). C's start sample is the first dominant sample.
 CAN_RTL_SOF_LATE_CLKS = 9
 CAN_C_START_TOL_SAMPLES = 2
+CAN_PAY_HEAD_W = K['LEN_CAN_BASE'] - K['REC_HDR_W']   # a CAN record's payload words before its data: ID high, ID low, word 2
 
 def can_bytes(words, n):
     """a CAN record's first n data bytes: two a word, the earlier high; an odd n's last byte is its word's low byte"""
@@ -197,16 +198,20 @@ def can(meta, recs, cfr):
         nwhole = (p[2] >> K['CAN_W2_NWHOLE']) & ((1 << K['CAN_W2_NWHOLE_W']) - 1)
         got.append(dict(ext=p[0] >> 15, rtr=(p[0] >> 14) & 1, id=((p[0] & 0x1FFF) << 16) | p[1], dlc=dlc,
                         data=can_bytes(p[3:], nd), nwhole=nwhole, data_rx=can_bytes(p[3:], nwhole),
-                        has_nwhole=(p[2] >> K['CAN_W2_HAS_NWHOLE']) & 1,
+                        has_nwhole=(p[2] >> K['CAN_W2_HAS_NWHOLE']) & 1, dlc_rx=dlc, nwords=len(p) - CAN_PAY_HEAD_W,
+                        unsure=(p[2] >> K['CAN_W2_LAST_UNSURE']) & 1,
                         field=(p[2] >> K['CAN_W2_FIELD']) & ((1 << K['CAN_FIELD_W']) - 1), t_ps=r['t_ps'], ovr=r['ovr'],
                         stuff=bit(r['flags'], 'F_CAN_STUFF'), crc=bit(r['flags'], 'F_CAN_CRC'),
                         form=bit(r['flags'], 'F_CAN_FORM'), nak=bit(r['flags'], 'F_CAN_ACK'), match=bit(r['flags'], 'F_CAN_MATCH')))
     clk_ps = NS_PER_CLK * 1000
     late = CAN_RTL_SOF_LATE_CLKS * clk_ps
     # the expected record time; every record carries its whole-byte count (bus_pkg CAN_W2_NWHOLE), and its first
-    # bytes are the ones the line carried whole, broken frames included
+    # bytes are the ones the line carried whole, broken frames included; the field it ended in, the DLC as received and
+    # the record's length from it, and whether its last whole byte may hold error-flag bits (CAN_W2_LAST_UNSURE): all
+    # from the line (gen.py can_case)
     tr = [dict(t, t_late_ps=t['t_ps'] + late, nwhole=len(t['data_rx']), has_nwhole=1) for t in truth]
-    out['rtl CAN'] = match_sets(tr, got, ['stuff', 'crc', 'form', 'nak', 'match', 'nwhole', 'data_rx', 'has_nwhole'], 't_late_ps', 't_ps',
+    out['rtl CAN'] = match_sets(tr, got, ['stuff', 'crc', 'form', 'nak', 'match', 'nwhole', 'data_rx', 'has_nwhole', 'field', 'dlc_rx',
+                                          'nwords', 'unsure'], 't_late_ps', 't_ps',
                                 ((1 << meta['sh']) + 1) * clk_ps, clk_ps, 'clk')
     if cfr is None: return out
     ts_ps = 1e12 / meta['sample_hz']
@@ -417,6 +422,7 @@ def wave(meta, recs, path, ts0):
     (the record's timestamp)"""
     w = meta['wave']; sh = w['sh']; out = {}
     reads, forces = wave_reads(path)
+    writes = rtl_writes(path)
     if len(reads) != len(w['reads']): return {'wave reads': (False, '%d op 13 reads, the case has %d' % (len(reads), len(w['reads'])))}
     srcs = {K['REC_UART_A'], K['REC_UART_B'], K['REC_CAN']}
     for i, (g, want) in enumerate(zip(reads, w['reads'])):
@@ -478,9 +484,13 @@ def wave(meta, recs, path, ts0):
         if want.get('after_prev'):
             prev = reads[i - 1]['ts']
             out[leg + ' newer'] = ((ticks[0] << sh) >= prev, 'oldest sample %d clocks after the read before' % ((ticks[0] << sh) - prev))
+        if want.get('after_restart'):              # the last restart by a write of the waveform's settings before this read
+            t_w = max(ts0 + round(t / PS_PER_CLK) for t, r, _ in writes if r in WAVE_RESTART_REGS and ts0 + round(t / PS_PER_CLK) < g['ts'])
+            out[leg + ' newer'] = ((ticks[0] << sh) >= t_w, 'oldest sample %d clocks after the restart' % ((ticks[0] << sh) - t_w))
         out[leg] = (True, 'held%s, seam %d, A one tick apart all round' % (' (forced)' if forced else '', seam))
     return out
 
+WAVE_RESTART_REGS = {K['REG_WAVE_TRIG'], K['REG_WAVE_SH'], K['REG_WAVE_PRE']}   # a write restarts the capture (bus_pkg REG_WAVE_SH)
 WAVE_EDGE_GUARD_CLKS = 4                 # converter B compared away from the line's edges (the front end's registers)
 # the trigger sample's lag after its reference at shift 0, from the registers (../core/sim/cells_sim.sv IDDRC: a converter
 # code reaches the memory two clocks after the clock it was driven in; tb_bench drives A with that clock's timestamp;

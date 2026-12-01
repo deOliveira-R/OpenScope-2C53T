@@ -40,6 +40,10 @@ keeps the records in a ring (`bus read`, `bus stat`). No instrument or screen ye
 - Since B2: a CAN record says how many of its data bytes came whole (`CAN_W2_NWHOLE`: fewer than the DLC's when the
   frame broke in its data), and the waveform keeps a chosen number of samples before its trigger (`REG_WAVE_PRE`:
   0..1020 in steps of 4, 512 at reset), both under `CAP_WAVE_PRE_NWHOLE`.
+- Since B3, in the same record format (the capability bits are B2's): a CAN record says when its last whole data byte
+  may hold error-flag bits (`CAN_W2_LAST_UNSURE`: a stuff error came fewer than `CAN_FLAG_REACH` (5) bits on the line
+  after that byte's last bit, so the flag may have begun inside it; a B2 record leaves the bit 0). The record's end
+  field, its DLC as received and its length are checked on the bench for every frame, broken ones included.
 
 The protocol is specified in the header of `rtl/bus_cmd.sv`; every number is in `rtl/bus_pkg.sv`.
 
@@ -80,13 +84,15 @@ The simulation models of the vendor cells are the capture core's (`../core/sim/c
     sh build.sh
 
 Tools as `../core/README.md` (nextpnr `deOliveira-R/nextpnr` `gw1n2-alusel` `52c8e5fb` with `--vopt ff_sel`, Apicula
-`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B2 (a CAN record's whole data bytes, the waveform's trigger position): seed 29 (build.sh's default), the largest
-margin over seeds 1..32: clk 141.42 MHz against 125, SCLK 81.05 against 62.5; 1923 LUT4, 514 ALU, 1518 DFF, 3 of 4
-block RAMs. `build/top.fs` has sha256 `f3b8bb588262726363a0d4af9759ae6c51256ff796614f17bd44e3c9257ab7e1`; a rebuild
-is bit-identical. 24 of 32 seeds pass, then 21 (136.02) and 14 (135.23); seed 16 (B1's) passes with 3.8 % (129.70);
-the failing seeds reach 112-121 MHz. (B1, the CAN match: seed 16 at 138.79 / 83.22, 1878 LUT4, 498 ALU, 1490 DFF, 28 of 32 seeds, sha256
+`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B3 (a CAN record's last byte the error flag may hold): seed 26 (build.sh's default), the largest
+margin over seeds 1..32: clk 136.48 MHz against 125 (9.2 %), SCLK 80.29 against 62.5; 1933 LUT4, 518 ALU, 1524 DFF,
+3 of 4 block RAMs. `build/top.fs` has sha256 `0f19cd771b55c4c3d23f4eb5ea6f0f5f8b5eff10f6bd51f03dda81d41d77ebb5`; a
+rebuild is bit-identical. 23 of 32 seeds pass, then 13 (133.58) and 22 (131.75); B2's seed 29 misses (116.80); the
+failing seeds reach 116.8-124.8 MHz. (B2, a CAN record's whole data bytes and the waveform's trigger position: seed 29
+at 141.42 / 81.05, 1923 LUT4, 514 ALU, 1518 DFF, 24 of 32 seeds, sha256
+`f3b8bb588262726363a0d4af9759ae6c51256ff796614f17bd44e3c9257ab7e1`. B1, the CAN match: seed 16 at 138.79 / 83.22, 1878 LUT4, 498 ALU, 1490 DFF, 28 of 32 seeds, sha256
 `7b464101dea2cc39b45a46282153495f785d920173ff6e57ba4a1b30124f681f`.) The
-build fails if either clock is missed. FIFO_BLOCKS=2: 10 of seeds 1..16 pass, the best seed 7 (132.01 MHz). (B0,
+build fails if either clock is missed. FIFO_BLOCKS=2 (measured before B3, not again since): 10 of seeds 1..16 pass, the best seed 7 (132.01 MHz). (B0,
 before the match: 1606 LUT4, 31 of 32 seeds, seed 29 at 144.36 MHz.)
 
 ## On the unit

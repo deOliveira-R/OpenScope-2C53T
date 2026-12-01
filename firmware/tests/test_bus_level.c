@@ -64,6 +64,14 @@ int main(void)
     const uint8_t b1[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB1, 0x7F, 0x0A, 0xC8 };
     id = bus_ident_parse(b1);
     CHECK(id.valid && id.tag == 0xB1u && id.caps == (FPGA_BUS_CAPS & ~FPGA_BUS_CAP_WAVE_PRE_NWHOLE) && id.depth_log2 == 10);
+    /* build B2 (a CAN record's whole data bytes, the trigger position) and B3 (a CAN record's last byte the error flag
+     * may hold, in the same record format): every capability (the bench's identity reads) */
+    const uint8_t b2[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB2, 0xFF, 0x0A, 0x4B };
+    id = bus_ident_parse(b2);
+    CHECK(id.valid && id.tag == 0xB2u && id.caps == FPGA_BUS_CAPS && id.depth_log2 == 10);
+    const uint8_t b3[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB3, 0xFF, 0x0A, 0x4A };
+    id = bus_ident_parse(b3);
+    CHECK(id.valid && id.tag == 0xB3u && id.tag == FPGA_BUS_TAG && id.caps == FPGA_BUS_CAPS && id.depth_log2 == 10);
     /* the capture core's reply (core D6): not the bus core */
     const uint8_t d6[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD6, 0x1F, 0x0A, 0xDE };
     CHECK(!bus_ident_parse(d6).valid);

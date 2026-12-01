@@ -408,15 +408,50 @@ def can_truth_match(m, tr):
     if m['kinds'] and not any(f for j, f in enumerate(fl) if (m['kinds'] >> j) & 1): return 0
     return 1
 
-def rx_kept(sent):
-    """the bits a receiver keeps from a stuffed sequence, in order (stuff bits dropped)"""
+def rx_kept_at(sent):
+    """the bits a receiver keeps from a stuffed sequence (stuff bits dropped): where each is in it, in order"""
     kept, run, last, skip = [], 0, None, False
-    for x in sent:
+    for i, x in enumerate(sent):
         if skip: skip = False; last = x; run = 1; continue
-        kept.append(x)
+        kept.append(i)
         run = run + 1 if x == last else 1; last = x
         if run == 5: skip = True
     return kept
+
+# the frame's layout as can_rx.sv takes it (bus_pkg can_field_e), in bits from the SOF (unstuffed)
+CAN_IDE_AT = 13                  # SOF, 11 ID bits, SRR (a standard frame's RTR), IDE
+CAN_STD_DLC_AT = 15              # ... r0, then the DLC (standard)
+CAN_EXT_RTR_AT = 32              # ... 18 more ID bits, RTR (extended)
+CAN_EXT_DLC_AT = 35              # ... r1, r0, then the DLC (extended)
+
+def can_rx_end(kept):
+    """what a receiver has of a frame whose bits taken so far are kept (SOF first; the frame broke at the next one), as
+    can_rx.sv records it (bus_pkg CAN_W2_*): the field of the next bit, IDE, RTR and the DLC as received (the DLC bits
+    taken, right-aligned; 0 before them), the data bytes that DLC names (none for a remote frame) and where they start"""
+    n = len(kept)
+    ide = kept[CAN_IDE_AT] if n > CAN_IDE_AT else 0
+    rtr = (kept[CAN_EXT_RTR_AT] if n > CAN_EXT_RTR_AT else 0) if ide else (kept[CAN_IDE_AT - 1] if n > CAN_IDE_AT else 0)
+    ds = CAN_EXT_DLC_AT if ide else CAN_STD_DLC_AT
+    dlc = 0
+    for b in kept[ds:ds + K['CAN_DLC_BITS']]: dlc = (dlc << 1) | b
+    nd = 0 if rtr else min(dlc, K['CAN_DATA_MAX'])
+    d0 = ds + K['CAN_DLC_BITS']; crc0 = d0 + 8 * nd
+    if n <= K['CAN_ID_A_BITS']: f = 'CF_ID_A'
+    elif n == CAN_IDE_AT - 1: f = 'CF_SRR'
+    elif n == CAN_IDE_AT: f = 'CF_IDE'
+    elif ide and n < CAN_EXT_RTR_AT: f = 'CF_ID_B'
+    elif ide and n == CAN_EXT_RTR_AT: f = 'CF_RTR'
+    elif ide and n == CAN_EXT_RTR_AT + 1: f = 'CF_R1'
+    elif n == ds - 1: f = 'CF_R0'
+    elif n < d0: f = 'CF_DLC'
+    elif n < crc0: f = 'CF_DATA'
+    elif n < crc0 + K['CAN_CRC_BITS']: f = 'CF_CRC'
+    else: f = 'CF_CRC_DEL'                               # a stuff bit due after the CRC's last bit
+    return dict(field=K[f], ide=ide, rtr=rtr, dlc=dlc, nd=nd, data_at=d0)
+
+def can_words(rtr, dlc):
+    """a CAN record's data words: the bytes its DLC names (as received), two a word (bus_pkg CAN_W2_*)"""
+    return (0 if rtr else (min(dlc, K['CAN_DATA_MAX']) + 1) // 2)
 
 def can_case(name, rate, frames, sh=0, rate_err=0.0, chan='A', inv=False, ifs_bits=3, idle_bits=20, match=None):
     """match: the CAN match registers (match_filter), written before REG_EN; every frame's truth says whether it matches
@@ -445,7 +480,8 @@ def can_case(name, rate, frames, sh=0, rate_err=0.0, chan='A', inv=False, ifs_bi
         nd = 0 if fr.get('rtr') else min(fr['dlc'], 8)
         tr = dict(src='CAN', t_ps=t_sof, t_start_ps=t_sof, ext=int(fr.get('ext', False)), rtr=int(fr.get('rtr', False)),
                   id=fr['id'], dlc=fr['dlc'], data=list(fr.get('data', [])[:nd]), data_rx=list(fr.get('data', [])[:nd]),
-                  stuff=0, crc=0, form=0, nak=0, cmp=['ext', 'rtr', 'id', 'dlc', 'data'])
+                  stuff=0, crc=0, form=0, nak=0, cmp=['ext', 'rtr', 'id', 'dlc', 'data'],
+                  field=K['CF_EOF'], dlc_rx=fr['dlc'], nwords=can_words(fr.get('rtr', False), fr['dlc']), unsure=0)
         if f == 'stuff':
             cut = fr.get('stuff_at', len(raw) + 4)              # inside the data or the CRC (stuffed index)
             for x in seq[:cut]: put(x)
@@ -453,15 +489,24 @@ def can_case(name, rate, frames, sh=0, rate_err=0.0, chan='A', inv=False, ifs_bi
             sent = seq[:cut] + [0] * 6                          # the stuff error: the 6th equal bit in a row (SOF on)
             j = next(k for k in range(cut, len(sent)) if len(set(sent[k - 5:k + 1])) == 1)
             tr.update(stuff=1, cmp=['ext', 'rtr', 'id'], t_err_ps=t_sof + j * bt)   # the start of that bit
-            # the data bytes whole before it, as the line had them: the error flag's first dominant bits can be the
-            # last bits of a byte, which then differs from the one meant
-            bits = rx_kept(sent[:j])[len(raw) - 8 * nd:]                        # after SOF .. DLC
-            tr['data_rx'] = [int(''.join(map(str, bits[8 * k:8 * k + 8])), 2) for k in range(min(len(bits) // 8, nd))]
+            # what the receiver has when it breaks, from the line: the bits taken before that bit (the error flag's
+            # first dominant bits among them), the field it broke in, the DLC as received and the record's length
+            at = rx_kept_at(sent[:j]); kept = [sent[i] for i in at]
+            rx = can_rx_end(kept)
+            bits = kept[rx['data_at']:rx['data_at'] + 8 * rx['nd']]
+            tr['data_rx'] = [int(''.join(map(str, bits[8 * k:8 * k + 8])), 2) for k in range(len(bits) // 8)]
+            tr.update(field=rx['field'], dlc_rx=rx['dlc'], nwords=can_words(rx['rtr'], rx['dlc']))
+            # the last whole byte may hold error-flag bits (bus_pkg CAN_W2_LAST_UNSURE): fewer than CAN_FLAG_REACH bits
+            # on the line (stuff bits too) between its last bit and the error's
+            nw = len(tr['data_rx'])
+            after = j - 1 - at[rx['data_at'] + 8 * nw - 1] if nw else None
+            tr['unsure'] = int(nw > 0 and after < K['CAN_FLAG_REACH'])
+            assert not (nw and at[rx['data_at'] + 8 * nw - 1] >= cut) or tr['unsure'], (name, 'a flag bit in a byte not marked')
         else:
             for x in seq: put(x)
             if f == 'form':
                 put(0); put(0, 6); put(1, 8)                    # dominant CRC delimiter, error flag, delimiter
-                tr.update(form=1, cmp=['ext', 'rtr', 'id', 'dlc', 'data'])
+                tr.update(form=1, cmp=['ext', 'rtr', 'id', 'dlc', 'data'], field=K['CF_CRC_DEL'])
             else:
                 put(1); put(1 if f in ('nak', 'crc') else 0); put(1)  # CRC delimiter, ACK slot, ACK delimiter
                 if f == 'crc':
@@ -841,6 +886,7 @@ def wave_pre_samples(n):
 def wave_case(c, sh, trig, reads, ops, pre=None):
     """c: a case on converter B; sh: REG_WAVE_SH; trig: WTRIG_* names; reads: what each op 13 must find, in order:
     dict(held, forced, trig=(kind, truth index) or None, after_prev=True: every sample newer than the previous read,
+    after_restart=True: ... than the last write of the waveform's settings (a restart),
     pre=n: REG_WAVE_PRE was written n before it); ops: (t_ps, OP_READ | OP_FORCE | 1, reg, value); pre: REG_WAVE_PRE
     (None: not written, its reset)"""
     mask = sum(1 << K[t] for t in trig)
@@ -946,6 +992,22 @@ def wave_pre_write():
     ops = [(tr[0]['t_ps'] + a, 1, K['REG_WAVE_PRE'], WAVE_PRE_NEW), (tr[0]['t_ps'] + a + 5e6, OP_READ, 0, 0),
            (tr[1]['t_ps'] + wave_read_after(3, WAVE_PRE_NEW), OP_READ, 0, 0)]
     return wave_case(c, 3, ['WTRIG_REC'], [dict(held=False), dict(held=True, forced=False, trig=('rec', 1), pre=WAVE_PRE_NEW)], ops)
+
+WAVE_PRE_RESTART = 200                        # wave_pre_restart_sh3: REG_WAVE_PRE n (800 samples before the trigger)
+WAVE_RESTART_EVENT_SAMPLES = 650              # ... its first byte's record this many samples after a restart: past 512
+                                              # (where a capture arms at the reset PRE) and short of the case's 800
+
+def wave_pre_restart():
+    """a trigger is taken only once PRE samples newer than the restart are in (bus_pkg REG_WAVE_PRE): PRE 800 at shift
+    3, a REG_WAVE_TRIG write (a restart) WAVE_RESTART_EVENT_SAMPLES before the first byte's record, which must be
+    ignored; the next byte holds the capture, and its oldest sample is newer than the write"""
+    c = uart_case('wave_pre_restart_sh3', 115200, b'\x5a\x3c', chan='B', gap_bits=WAVE_GAP_BITS)
+    tr = c['truth']; sh = 3
+    t_w = tr[0]['t_ps'] - WAVE_RESTART_EVENT_SAMPLES * (1 << sh) * 1e12 / K['CLK_HZ']
+    assert wave_pre_samples(K['RST_WAVE_PRE']) < WAVE_RESTART_EVENT_SAMPLES < wave_pre_samples(WAVE_PRE_RESTART)
+    ops = [(t_w, 1, K['REG_WAVE_TRIG'], 1 << K['WTRIG_REC']), (tr[1]['t_ps'] + wave_read_after(sh, WAVE_PRE_RESTART), OP_READ, 0, 0)]
+    return wave_case(c, sh, ['WTRIG_REC'], [dict(held=True, forced=False, trig=('rec', 1), after_restart=True)], ops,
+                     pre=WAVE_PRE_RESTART)
 
 WAVE_READ_PS = 262_500_000                    # an op 13 read: 2051 bytes at 62.5 MHz SPI
 
@@ -1097,6 +1159,7 @@ CASES = {
                                                     [fr(0x10, 8), fr(0x11, 8), fr(0x12, 8), fr(0x18DAF110, 8, ext=True), fr(0x13, 8), fr(0x14, 8)], 3,
                                                     match=match_filter(id=0x18DAF110 | (1 << K['CAN_MW_IDE']), idm=MW_ID_EXT), pre=252),
     'wave_pre_write': wave_pre_write,
+    'wave_pre_restart_sh3': wave_pre_restart,
     'wave_force_pre_low': lambda: wave_force('wave_force_pre_low', pre=1),
     'wave_force_then_event': wave_force_then_event,
     'wave_write_discards': wave_write_discards,

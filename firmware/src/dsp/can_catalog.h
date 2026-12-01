@@ -39,6 +39,9 @@ typedef struct {
     uint8_t  ndata;               /* data bytes received whole: the DLC's (8 at most), none for a remote frame, fewer
                                    * when it broke in its data (FPGA_BUS_CAN_W2_NWHOLE; a core before B2 cannot tell) */
     uint8_t  data[FPGA_BUS_CAN_DATA_MAX];
+    bool     last_unsure;         /* data[ndata - 1] may hold error-flag bits: a stuff error came so soon after its last
+                                   * bit that the flag may have begun inside it (FPGA_BUS_CAN_W2_LAST_UNSURE; only that
+                                   * byte can be; a core before B3 leaves it false) */
     uint8_t  field;               /* where the frame ended: FPGA_BUS_CF_EOF when it was whole */
     uint8_t  errs;                /* bit k: error kind k (F_CAN_STUFF .. F_CAN_ACK) */
     bool     matched;             /* F_CAN_MATCH */

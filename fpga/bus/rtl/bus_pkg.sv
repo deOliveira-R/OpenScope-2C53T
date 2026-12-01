@@ -203,17 +203,26 @@ package bus_pkg;
   localparam logic [3:0] REC_I2C_STOP = 4'h8;
   localparam logic [3:0] REC_CAN = 4'h9;        // payload: {IDE, RTR, 0, id[28:16]}, id[15:0], word 2 (CAN_W2_*),
                                                 //   then data words, earlier byte high (can_rx.sv)
-  // CAN record word 2: {DLC, 00, 1, field, whole bytes}. The data words follow the DLC (min(DLC, 8) bytes, none for a
-  // remote frame), and so does the record's length, whole or broken; CAN_W2_NWHOLE says how many of those bytes came
-  // whole: min(DLC, 8) (0 for a remote frame) when the frame got past its data, else the bytes complete before the bit
-  // it broke at (a byte the error flag's dominant bits completed counts, as the line carried it). Those bytes are the
-  // record's first NWHOLE, with an odd NWHOLE's last byte the low byte of its word; the words after them hold bytes
-  // of an earlier frame. CAN_W2_HAS_NWHOLE is 1 in every record that carries the count (bus core B2 on); a record
-  // with it 0 has 0 there and only the DLC to go by.
+  // CAN record word 2: {DLC, 0, LAST_UNSURE, 1, field, whole bytes}. The record carries the data words its DLC names
+  // as received (min(DLC, 8) bytes, none for a remote frame), whole or broken: a frame that broke inside its DLC has
+  // the DLC bits taken before the break, right-aligned (0 when it broke before them), and its RTR and IDE as taken
+  // (0 before their bits). CAN_W2_NWHOLE says how many of those bytes came whole: min(DLC, 8) (0 for a remote frame)
+  // when the frame got past its data, else the bytes complete before the bit it broke at (a byte the error flag's
+  // dominant bits completed counts, as the line carried it). Those bytes are the record's first NWHOLE, with an odd
+  // NWHOLE's last byte the low byte of its word; the words after them hold bytes of an earlier frame.
+  // CAN_W2_FIELD: the field of the bit the frame broke at (a stuff error: the field of the next bit the frame would
+  // have taken, as the bit before it moved on), CF_EOF for a frame that ended (an overload or a CRC error included).
+  // CAN_W2_LAST_UNSURE: a stuff error came fewer than CAN_FLAG_REACH bits on the line (stuff bits included) after the
+  // last whole byte's last bit, and NWHOLE > 0: the error flag may have started inside that byte, so its last bits may be
+  // the flag's dominant bits, not the sender's (only that byte can be: no more of the flag comes before the error's bit).
+  // CAN_W2_HAS_NWHOLE is 1 in every record that carries the count (bus core B2 on); a record with it 0 has 0 there and
+  // only the DLC to go by. All of word 2 is the record format CAP_WAVE_PRE_NWHOLE names: B2 sets it all but
+  // LAST_UNSURE (0 there), B3 on all of it.
   localparam int CAN_W2_NWHOLE = 0;             // bits 3:0: data bytes received whole (0..CAN_DATA_MAX)
   localparam int CAN_W2_NWHOLE_W = 4;
   localparam int CAN_W2_FIELD = 4;              // bits 8:4: the field the frame ended in (can_field_e; CF_EOF when complete)
   localparam int CAN_W2_HAS_NWHOLE = 9;         // bit 9: 1, the record carries CAN_W2_NWHOLE
+  localparam int CAN_W2_LAST_UNSURE = 10;       // bit 10: the last whole byte may hold error-flag bits (B3 on)
   localparam int CAN_W2_DLC = 12;               // bits 15:12: the DLC as received
   localparam logic [3:0] REC_LOST = 4'hF;       // payload: records dropped since the last one of these
   localparam int REC_HDR_W = 3;                 // header + timestamp
@@ -242,6 +251,7 @@ package bus_pkg;
   localparam int CAN_CRC_BITS = 15;
   localparam logic [14:0] CAN_CRC_POLY = 15'h4599;
   localparam int CAN_STUFF_RUN = 5;             // equal bits before a stuff bit
+  localparam int CAN_FLAG_REACH = CAN_STUFF_RUN; // error-flag bits that can come before a stuff error's bit (the 6th equal one)
   localparam int CAN_EOF_BITS = 7;
   localparam int CAN_IFS_BITS = 3;
   localparam int CAN_RAM_TS = 0;                // CAN record memory: SOF timestamp (low, high)

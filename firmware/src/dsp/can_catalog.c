@@ -7,7 +7,7 @@
 
 #define PAY_IDHI      0u          /* {IDE, RTR, 0, id[28:16]} */
 #define PAY_IDLO      1u          /* id[15:0] */
-#define PAY_W2        2u          /* {DLC, 00, has the count, field, whole bytes}: FPGA_BUS_CAN_W2_* */
+#define PAY_W2        2u          /* {DLC, 0, last byte unsure, has the count, field, whole bytes}: FPGA_BUS_CAN_W2_* */
 #define PAY_DATA      3u          /* data words, the earlier byte high */
 #define IDHI_IDE_BIT  15u
 #define IDHI_RTR_BIT  14u
@@ -41,13 +41,17 @@ bool can_frame_from_rec(const bus_rec_t *r, can_frame_t *f)
      * in its data; the words after them are an earlier frame's). A record without the count (a core before B2) has
      * only the DLC: then every byte the DLC names, as that core wrote them. */
     unsigned nd = f->rtr ? 0u : (f->dlc > FPGA_BUS_CAN_DATA_MAX ? FPGA_BUS_CAN_DATA_MAX : f->dlc);
+    unsigned whole = nd;
     if ((w2 >> FPGA_BUS_CAN_W2_HAS_NWHOLE) & 1u) {
-        const unsigned whole = (w2 >> FPGA_BUS_CAN_W2_NWHOLE) & NWHOLE_MASK;
+        whole = (w2 >> FPGA_BUS_CAN_W2_NWHOLE) & NWHOLE_MASK;
         if (whole < nd) nd = whole;
     }
     const unsigned carried = 2u * (unsigned)(r->npay - PAY_DATA);
     if (carried < nd) nd = carried;                        /* never past the record's own words */
     f->ndata = (uint8_t)nd;
+    /* the last whole byte may hold error-flag bits (bus_pkg CAN_W2_LAST_UNSURE): only when that byte is the last one
+     * given here */
+    f->last_unsure = ((w2 >> FPGA_BUS_CAN_W2_LAST_UNSURE) & 1u) && nd > 0u && nd == whole;
     /* two bytes a word, the earlier high; an odd last byte is its word's low byte (can_rx.sv) */
     for (unsigned i = 0; i < nd; i++) {
         const uint16_t w = r->pay[PAY_DATA + i / 2u];

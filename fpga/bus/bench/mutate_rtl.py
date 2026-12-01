@@ -103,6 +103,34 @@ MUTATIONS = [
     ('can_nwhole_dlc', 'rtl/top.sv', 'can_w2[bus_pkg::CAN_W2_NWHOLE +: bus_pkg::CAN_W2_NWHOLE_W] = cn_nw;',
      'can_w2[bus_pkg::CAN_W2_NWHOLE +: bus_pkg::CAN_W2_NWHOLE_W] = cn_nb;', 'can_500k_stuff_bytes', 'can_500k_std'),
                  # the count taken from the DLC: a broken frame claims the bytes it never had
+    # the CAN record's end field, DLC and length as received (bus_pkg CAN_W2_*: the field, the DLC; the record's length)
+    ('can_field_data', 'rtl/can_rx.sv', "f_stuff <= 1'b1; field <= fs;", "f_stuff <= 1'b1; field <= bus_pkg::CF_DATA;",
+     'can_500k_stuff_bytes', 'can_500k_std'),
+                 # a stuff error's record says it ended in the data field, wherever it broke
+    ('can_len_nwhole', 'rtl/top.sv', "wire [3:0] can_dw = (cn_nb + 4'd1) >> 1;", "wire [3:0] can_dw = (cn_nw + 4'd1) >> 1;",
+     'can_500k_stuff_bytes', 'can_500k_std'),
+                 # the record sized by the whole bytes, not by the DLC as received
+    ('can_dlc_zeroed', 'rtl/top.sv', 'can_w2[bus_pkg::CAN_W2_DLC +: 4] = cn_dlc;', "can_w2[bus_pkg::CAN_W2_DLC +: 4] = (cn_fs || cn_ff) ? 4'd0 : cn_dlc;",
+     'can_500k_stuff_bytes', 'can_500k_std'),
+                 # a broken frame's record carries a DLC of 0
+    # a trigger only after PRE samples newer than the restart (bus_pkg REG_WAVE_PRE)
+    ('wave_pre_511', 'rtl/wave_cap.sv', "pre_last  <= pre_n - 1'b1;", "pre_last  <= AW'(511);", 'wave_pre_restart_sh3', 'wave_rec_sh0'),
+                 # the capture arms after 512 samples whatever PRE (the reset PRE's count)
+    ('wave_pre_0', 'rtl/wave_cap.sv', "pre_last  <= pre_n - 1'b1;", "pre_last  <= '0;", 'wave_pre_restart_sh3', 'wave_rec_sh0'),
+                 # the capture arms at once: a trigger with samples older than the restart before it
+    # a CAN record's last whole byte that may hold error-flag bits (bus_pkg CAN_W2_LAST_UNSURE)
+    ('can_unsure_never', 'rtl/can_rx.sv', "last_unsure <= any_whole && !aft_full;", "last_unsure <= 1'b0;", 'can_500k_stuff_bytes',
+     'can_500k_std'),
+                 # never set (as B2): the frames whose last byte the flag completed are not told
+    ('can_unsure_short', 'rtl/can_rx.sv', "aft_full   <= (aft == AFT_W'(bus_pkg::CAN_FLAG_REACH));",
+     "aft_full   <= (aft == AFT_W'(bus_pkg::CAN_FLAG_REACH - 1));", 'can_500k_stuff_bytes', 'can_500k_std'),
+                 # one bit short: an error 4 bits after the byte's end, whose run can take the byte's last bit, not told
+    ('can_unsure_long', 'rtl/can_rx.sv', "aft_full   <= (aft == AFT_W'(bus_pkg::CAN_FLAG_REACH));",
+     "aft_full   <= (aft == AFT_W'(bus_pkg::CAN_FLAG_REACH + 1));", 'can_500k_stuff_bytes', 'can_500k_std'),
+                 # one bit long (a run of 6 counted before the error): an error 5 bits after the byte's end, which cannot reach it, told
+    ('can_unsure_data_only', 'rtl/can_rx.sv', "last_unsure <= any_whole && !aft_full;",
+     "last_unsure <= any_whole && !aft_full && (fs == bus_pkg::CF_DATA);", 'can_500k_stuff_bytes', 'can_500k_std'),
+                 # only a break in the data field: the last byte of 8 completed by a flag whose sixth bit is the CRC's first, not told
     ('block_stuck', 'rtl/top.sv', 'rsel <= rp[FAW-1];', "rsel <= 1'b0;", 'fifo2_dense_spi', None),
                  # FIFO_BLOCKS = 2: the read side always takes the first block's words
 ]

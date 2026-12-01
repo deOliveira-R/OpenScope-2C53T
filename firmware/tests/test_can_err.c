@@ -21,6 +21,7 @@ typedef struct {
     int32_t     stuff;                 /* ... the stuff error's bit (the sixth equal bit), -1: none */
     int32_t     flag;                  /* ... the error or overload flag's first bit, -1: none */
     uint8_t     nwhole;                /* the data bytes the line carried whole (the bench's truth) */
+    bool        unsure;                /* ... the last of them may hold error-flag bits (the bench's truth, from the line) */
 } fx_err_t;
 #include "can_err_fixture.h"
 
@@ -84,6 +85,7 @@ static void one(const fx_err_t *x)
     can_frame_t f;
     CHECK(can_frame_from_rec(&r, &f));
     CHECK(f.ndata == x->nwhole);                                    /* the record's count of whole bytes is the line's */
+    CHECK(f.last_unsure == x->unsure);                              /* ... and whether its last may be the flag's */
     can_bits_build(&f, &b);
 
     /* the SOF on its first dominant sample (the Bus page puts it where the record's timestamp says, which on the
@@ -103,9 +105,10 @@ static void one(const fx_err_t *x)
     /* in bits from the SOF; the flag's place against the band's end from the SOF's true edge */
     const int32_t sof_true = x->sof_clk * CAN_BITS_Q / CLKS_PER_SAMPLE;
     const int32_t end_bits_x100 = (int32_t)((int64_t)(p.end - sof) * CENTI / bit);
-    printf("%-10s field %-7s errs 0x%X ndata %u: %3u bits built, last %-7s, first_bad %3u%s%s, band ends at %d.%02d bits;"
+    printf("%-10s field %-7s errs 0x%X ndata %u%s: %3u bits built, last %-7s, first_bad %3u%s%s, band ends at %d.%02d bits;"
            " line departs at %d",
-           x->kind, fname(f.field), f.errs, f.ndata, b.n, fname(b.n ? b.b[b.n - 1].field : 0u), p.first_bad,
+           x->kind, fname(f.field), f.errs, f.ndata, f.last_unsure ? " (last unsure)" : "", b.n,
+           fname(b.n ? b.b[b.n - 1].field : 0u), p.first_bad,
            p.first_bad < b.n ? " in " : "", p.first_bad < b.n ? fname(b.b[p.first_bad].field) : "",
            end_bits_x100 / CENTI, end_bits_x100 % CENTI, (int)x->diff);
     if (x->stuff >= 0) printf(", stuff error at %d", (int)x->stuff);
