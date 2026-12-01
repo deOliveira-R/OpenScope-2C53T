@@ -2,6 +2,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "can_deep.h"
+#include "can_edge.h"
+#include "bus_ident.h"
+#include "can_deep_fixture.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("  FAIL (line %d): %s\n", __LINE__, #c); fails++; } } while (0)
@@ -105,8 +108,57 @@ static void test_diff(void)
     CHECK(!can_deep_diff_thresholds(&flat, &lo, &hi));
 }
 
+/* words of an addressed read's reply: data from byte FPGA_CAN_RDA_FIRST, high byte first */
+static uint16_t rd_word(const uint8_t *reply, unsigned i)
+{
+    return (uint16_t)((reply[FPGA_CAN_RDA_FIRST + 2u * i] << 8) | reply[FPGA_CAN_RDA_FIRST + 2u * i + 1u]);
+}
+
+/* A bench run of the CAN core (tests/can_deep_fixture.h): the raw replies read back as the driver does, against the
+ * bench's own truth. */
+static void test_fixture(void)
+{
+    const bus_ident_t id = bus_ident_parse(fxd_e2);
+    CHECK(id.valid && id.family == FPGA_CAN_ID_FAM_CAN && id.caps2 == FPGA_CAN_CAPS2_CAN);
+    const can_deep_status_t s = can_deep_status_parse(fxd_e3);
+    CHECK(can_deep_all_held(&s, true, true));
+    const can_log_span_t sp = can_deep_log_span(&s);
+    const unsigned nt = sizeof fxd_log_truth / sizeof fxd_log_truth[0];
+    CHECK(sp.n == nt);
+    static uint16_t lw[CAN_DEEP_MEM_WORDS];
+    static can_log_entry_t le[CAN_DEEP_MEM_WORDS];
+    for (unsigned i = 0; i < sp.n; i++) lw[i] = rd_word(fxd_log, (sp.first + i) % CAN_DEEP_MEM_WORDS);
+    can_deep_log_entries(lw, sp.n, s.log_t, le);
+    int ok = 1;
+    for (unsigned i = 0; i < sp.n && i < nt; i++)
+        ok &= le[i].t == fxd_log_truth[i].t && le[i].a == fxd_log_truth[i].a && le[i].b == fxd_log_truth[i].b;
+    CHECK(ok);                                           /* every entry's time and levels, to the clock */
+    const unsigned nw = sizeof fxd_wins / sizeof fxd_wins[0];
+    CHECK(can_deep_win_count(&s, false) == nw);
+    static uint16_t ww[CAN_DEEP_WIN_WORDS];
+    ok = 1;
+    int edge_ok = 1;
+    for (uint8_t i = 0; i < nw; i++) {
+        const uint8_t slot = can_deep_win_slot(&s, false, i);
+        for (unsigned k = 0; k < CAN_DEEP_WIN_WORDS; k++) ww[k] = rd_word(fxd_win, slot * CAN_DEEP_WIN_WORDS + k);
+        can_win_t w;
+        can_deep_win_parse(ww, slot, &w);
+        ok &= slot == fxd_wins[i].slot && w.edge == fxd_wins[i].num && w.t_edge == fxd_wins[i].t;
+        /* the difference crosses its middle inside the window, before the clock the edge was seen */
+        can_edge_t e;
+        can_edge_measure(&w, &e);
+        const can_edge_wire_t *d = &e.w[CAN_EDGE_DIFF];
+        if (!d->ok || d->t50 < 0) { edge_ok = 0; continue; }
+        const uint32_t t50 = can_deep_win_sample_t(&w, FXD_WIN_POST, (uint8_t)(d->t50 / CAN_EDGE_Q));
+        edge_ok &= (int32_t)(w.t_edge - t50) > 0 && (int32_t)(w.t_edge - t50) <= (int32_t)FPGA_CAN_WIN_LD;
+    }
+    CHECK(ok);                                           /* every window's slot, edge number and edge time */
+    CHECK(edge_ok);
+}
+
 int main(void)
 {
+    test_fixture();
     test_status();
     test_log();
     test_windows();

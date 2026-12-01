@@ -1713,8 +1713,8 @@ test-bus-level: $(BUILD_DIR)/test_bus_level
 	$(BUILD_DIR)/test_bus_level
 
 # The CAN core's deep capture read back: status, level log times, edge windows, differential thresholds (dsp/can_deep.c).
-$(BUILD_DIR)/test_can_deep: tests/test_can_deep.c src/dsp/can_deep.c src/dsp/can_deep.h src/dsp/bus_level.c src/dsp/bus_level.h src/drivers/fpga_can_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+$(BUILD_DIR)/test_can_deep: tests/test_can_deep.c tests/can_deep_fixture.h src/dsp/can_deep.c src/dsp/can_deep.h src/dsp/can_edge.c src/dsp/can_edge.h src/dsp/bus_level.c src/dsp/bus_level.h src/dsp/bus_ident.h src/drivers/fpga_can_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_deep.c src/dsp/can_edge.c src/dsp/bus_level.c -o $@
 
 .PHONY: test-can-deep
 test-can-deep: $(BUILD_DIR)/test_can_deep
