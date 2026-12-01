@@ -76,6 +76,7 @@ typedef enum {
 typedef enum {
     BUS_VIEW_TRACE = 0,
     BUS_VIEW_IDS,
+    BUS_VIEW_EDGES,                     /* the CAN core's edge windows of the trigger's frame, one at a time */
     BUS_VIEW_COUNT
 } bus_view_kind_t;
 

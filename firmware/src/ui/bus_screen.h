@@ -9,7 +9,9 @@
  * Keys: the four under the screen are the softkey bar: View (trace / IDs), Single (take the next waveform and hold
  * it), Trigger (the match on / off), Mark (an event mark into the records the computer gets). OK runs / stops the
  * waveform; AUTO measures each probe's line and sets its thresholds; UP / DOWN step the match trigger through the
- * catalog's IDs; LEFT / RIGHT choose the frame shown on the trace; MENU goes Home.
+ * catalog's IDs; LEFT / RIGHT choose the frame shown on the trace (the edge, in the edges view); MENU goes Home.
+ * Edges (bus.view edges, the CAN core): the trigger's frame's edge windows (8 ns a sample), CAN-H over CAN-L, each
+ * wire's rise / fall time, overshoot and the skew between them (dsp/can_edge.h), the windows as a list.
  */
 #ifndef BUS_SCREEN_H
 #define BUS_SCREEN_H
@@ -29,7 +31,8 @@ const softkey_bar_t *bus_screen_bar_for(bool can);      /* CAN's, or another bus
 void bus_softkeys_draw(void);
 uint32_t bus_softkeys_epoch(void);
 
-/* LEFT / RIGHT: frames from the trigger's one. */
+/* LEFT / RIGHT: frames from the trigger's one; in the edges view, the edge window shown (0: the first). */
 int bus_screen_sel_delta(void);
+int bus_screen_edge_sel(void);
 
 #endif

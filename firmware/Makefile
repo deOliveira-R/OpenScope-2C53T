@@ -99,6 +99,7 @@ C_SOURCES += src/dsp/can_catalog.c
 C_SOURCES += src/dsp/bus_level.c
 C_SOURCES += src/dsp/bus_wave.c
 C_SOURCES += src/dsp/can_deep.c
+C_SOURCES += src/dsp/can_edge.c
 C_SOURCES += src/dsp/can_bits.c
 C_SOURCES += src/ui/bus_auto.c
 C_SOURCES += src/ui/bus_trig_screen.c
@@ -1718,6 +1719,14 @@ $(BUILD_DIR)/test_can_deep: tests/test_can_deep.c src/dsp/can_deep.c src/dsp/can
 .PHONY: test-can-deep
 test-can-deep: $(BUILD_DIR)/test_can_deep
 	$(BUILD_DIR)/test_can_deep
+
+# One CAN edge measured from an edge window: levels, 10/50/90 % crossings, overshoot, settling (dsp/can_edge.c).
+$(BUILD_DIR)/test_can_edge: tests/test_can_edge.c src/dsp/can_edge.c src/dsp/can_edge.h src/dsp/can_deep.c src/dsp/can_deep.h src/dsp/bus_level.c src/drivers/fpga_can_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/can_edge.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+
+.PHONY: test-can-edge
+test-can-edge: $(BUILD_DIR)/test_can_edge
+	$(BUILD_DIR)/test_can_edge
 
 # A held waveform of the bus core: its samples in time, the levels the front end makes of them (dsp/bus_wave.c).
 $(BUILD_DIR)/test_bus_wave: tests/test_bus_wave.c src/dsp/bus_wave.c src/dsp/bus_wave.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)

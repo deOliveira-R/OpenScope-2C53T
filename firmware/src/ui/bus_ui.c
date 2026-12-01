@@ -16,6 +16,7 @@
 #include "fpga_bus.h"
 #include "can_catalog.h"
 #include "can_bits.h"
+#include "can_edge.h"         /* the edges view: one edge measured */
 #include "bus_trig_screen.h"
 #include "softkey.h"         /* SOFTKEY_BAR_Y: the page ends above the bar */
 #include "scope_cal.h"       /* volts of a code */
@@ -618,23 +619,20 @@ static void frame_list(const bus_wave_t *w, int chosen, bool fresh, const theme_
     }
 }
 
-static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t *th)
+/* The trace and edge pages' first row: the decoder and trigger at the left, cut where the run state begins at the
+ * right (the waveform shown is older when it was taken under another trigger, or nothing new has come for a while). */
+static void page_head(const bus_setup_t *s, const char *decoder, const fpga_bus_wave_info_t *wi, const bus_wave_t *w,
+                      const theme_t *th)
 {
     char v[160], key[12], m[12];                    /* the decoder's text (64), the trigger, the state */
-    fpga_bus_wave_info_t wi;
-    fpga_bus_wave_info(&wi);
-    bus_view_t *work;
-    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_DISPLAY, &work);
-    /* waiting: what is shown was taken under another trigger, or nothing new has come for a while */
-    const bool current = w && w->trig_gen == wi.trig_gen;
-    const bool waiting = !current || wi.age_ms >= FPGA_BUS_WAVE_STALE_MS;
-    const char *state = !wi.on ? "no waveform" : wi.mode == BUS_CAPTURE_STOP ? "stopped" :
-                        wi.mode == BUS_CAPTURE_SINGLE ? (wi.single_done && current ? "single: held" : "single: waiting") :
+    const bool current = w && w->trig_gen == wi->trig_gen;
+    const bool waiting = !current || wi->age_ms >= FPGA_BUS_WAVE_STALE_MS;
+    const char *state = !wi->on ? "no waveform" : wi->mode == BUS_CAPTURE_STOP ? "stopped" :
+                        wi->mode == BUS_CAPTURE_SINGLE ? (wi->single_done && current ? "single: held" : "single: waiting") :
                         waiting ? "run: waiting" : "run";
-    const bool state_ok = wi.mode == BUS_CAPTURE_RUN && !waiting;
+    const bool state_ok = wi->mode == BUS_CAPTURE_RUN && !waiting;
     if (s->match) { can_key_text(s->mid, key, sizeof key); prop_format(P(BUS_MERR), s->merr, m, sizeof m); }
     snprintf(v, sizeof v, "%s   trig %s%s%s", decoder, s->match ? key : "any frame", s->match ? " " : "", s->match ? m : "");
-    /* the decoder and trigger at the left, cut where the run state begins at the right */
     const uint16_t sw = (uint16_t)(font_string_width(state, &font_small) + TR_STATE_GAP + TR_STATE_PAD);
     lcd_fill_rect(0, row_y(0), BUS_LABEL_X, BUS_ROW_H, th->background);
     row_box(0, BUS_LABEL_X, (uint16_t)(LCD_WIDTH - BUS_LABEL_X - sw), v, th->text_primary, th->background);
@@ -644,6 +642,15 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
     lcd_fill_rect((uint16_t)(LCD_WIDTH - TR_STATE_PAD), y0, TR_STATE_PAD, BUS_ROW_H, th->background);
     lcd_fill_rect((uint16_t)(LCD_WIDTH - sw), (uint16_t)(y0 + font_small.height), sw,
                   (uint16_t)(BUS_ROW_H - font_small.height), th->background);
+}
+
+static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t *th)
+{
+    fpga_bus_wave_info_t wi;
+    fpga_bus_wave_info(&wi);
+    bus_view_t *work;
+    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_DISPLAY, &work);
+    page_head(s, decoder, &wi, w, th);
 
     if (!w || !work) {
         lcd_fill_rect(0, TR_TOP, LCD_WIDTH, (uint16_t)(SOFTKEY_BAR_Y - TR_TOP), th->background);
@@ -683,6 +690,144 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         row_text(TR_PHYS_ROW + 1u, "", th->text_primary, th->background);
     }
     frame_list(w, ci, w->trig_gen == wi.trig_gen, th);
+    fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
+}
+
+/* ── the edges view: the CAN core's edge windows of the trigger's frame (dsp/can_deep.h), one at a time ────────── */
+
+#define ED_PANEL_H     ((TR_BAND_Y + TR_BAND_H - TR_TOP - TR_CH_GAP) / 2u)   /* CAN-H's and CAN-L's over the trace's place */
+#define ED_DOT_STEP    2u           /* the 50 % crossing's dotted line: a dot every this many rows */
+
+/* one wire's samples across the panel, joined up, auto-scaled to the window; its 50 % crossing dotted */
+static void edge_panel(uint16_t top, const uint8_t *x, const can_edge_wire_t *m, uint16_t colour, const char *tag,
+                       const theme_t *th)
+{
+    int lo = 255, hi = 0;
+    for (unsigned k = 0; k < FPGA_CAN_WIN_LD; k++) { if (x[k] < lo) lo = x[k]; if (x[k] > hi) hi = x[k]; }
+    lo -= TR_CODE_PAD; hi += TR_CODE_PAD;
+    if (hi - lo < TR_CODE_SPAN_MIN) { const int mid = (hi + lo) / 2; lo = mid - TR_CODE_SPAN_MIN / 2; hi = lo + TR_CODE_SPAN_MIN; }
+    const int span = hi - lo;
+    const int32_t last_q = (int32_t)(FPGA_CAN_WIN_LD - 1u) * CAN_EDGE_Q;
+    const int32_t col50 = (m->ok && m->t50 >= 0) ? (int32_t)((int64_t)m->t50 * (TR_W - 1u) / last_q) : -1;
+    int y_prev = -1;
+    for (uint32_t col = 0; col < TR_W; col++) {
+        const uint16_t xc = (uint16_t)(TR_X0 + col);
+        lcd_fill_rect(xc, top, 1, (uint16_t)ED_PANEL_H, th->background);
+        /* the sample position under this column, between samples linearly */
+        const int32_t q = (int32_t)((int64_t)col * last_q / (TR_W - 1u));
+        const uint32_t k = (uint32_t)(q / CAN_EDGE_Q), fr = (uint32_t)(q % CAN_EDGE_Q);
+        const int32_t v_q = k + 1u < FPGA_CAN_WIN_LD ? x[k] * (int32_t)(CAN_EDGE_Q - fr) + x[k + 1u] * (int32_t)fr
+                                                     : x[k] * CAN_EDGE_Q;
+        const int y = (int)top + (int)(((int64_t)hi * CAN_EDGE_Q - v_q) * (int)(ED_PANEL_H - 1u) / ((int64_t)span * CAN_EDGE_Q));
+        if ((int32_t)col == col50)
+            for (uint16_t r = 0; r < ED_PANEL_H; r += ED_DOT_STEP) lcd_fill_rect(xc, (uint16_t)(top + r), 1, 1, th->grid);
+        const int ya = y_prev < 0 ? y : (y_prev < y ? y_prev : y), yb = y_prev < 0 ? y : (y_prev < y ? y : y_prev);
+        lcd_fill_rect(xc, (uint16_t)ya, 1, (uint16_t)(yb - ya + 1), colour);
+        y_prev = y;
+    }
+    font_draw_string_box(0, top, TR_X0, tag, colour, th->background, &font_small, FONT_ALIGN_LEFT);
+}
+
+/* ns with one decimal from ps */
+static int ns_text(char *t, size_t n, int32_t ps)
+{
+    const int32_t a = ps < 0 ? -ps : ps;
+    return snprintf(t, n, "%s%ld.%ld", ps < 0 ? "-" : "", (long)(a / (int32_t)PS_PER_NS), (long)((a % (int32_t)PS_PER_NS) / 100));
+}
+
+/* overshoot in mV on probe c (its range's calibration); false: no volts */
+static bool over_mv(unsigned c, int32_t over_q, int32_t *mv)
+{
+    const uint8_t range = (uint8_t)prop_get(c ? P(CH2_VDIV) : P(CH1_VDIV));
+    const float vpc = scope_cal_volts_per_count((uint8_t)(c + 1u), range);
+    if (vpc <= 0.0f) return false;
+    *mv = (int32_t)((float)over_q / CAN_EDGE_Q * vpc * MV_PER_V);
+    return true;
+}
+
+static void edges_page(const bus_setup_t *s, const char *decoder, const theme_t *th)
+{
+    fpga_bus_wave_info_t wi;
+    fpga_bus_wave_info(&wi);
+    bus_view_t *work;
+    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_DISPLAY, &work);
+    page_head(s, decoder, &wi, w, th);
+    const bool wrap = w && ((w->win_cfg >> FPGA_CAN_WIN_WRAP) & 1u);
+    const uint8_t nw = (w && w->deep) ? can_deep_win_count(&w->dst, wrap) : 0u;
+    if (!w || !work || nw == 0u) {
+        lcd_fill_rect(0, TR_TOP, LCD_WIDTH, (uint16_t)(SOFTKEY_BAR_Y - TR_TOP), th->background);
+        font_draw_string(TR_X0, TR_TOP, !w ? "waiting for the first waveform" :
+                         !w->deep ? "edges need the CAN core (this core keeps no edge windows)" : "no edge in this capture",
+                         th->text_secondary, th->background, &font_small);
+        if (w) fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
+        return;
+    }
+    int sel = bus_screen_edge_sel();
+    if (sel >= (int)nw) sel = (int)nw - 1;
+    /* the first window's edge is the frame's SOF (edge 0): the others' bit is their time from it in bits */
+    can_win_t *const win = &work->win;
+    can_deep_win_parse(&w->win[can_deep_win_slot(&w->dst, wrap, 0) * CAN_DEEP_WIN_WORDS], 0, win);
+    const uint32_t t_first = win->t_edge;
+    const uint32_t bit_clks = w->rate ? FPGA_BUS_CLK_HZ / w->rate : 0u;
+    const uint8_t slot = can_deep_win_slot(&w->dst, wrap, (uint8_t)sel);
+    can_deep_win_parse(&w->win[slot * CAN_DEEP_WIN_WORDS], slot, win);
+    can_edge_t e;
+    can_edge_measure(win, &e);
+    const unsigned hc = top_converter(s), lc = hc ^ 1u;
+    edge_panel(TR_TOP, win->code[hc], &e.w[hc], hc ? th->ch2 : th->ch1, line_tag(s, hc), th);
+    edge_panel((uint16_t)(TR_TOP + ED_PANEL_H + TR_CH_GAP), win->code[lc], &e.w[lc], lc ? th->ch2 : th->ch1,
+               line_tag(s, lc), th);
+    lcd_fill_rect(0, (uint16_t)(TR_TOP + ED_PANEL_H), LCD_WIDTH, TR_CH_GAP, th->background);
+    /* the measurements: which edge, H's skew after L; each wire's transition, then its overshoot */
+    char v[96], a[12];
+    const bool into = e.w[lc].ok ? e.w[lc].post_q < e.w[lc].pre_q : (e.w[hc].ok && e.w[hc].post_q > e.w[hc].pre_q);
+    const uint32_t dt = win->t_edge - t_first;
+    const uint32_t bit = bit_clks ? (dt + bit_clks / 2u) / bit_clks : 0u;
+    int k = snprintf(v, sizeof v, "edge %u/%u, bit %lu, %s", (unsigned)sel + 1u, (unsigned)nw, (unsigned long)bit,
+                     into ? "into dominant" : "to recessive");
+    const int32_t skew = can_edge_skew_ps(&e.w[lc], &e.w[hc]);
+    if (skew && k < (int)sizeof v) { ns_text(a, sizeof a, skew); snprintf(v + k, sizeof v - (size_t)k, "   H after L %s ns", a); }
+    line(TR_PHYS_ROW, v, th->text_primary, th);
+    k = 0;
+    for (unsigned i = 0; i < 2u && k < (int)sizeof v; i++) {
+        const unsigned c = i ? lc : hc;
+        const can_edge_wire_t *m = &e.w[c];
+        if (!m->ok) continue;
+        ns_text(a, sizeof a, can_edge_transition_ps(m));
+        k += snprintf(v + k, sizeof v - (size_t)k, "%s%s %s %s", k ? "  " : "", line_tag(s, c),
+                      m->post_q > m->pre_q ? "rise" : "fall", a);
+    }
+    if (k > 0 && k < (int)sizeof v) k += snprintf(v + k, sizeof v - (size_t)k, " ns");
+    for (unsigned i = 0; i < 2u && k < (int)sizeof v; i++) {
+        const unsigned c = i ? lc : hc;
+        int32_t mv;
+        if (e.w[c].ok && e.w[c].over_q > 0 && over_mv(c, e.w[c].over_q, &mv))
+            k += snprintf(v + k, sizeof v - (size_t)k, "%s%s %ld", i == 0u || k == 0 ? "   over " : " ", line_tag(s, c), (long)mv);
+    }
+    if (k > 0 && k < (int)sizeof v && (e.w[hc].over_q > 0 || e.w[lc].over_q > 0)) snprintf(v + k, sizeof v - (size_t)k, " mV");
+    if (k == 0) v[0] = '\0';
+    line(TR_PHYS_ROW + 1u, v, th->text_primary, th);
+    /* the windows as a list, the chosen one highlighted: each one's bit and its wires' transitions */
+    int top = 0;
+    if (sel >= (int)TR_LIST_ROWS) top = sel - (int)TR_LIST_ROWS + 1;
+    for (unsigned r = 0; r < TR_LIST_ROWS; r++) {
+        const int i = top + (int)r;
+        const uint16_t bg = (i == sel) ? th->menu_selected_bg : th->background;
+        if (i >= (int)nw) { row_text(TR_LIST_ROW + r, "", th->text_primary, bg); continue; }
+        const uint8_t sl = can_deep_win_slot(&w->dst, wrap, (uint8_t)i);
+        can_deep_win_parse(&w->win[sl * CAN_DEEP_WIN_WORDS], sl, win);
+        can_edge_measure(win, &e);
+        const uint32_t d2 = win->t_edge - t_first;
+        k = snprintf(v, sizeof v, "%2d  bit %3lu  %+8ld ns", i + 1, (unsigned long)(bit_clks ? (d2 + bit_clks / 2u) / bit_clks : 0u),
+                     (long)((int64_t)d2 * (int64_t)NS_PER_S / FPGA_BUS_CLK_HZ));
+        for (unsigned j = 0; j < 2u && k < (int)sizeof v; j++) {
+            const unsigned c = j ? lc : hc;
+            if (!e.w[c].ok) continue;
+            ns_text(a, sizeof a, can_edge_transition_ps(&e.w[c]));
+            k += snprintf(v + k, sizeof v - (size_t)k, "   %s %s", line_tag(s, c), a);
+        }
+        row_text(TR_LIST_ROW + r, v, th->text_primary, bg);
+    }
     fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
 }
 
@@ -785,13 +930,14 @@ void bus_ui_draw(bool full)
                  st.running ? "" : " not running");
     }
     const bool can = bus_setup_is_can(&s);        /* the CAN views (and their softkeys), set up or not */
-    if (can && s.view == BUS_VIEW_TRACE) {
+    if (can && (s.view == BUS_VIEW_TRACE || s.view == BUS_VIEW_EDGES)) {
         /* the trace's status line is shared with the trigger and the run state: the decoder in short */
         if (fpga_bus_active() && s.run && cfg)
             snprintf(d, sizeof d, s.rate % BIT_PER_KBIT ? "CAN %lu bit/s CH%u%s" : "CAN %lu kbit/s CH%u%s",
                      (unsigned long)(s.rate % BIT_PER_KBIT ? s.rate : s.rate / BIT_PER_KBIT), c.ch + 1u,
                      st.running ? "" : " not running");
-        trace_page(&s, d, th);
+        if (s.view == BUS_VIEW_EDGES) edges_page(&s, d, th);
+        else                          trace_page(&s, d, th);
     }
     else if (can) can_page(&s, &st, d, th);
     else          status_page(&s, &st, d, th);

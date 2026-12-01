@@ -10,6 +10,7 @@
 #include "bus_setup.h"
 #include "bus_auto.h"
 #include "bus_trig_screen.h"
+#include "fpga_can_regs.h"   /* FPGA_CAN_WIN_SLOTS: the edges view's choice */
 
 #define BUS_SCREEN_MIN_FRAMES  5u    /* at most one repaint per 250 ms (50 ms display ticks): counts stay readable */
 
@@ -20,6 +21,19 @@
 static volatile int8_t sel_delta;
 
 int bus_screen_sel_delta(void) { return sel_delta; }
+
+/* The edges view: LEFT / RIGHT choose the edge window shown (the page clamps it to the windows there are). */
+static volatile uint8_t edge_sel;
+
+int bus_screen_edge_sel(void) { return edge_sel; }
+
+static void edge_step(int dir)
+{
+    int e = (int)edge_sel + dir;
+    if (e < 0) e = 0;
+    if (e >= (int)FPGA_CAN_WIN_SLOTS) e = (int)FPGA_CAN_WIN_SLOTS - 1;
+    edge_sel = (uint8_t)e;
+}
 
 static void sel_step(int dir)
 {
@@ -107,8 +121,8 @@ static scr_res_t b_key(scr_key_t k)
         break;                                  /* the mode switch repaints */
     case BTN_UP:    step(-1); break;
     case BTN_DOWN:  step(+1); break;
-    case BTN_LEFT:  sel_step(-1); return SCR_DRAW;
-    case BTN_RIGHT: sel_step(+1); return SCR_DRAW;
+    case BTN_LEFT:  if (bus_setup.view == BUS_VIEW_EDGES) edge_step(-1); else sel_step(-1); return SCR_DRAW;
+    case BTN_RIGHT: if (bus_setup.view == BUS_VIEW_EDGES) edge_step(+1); else sel_step(+1); return SCR_DRAW;
     case BTN_OK:                                /* run / stop (a single taken or waiting: run) */
         (void)prop_set_local(P(BUS_CAPTURE), bus_setup.capture == BUS_CAPTURE_RUN ? BUS_CAPTURE_STOP : BUS_CAPTURE_RUN,
                              ORIGIN_KEY, NULL);
@@ -152,7 +166,7 @@ static uint32_t b_epoch(void)
     h = redraw_epoch_mix(h, wi.count ^ ((uint32_t)wi.single_done << 30) ^ ((uint32_t)wi.on << 29) ^
                             ((uint32_t)(wi.age_ms >= FPGA_BUS_WAVE_STALE_MS) << 28));
     h = redraw_epoch_mix(h, wi.trig_gen);
-    h = redraw_epoch_mix(h, (uint32_t)bus_screen_sel_delta());
+    h = redraw_epoch_mix(h, (uint32_t)bus_screen_sel_delta() ^ ((uint32_t)edge_sel << 16));
     if (bus_setup.view == BUS_VIEW_IDS) {      /* the trace view does not show the counts: it repaints by waveform */
         h = redraw_epoch_mix(h, fpga_bus_catalog_seq());
         h = redraw_epoch_mix(h, st.records ^ (st.lost << 8) ^ (st.ring_overflow << 16) ^ (st.desyncs << 24));

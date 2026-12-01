@@ -31,9 +31,9 @@ const char *const lbl_bus_line[BUS_LINE_COUNT] = { "off", "canl", "canh", "uart"
 const char *const lbl_bus_parity[BUS_PARITY_EVEN + 1] = { "none", "odd", "even" };
 const char *const lbl_bus_merr[BUS_MERR_COUNT] = { "any", "clean", "error", "stuff", "crc", "form", "ack" };
 const char *const lbl_bus_capture[BUS_CAPTURE_COUNT] = { "run", "single", "stop" };
-const char *const lbl_bus_view[BUS_VIEW_COUNT] = { "trace", "ids" };
+const char *const lbl_bus_view[BUS_VIEW_COUNT] = { "trace", "ids", "edges" };
 
-_Static_assert(BUS_VIEW_COUNT == 2, "bus.view 0..1 (model_table.h)");
+_Static_assert(BUS_VIEW_COUNT == 3, "bus.view 0..2 (model_table.h)");
 
 _Static_assert(BUS_CAPTURE_COUNT == 3, "bus.capture 0..2 (model_table.h)");
 

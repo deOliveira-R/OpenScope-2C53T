@@ -31,6 +31,7 @@ typedef struct {
     uint8_t     lv[BUS_WAVE_N];                   /* the decoder's converter as levels (bus_wave_levels) */
     can_bits_t  bits;
     can_place_t place;
+    can_win_t   win;                              /* the edges view: the window it draws (can_deep.h) */
 } bus_view_t;
 
 typedef struct {
