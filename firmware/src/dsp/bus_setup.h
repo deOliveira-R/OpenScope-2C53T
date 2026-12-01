@@ -100,6 +100,11 @@ typedef struct {
                                            not a setting (no property writes it; bus_auto does) */
     uint8_t  unmeasured;                /* bit ch: probe ch's line changed since its levels and wire were measured
                                            (state: the line's setter sets it, bus_auto clears it) */
+    uint8_t  level_idle[BUS_PROBES];    /* each probe's two levels as last measured (bus_level_t idle / other: the */
+    uint8_t  level_other[BUS_PROBES];   /* most common code and the other), state: bus_auto writes them */
+    uint8_t  levels_known;              /* bit ch: level_idle / level_other of probe ch hold a measurement */
+    bool     same_scale;                /* state: both probes on the same range and probe factor, so their codes
+                                           subtract (the differential front end); model_hw_fw.c writes it */
 } bus_setup_t;
 
 /* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */

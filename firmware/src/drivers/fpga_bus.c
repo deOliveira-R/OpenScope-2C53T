@@ -10,6 +10,7 @@
 #include "../util/fpga_cores.h"
 #include "scope_frontend.h"     /* fpga_scope_posture_gen: the capture core back is the scope's posture back */
 #include "../dsp/bus_setup.h"   /* bus_capture_t */
+#include "fpga_can_regs.h"      /* the CAN core: the differential front end, the deep capture */
 
 /* ---- the ring (in the shared pool while attached): the acquisition task writes, one reader (the shell task: the
  * stream, `bus read`) takes. It fills only while a reader wants it (ring_want); every reset (attach, open, close)
@@ -58,6 +59,8 @@ static uint16_t wave_pre = BUS_WAVE_PRE_RESET;   /* asked for; the core keeps it
 static bool wave_auto;                        /* no waveform since the trigger was armed: one forced is allowed */
 static TickType_t wave_t_arm, wave_t_take;
 static uint8_t dec_ch, fe_inv;                /* the decoder's converter and the front end's inversion */
+static bool dec_diff, dec_diff_h_b;           /* the decoder on CAN-H minus CAN-L (a core with FPGA_CAN_CAP2_DIFF) */
+static uint8_t dec_dth_lo, dec_dth_hi;
 static uint32_t dec_rate;                     /* ... its bit/s */
 static volatile uint32_t trig_gen;            /* moves when what triggers the waveform changes (match, decoder, mode) */
 
@@ -73,6 +76,9 @@ static unsigned cfg_n;
 static uint8_t th_lo[2], th_hi[2];
 static uint16_t level_hist[256];
 static uint8_t caps;                          /* the loaded core's FPGA_BUS_CAP_* */
+static uint8_t caps2;                         /* ... a family core's FPGA_CAN_CAP2_* (0: the bus core) */
+static bus_regw_t diff_regs[BUS_CFG_DIFF_REGS_MAX];   /* the differential front end in force (written by every apply) */
+static unsigned diff_n;
 static bus_regw_t match_regs[BUS_MATCH_REGS]; /* the CAN match in force (written again by every apply) */
 static unsigned match_n;
 
@@ -95,6 +101,10 @@ static bool req_wave_cfg;
 static uint8_t req_wave_sh, req_dec_ch, req_fe_inv;
 static uint16_t req_wave_pre;
 static uint32_t req_dec_rate;
+static bus_regw_t req_diff_regs[BUS_CFG_DIFF_REGS_MAX];
+static unsigned req_diff_n;
+static bool req_diff, req_diff_h_b;
+static uint8_t req_dth_lo, req_dth_hi;
 static uint8_t req_probe_ch, req_probe_lo, req_probe_hi;
 static bus_regw_t req_probe_regs[2][BUS_CFG_REGS_MAX];   /* [0] as it is, [1] inverted: built by the caller */
 static unsigned req_probe_n[2];
@@ -238,6 +248,9 @@ static void write_match(void)
 static bool wave_on(void) { return wbuf != NULL && wave_cfg && st.running && (caps & FPGA_BUS_CAP_WAVE) != 0u; }
 
 static bool wave_holders(void);
+static void deep_drop(void);
+static bool deep_on(void);
+static void deep_write_regs(void);
 
 /* the trigger wanted now: running, or a single not taken yet */
 static bool wave_wanted(void)
@@ -248,6 +261,7 @@ static bool wave_wanted(void)
 /* REG_WAVE_TRIG: the trigger, or none (a rest, a stop). Either restarts the capture, dropping a held one. */
 static void wave_arm(bool on)
 {
+    deep_drop();                               /* the write restarts the core's capture, the deep parts with it */
     reg_write(FPGA_BUS_REG_WAVE_TRIG, on ? wave_trig : 0u);
     wave_armed = on;
     wave_auto = on;
@@ -281,8 +295,54 @@ static int8_t wave_free(void)
     return w;
 }
 
-/* The held waveform into a free buffer, with the records whose frames fall in it, then published. Op 13 re-arms the
- * capture in the core; the trigger then rests (run: until FPGA_BUS_WAVE_REST_MS have passed; single: for good). */
+/* A held waveform's settings and the records whose frames fall in it (taken when it is first seen held, so the
+ * records are still in hist however long the read takes). */
+static void wave_meta(bus_wave_t *w, uint32_t wts)
+{
+    int64_t now;
+    w->t_last = est_now(&now) ? now + (int32_t)(wts - (uint32_t)now) : (int64_t)wts;
+    w->sh = wave_sh;
+    w->pre = (caps & FPGA_BUS_CAP_WAVE_PRE_NWHOLE) ? wave_pre : BUS_WAVE_PRE_RESET;
+    memcpy(w->th_lo, th_lo, sizeof w->th_lo);
+    memcpy(w->th_hi, th_hi, sizeof w->th_hi);
+    w->inv = fe_inv;
+    w->dec_ch = dec_ch;
+    w->diff = dec_diff; w->diff_h_b = dec_diff_h_b; w->dth_lo = dec_dth_lo; w->dth_hi = dec_dth_hi;
+    w->rate = dec_rate;
+    w->trig_gen = trig_gen;
+    w->deep = false;
+    /* the records whose SOF is within one window before the first sample (a frame that began off the left edge)
+     * up to the newest sample: the newest BUS_WAVE_RECS of them, in arrival order */
+    const int64_t span = (int64_t)BUS_WAVE_N << wave_sh;
+    const int64_t from = w->t_last - 2 * span;
+    uint32_t pick[BUS_WAVE_RECS], np = 0;
+    for (uint32_t j = 0; j < hist_n && np < BUS_WAVE_RECS; j++) {
+        const uint32_t i = (hist_head + BUS_WAVE_HIST - 1u - j) % BUS_WAVE_HIST;
+        if (hist[i].ts_ext >= from && hist[i].ts_ext <= w->t_last) pick[np++] = i;
+    }
+    w->nrec = (uint8_t)np;
+    for (uint32_t j = 0; j < np; j++) w->rec[j] = hist[pick[np - 1u - j]];
+    w->can_before = w->can_after = 0;
+    const int tf = bus_wave_trigger_frame(w);
+    for (int j = 0; tf >= 0 && j < (int)w->nrec; j++)
+        if (w->rec[j].type == FPGA_BUS_REC_CAN && j != tf) { if (j < tf) w->can_before++; else w->can_after++; }
+}
+
+/* Buffer wi published; the trigger then rests (run: until FPGA_BUS_WAVE_REST_MS have passed; single: for good). */
+static void wave_publish(int8_t wi)
+{
+    bus_wave_t *const w = &wbuf[wi];
+    w->num = wave_count + 1u;
+    taskENTER_CRITICAL();
+    wave_pub = wi;
+    wave_count = w->num;
+    taskEXIT_CRITICAL();
+    wave_t_take = xTaskGetTickCount();
+    if (wave_mode == BUS_CAPTURE_SINGLE) single_done = true;
+    wave_arm(false);                           /* rest */
+}
+
+/* The bus core: the held waveform read whole (op 13, which re-arms the capture in the core), then published. */
 static void wave_take(uint32_t wts)
 {
     const int8_t wi = wave_free();
@@ -300,40 +360,170 @@ static void wave_take(uint32_t wts)
     }
     SPI3_CS_DEASSERT();
     if (!valid) return;                        /* restarted meanwhile (a resync's apply): nothing held */
-    int64_t now;
-    w->t_last = est_now(&now) ? now + (int32_t)(wts - (uint32_t)now) : (int64_t)wts;
-    w->sh = wave_sh;
-    w->pre = (caps & FPGA_BUS_CAP_WAVE_PRE_NWHOLE) ? wave_pre : BUS_WAVE_PRE_RESET;
+    wave_meta(w, wts);
     w->forced = (s1 & FPGA_BUS_SEAM_FORCED) != 0u;
-    memcpy(w->th_lo, th_lo, sizeof w->th_lo);
-    memcpy(w->th_hi, th_hi, sizeof w->th_hi);
-    w->inv = fe_inv;
-    w->dec_ch = dec_ch;
-    w->rate = dec_rate;
-    w->trig_gen = trig_gen;
-    /* the records whose SOF is within one window before the first sample (a frame that began off the left edge)
-     * up to the newest sample: the newest BUS_WAVE_RECS of them, in arrival order */
-    const int64_t span = (int64_t)BUS_WAVE_N << wave_sh;
-    const int64_t from = w->t_last - 2 * span;
-    uint32_t pick[BUS_WAVE_RECS], np = 0;
-    for (uint32_t j = 0; j < hist_n && np < BUS_WAVE_RECS; j++) {
-        const uint32_t i = (hist_head + BUS_WAVE_HIST - 1u - j) % BUS_WAVE_HIST;
-        if (hist[i].ts_ext >= from && hist[i].ts_ext <= w->t_last) pick[np++] = i;
+    wave_publish(wi);
+}
+
+/* ---- the CAN core's deep capture (FPGA_CAN_CAP2_DEEP): the waveform, the level log and the edge windows of one
+ * trigger, held in the core until they are read. Read FPGA_BUS_DEEP_CHUNK_WORDS a turn with addressed reads (which
+ * never re-arm), between the FIFO polls; published only when the deep status still shows the same capture at the
+ * end; dropped by anything that restarts it (deep_drop: an apply, a level, a probe, the trigger armed or rested). */
+typedef enum { DR_IDLE = 0, DR_HOLD, DR_WAVE, DR_LOG, DR_WIN } dr_phase_t;
+static dr_phase_t dr_phase;
+static int8_t dr_wi = -1;
+static uint32_t dr_done;                      /* the phase's words (waveform: pairs) read */
+static uint32_t dr_seam;
+static can_log_span_t dr_span;
+static TickType_t dr_t0;
+
+static void deep_drop(void) { dr_phase = DR_IDLE; dr_wi = -1; }
+
+/* The deep capture's registers (written by every apply of a core with FPGA_CAN_CAP2_DEEP; each restarts the capture):
+ * the level log of both lines, FPGA_CAN_RST_LOG_POST entries after the trigger; edge windows from the frame's first
+ * edge on, FPGA_CAN_RST_WIN_POST samples after each edge. */
+static const bus_regw_t deep_regs[] = {
+    { FPGA_CAN_REG_LOG_POST,  FPGA_CAN_RST_LOG_POST },
+    { FPGA_CAN_REG_WIN_POST,  FPGA_CAN_RST_WIN_POST },
+    { FPGA_CAN_REG_WIN_FIRST, FPGA_BUS_DEEP_WIN_FIRST },
+    { FPGA_CAN_REG_LOG_CFG,   (1u << FPGA_CAN_LOG_ON_A) | (1u << FPGA_CAN_LOG_ON_B) },
+    { FPGA_CAN_REG_WIN_CFG,   1u << FPGA_CAN_WIN_ON },
+};
+
+static uint8_t deep_regs_val(uint8_t reg)
+{
+    for (unsigned i = 0; i < sizeof deep_regs / sizeof deep_regs[0]; i++) if (deep_regs[i].reg == reg) return deep_regs[i].val;
+    return 0u;
+}
+
+static void deep_write_regs(void)
+{
+    for (unsigned i = 0; i < sizeof deep_regs / sizeof deep_regs[0]; i++) reg_write(deep_regs[i].reg, deep_regs[i].val);
+}
+
+static bool deep_on(void) { return (caps2 & FPGA_CAN_CAP2_DEEP) != 0u; }
+
+static can_deep_status_t deep_status(void)
+{
+    uint8_t r[FPGA_CAN_ST3_LEN];
+    SPI3_CS_ASSERT();
+    r[0] = spi3_xfer(FPGA_CAN_OP_DEEP_STATUS);
+    for (unsigned i = 1; i < sizeof r; i++) r[i] = spi3_xfer(0xFF);
+    SPI3_CS_DEASSERT();
+    return can_deep_status_parse(r);
+}
+
+/* an addressed read (ops 15, 16, 17): the opcode, the address, the turnaround byte; the bytes received with the
+ * address are the reply's 1 and 2 (op 17: the seam) */
+static void rda_begin(uint8_t opc, uint32_t addr, uint8_t *b1, uint8_t *b2)
+{
+    SPI3_CS_ASSERT();
+    (void)spi3_xfer(opc);
+    *b1 = spi3_xfer((uint8_t)((addr >> 8) & FPGA_BUS_SEAM_HI_MASK));
+    *b2 = spi3_xfer((uint8_t)(addr & 0xFFu));
+    (void)spi3_xfer(0xFF);
+}
+
+static bool deep_same(const can_deep_status_t *a, const can_deep_status_t *b)
+{
+    return a->wave_held == b->wave_held && a->log_state == b->log_state && a->win_held == b->win_held &&
+           a->log_wrapped == b->log_wrapped && a->log_wp == b->log_wp && a->log_t == b->log_t &&
+           a->win_slot == b->win_slot && a->win_full == b->win_full;
+}
+
+static void deep_start(uint32_t wts)
+{
+    const int8_t wi = wave_free();
+    if (wi < 0) return;                        /* every buffer busy: still held, tried again next turn */
+    bus_wave_t *const w = &wbuf[wi];
+    wave_meta(w, wts);
+    w->deep = true;
+    w->log_cfg = deep_regs_val(FPGA_CAN_REG_LOG_CFG);
+    w->win_cfg = deep_regs_val(FPGA_CAN_REG_WIN_CFG);
+    w->win_post = deep_regs_val(FPGA_CAN_REG_WIN_POST);
+    dr_wi = wi;
+    dr_phase = DR_HOLD;
+    dr_t0 = xTaskGetTickCount();
+}
+
+static void deep_step(void)
+{
+    bus_wave_t *const w = &wbuf[dr_wi];
+    const bool log_on = (w->log_cfg & ((1u << FPGA_CAN_LOG_ON_A) | (1u << FPGA_CAN_LOG_ON_B))) != 0u;
+    const bool win_on = (w->win_cfg & (1u << FPGA_CAN_WIN_ON)) != 0u;
+    uint8_t b1, b2;
+    switch (dr_phase) {
+    case DR_HOLD: {                            /* every part held: the log may write its entries after the trigger */
+        const can_deep_status_t s = deep_status();
+        if (!s.wave_held) { deep_drop(); return; }                 /* restarted */
+        if (!can_deep_all_held(&s, log_on, win_on)) {
+            if (xTaskGetTickCount() - dr_t0 >= pdMS_TO_TICKS(FPGA_BUS_DEEP_HOLD_MS)) { deep_drop(); wave_arm(wave_wanted()); }
+            return;
+        }
+        w->dst = s;
+        dr_span = log_on ? can_deep_log_span(&s) : (can_log_span_t){ 0u, 0u };
+        dr_phase = DR_WAVE; dr_done = 0;
+        return;
     }
-    w->nrec = (uint8_t)np;
-    for (uint32_t j = 0; j < np; j++) w->rec[j] = hist[pick[np - 1u - j]];
-    w->can_before = w->can_after = 0;
-    const int tf = bus_wave_trigger_frame(w);
-    for (int j = 0; tf >= 0 && j < (int)w->nrec; j++)
-        if (w->rec[j].type == FPGA_BUS_REC_CAN && j != tf) { if (j < tf) w->can_before++; else w->can_after++; }
-    w->num = wave_count + 1u;
-    taskENTER_CRITICAL();
-    wave_pub = wi;
-    wave_count = w->num;
-    taskEXIT_CRITICAL();
-    wave_t_take = xTaskGetTickCount();
-    if (wave_mode == BUS_CAPTURE_SINGLE) single_done = true;
-    wave_arm(false);                           /* rest */
+    case DR_WAVE: {                            /* pairs {A, B} from address dr_done; the seam with the first chunk */
+        const uint32_t n = BUS_WAVE_N - dr_done < FPGA_BUS_DEEP_CHUNK_WORDS ? BUS_WAVE_N - dr_done : FPGA_BUS_DEEP_CHUNK_WORDS;
+        rda_begin(FPGA_CAN_OP_WAVE_RDA, dr_done, &b1, &b2);
+        if (dr_done == 0u) {
+            if ((b1 & FPGA_BUS_SEAM_VALID) == 0u) { SPI3_CS_DEASSERT(); deep_drop(); return; }
+            dr_seam = ((uint32_t)(b1 & FPGA_BUS_SEAM_HI_MASK) << 8) | b2;
+            w->forced = (b1 & FPGA_BUS_SEAM_FORCED) != 0u;
+        }
+        for (uint32_t a = dr_done; a < dr_done + n; a++) {
+            const uint32_t k = (a - dr_seam) & (BUS_WAVE_N - 1u);
+            w->code[0][k] = spi3_xfer(0xFF);
+            w->code[1][k] = spi3_xfer(0xFF);
+        }
+        SPI3_CS_DEASSERT();
+        dr_done += n;
+        if (dr_done >= BUS_WAVE_N) { dr_phase = DR_LOG; dr_done = 0; }
+        return;
+    }
+    case DR_LOG: {                             /* the span's entries, oldest first, wrapping at the memory's end */
+        const uint32_t left = dr_span.n - dr_done;
+        const uint32_t n = left < FPGA_BUS_DEEP_CHUNK_WORDS ? left : FPGA_BUS_DEEP_CHUNK_WORDS;
+        if (n > 0u) {
+            rda_begin(FPGA_CAN_OP_LOG_RD, (dr_span.first + dr_done) & (CAN_DEEP_MEM_WORDS - 1u), &b1, &b2);
+            for (uint32_t i = 0; i < n; i++) {
+                const uint8_t hi = spi3_xfer(0xFF), lo = spi3_xfer(0xFF);
+                w->log[dr_done + i] = (uint16_t)((hi << 8) | lo);
+            }
+            SPI3_CS_DEASSERT();
+            dr_done += n;
+        }
+        if (dr_done >= dr_span.n) { dr_phase = win_on ? DR_WIN : DR_IDLE; dr_done = 0; }
+        if (dr_phase != DR_IDLE) return;
+        break;                                 /* no windows: done */
+    }
+    case DR_WIN: {
+        const uint32_t n = CAN_DEEP_MEM_WORDS - dr_done < FPGA_BUS_DEEP_CHUNK_WORDS ? CAN_DEEP_MEM_WORDS - dr_done
+                                                                                      : FPGA_BUS_DEEP_CHUNK_WORDS;
+        rda_begin(FPGA_CAN_OP_WIN_RD, dr_done, &b1, &b2);
+        for (uint32_t i = 0; i < n; i++) {
+            const uint8_t hi = spi3_xfer(0xFF), lo = spi3_xfer(0xFF);
+            w->win[dr_done + i] = (uint16_t)((hi << 8) | lo);
+        }
+        SPI3_CS_DEASSERT();
+        dr_done += n;
+        if (dr_done < CAN_DEEP_MEM_WORDS) return;
+        break;
+    }
+    default: return;
+    }
+    /* all read: still the capture the reads began on? */
+    const can_deep_status_t s = deep_status();
+    const int8_t wi = dr_wi;
+    deep_drop();
+    if (deep_same(&s, &w->dst)) {
+        op(FPGA_CAN_OP_DEEP_ARM);              /* all three parts start again together (the rest below then stops the
+                                                  trigger, not the log and windows) */
+        wave_publish(wi);
+    }
+    else wave_arm(wave_wanted());              /* (a restart re-armed it in the core: this arms ours to match) */
 }
 
 /* run: the rest over, the trigger again; nothing since it was armed for FPGA_BUS_WAVE_AUTO_MS: one forced waveform
@@ -351,6 +541,7 @@ static void wave_tick(void)
 
 static void wave_detach(void)
 {
+    deep_drop();
     wbuf = NULL; hist = NULL; hist_n = hist_head = 0;
     wave_pub = -1; wave_count = 0;
 }
@@ -358,15 +549,19 @@ static void wave_detach(void)
 /* thresholds, the match, then the decoder's writes (REG_EN 0 first, REG_EN last: bus_cfg.c) */
 static void apply(void)
 {
+    deep_drop();
     reg_write(FPGA_BUS_REG_EN, 0);
     reg_write(FPGA_BUS_REG_TH_HI_A, th_hi[0]); reg_write(FPGA_BUS_REG_TH_LO_A, th_lo[0]);
     reg_write(FPGA_BUS_REG_TH_HI_B, th_hi[1]); reg_write(FPGA_BUS_REG_TH_LO_B, th_lo[1]);
+    if (caps2 & FPGA_CAN_CAP2_DIFF)            /* the differential front end, on or off (decoder off meanwhile) */
+        for (unsigned i = 0; i < diff_n; i++) reg_write(diff_regs[i].reg, diff_regs[i].val);
     write_match();                             /* decoders off: the commit is taken at once */
     op(FPGA_BUS_OP_FIFO_DROP);
     bus_rec_resync(&parser);                   /* the time base stays: the core's clock runs on */
     cat_gap();                                 /* the dropped FIFO: no period across it */
     const bus_rec_t g = synth(BUS_REC_GAP, 0u, BUS_GAP_RESTART, 0u, 3u);
     ring_put(&g);                              /* ... and the reader is told where */
+    if (deep_on()) deep_write_regs();         /* before the decoder's REG_EN: the capture starts with it */
     for (unsigned i = 0; i < cfg_n; i++) reg_write(cfg_regs[i].reg, cfg_regs[i].val);
     st.running = cfg_n > 0u;
     if (wave_on()) wave_arm(wave_wanted());    /* the sample period went in with the decoder; the trigger now */
@@ -414,6 +609,7 @@ static void poll(void)
 /* converter ch's levels from a forced capture; the running decoder again after it */
 static bool level(uint8_t ch, bus_level_t *out)
 {
+    deep_drop();
     memset(level_hist, 0, sizeof level_hist);
     reg_write(FPGA_BUS_REG_EN, 0);
     reg_write(FPGA_BUS_REG_WAVE_TRIG, 0);
@@ -447,7 +643,9 @@ static void probe_one(unsigned inv, uint32_t *clean, uint32_t *total)
     const unsigned n = req_probe_n[inv];
     *clean = *total = 0;
     if (n == 0u) return;
+    deep_drop();
     reg_write(FPGA_BUS_REG_EN, 0);
+    if (caps2 & FPGA_CAN_CAP2_DIFF) reg_write(FPGA_CAN_REG_DIFF_CFG, 0u);   /* a trial is of one wire: single-ended */
     reg_write(req_probe_ch ? FPGA_BUS_REG_TH_HI_B : FPGA_BUS_REG_TH_HI_A, req_probe_hi);
     reg_write(req_probe_ch ? FPGA_BUS_REG_TH_LO_B : FPGA_BUS_REG_TH_LO_A, req_probe_lo);
     op(FPGA_BUS_OP_FIFO_DROP);
@@ -486,12 +684,15 @@ static uint32_t adopted_load;
 static void adopt_if_new(void)
 {
     if (adopted_load == fboot.core_loads) return;
-    uint8_t r[BUS_IDENT_REPLY_LEN];
-    for (unsigned i = 0; i < BUS_IDENT_REPLY_LEN; i++) r[i] = fboot.core_ident[i];
+    uint8_t r[FPGA_IDENT_READ_LEN];
+    for (unsigned i = 0; i < FPGA_IDENT_READ_LEN; i++) r[i] = fboot.core_ident[i];
     const bus_ident_t id = bus_ident_parse(r);
     memset(&st, 0, sizeof st);
     st.depth = (uint16_t)(1u << id.depth_log2); st.tag = id.tag;
+    st.family = id.family; st.caps2 = id.caps2;
     caps = id.caps;
+    caps2 = id.caps2;
+    diff_n = 0;
     ring = NULL;                               /* a ring belongs to one load: the posture attaches it again */
     cat = NULL;
     wave_detach();
@@ -511,6 +712,9 @@ void fpga_bus_service(void)
         memcpy(cfg_regs, req_regs, sizeof cfg_regs); cfg_n = req_n;
         memcpy(th_lo, req_th_lo, sizeof th_lo); memcpy(th_hi, req_th_hi, sizeof th_hi);
         wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; wave_pre = req_wave_pre; dec_ch = req_dec_ch; fe_inv = req_fe_inv; dec_rate = req_dec_rate;
+        memcpy(diff_regs, req_diff_regs, sizeof diff_regs); diff_n = req_diff_n;
+        dec_diff = req_diff && (caps2 & FPGA_CAN_CAP2_DIFF) != 0u;
+        dec_diff_h_b = req_diff_h_b; dec_dth_lo = req_dth_lo; dec_dth_hi = req_dth_hi;
         trig_gen++;
         single_done = false;                   /* single: a new setting takes a new waveform */
         apply(); req_ok = true; req = REQ_NONE; break;
@@ -552,9 +756,14 @@ void fpga_bus_service(void)
     /* E0 before the poll: a waveform seen held has every record of its window in the FIFO, so the poll puts them in
      * hist before the waveform is taken */
     uint32_t wts = 0;
-    const bool held = wave_on() && wave_armed && wave_held_now(&wts);
+    const bool reading = dr_phase != DR_IDLE;  /* a deep capture being read: no E0 needed */
+    const bool held = !reading && wave_on() && wave_armed && wave_held_now(&wts);
     if (st.running) poll();
-    if (held && wave_on()) wave_take(wts);     /* (a resync in the poll restarted it: op 13 then finds nothing) */
+    if (dr_phase != DR_IDLE && wave_on()) deep_step();   /* (a resync in the poll dropped it: nothing to step) */
+    else if (held && wave_on()) {              /* (a resync in the poll restarted it: op 13 then finds nothing) */
+        if (deep_on()) deep_start(wts);
+        else wave_take(wts);
+    }
     if (wave_on()) wave_tick();
     if (req == REQ_MARK) {                     /* after the poll: behind every record the core had at the press */
         const bus_rec_t m = synth(BUS_REC_MARK, BUS_MARK_F_EST, req_mark_num, req_mark_src, 2u);
@@ -641,6 +850,8 @@ bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t lo[2], const uint8_t
     req_n = bus_cfg_regs(cfg, req_regs, why);
     if (req_n == 0u) { release(); return false; }
     req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_wave_pre = cfg->wave_pre; req_dec_ch = cfg->ch; req_dec_rate = cfg->rate;
+    req_diff_n = bus_cfg_diff_regs(cfg, req_diff_regs);
+    req_diff = cfg->diff; req_diff_h_b = cfg->diff_h_b; req_dth_lo = cfg->dth_lo; req_dth_hi = cfg->dth_hi;
     req_fe_inv = cfg->inv ? (uint8_t)(1u << cfg->ch) : 0u;
     for (unsigned c = 0; c < 2u; c++) { req_th_lo[c] = lo[c]; req_th_hi[c] = hi[c]; }
     return post(REQ_APPLY, why);

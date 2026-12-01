@@ -69,6 +69,7 @@ void bus_line_store(const prop_desc_t *p, int32_t v)
     if (bus_setup.line[p->arg] == (uint8_t)v) return;
     bus_setup.line[p->arg] = (uint8_t)v;
     bus_setup.found[p->arg] = BUS_WIRE_UNKNOWN;
+    bus_setup.levels_known &= (uint8_t)~(1u << p->arg);
     bus_setup.unmeasured |= (uint8_t)(1u << p->arg);
 }
 BUS_SETTER(bus_line)

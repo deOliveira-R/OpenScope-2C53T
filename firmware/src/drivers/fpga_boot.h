@@ -13,6 +13,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "../dsp/core_ident.h"   /* CORE_IDENT_REPLY_LEN */
+#include "../dsp/bus_ident.h"    /* BUS_IDENT_EXT_LEN */
+
+/* E2 bytes read after a load: the capture core's and the bus core's nine, a family core's extension after them */
+#define FPGA_IDENT_READ_LEN  BUS_IDENT_EXT_LEN
 
 /* Upload the boot design: takes PB3..PB6 as GPIO for the configuration
  * commands and the design, then gives PB3..PB5 back to SPI3. Returns the last
@@ -81,7 +85,8 @@ typedef struct {
     volatile uint32_t h2_bytes_sent;  /* design bytes sent by the last upload */
     volatile uint32_t upload_len;  /* design bytes the last upload had to send */
     volatile uint8_t  upload_result;  /* a fpga_upload_result_t */
-    volatile uint8_t  core_ident[CORE_IDENT_REPLY_LEN];  /* reply to op E2 after a load of our core (all 0: not asked) */
+    volatile uint8_t  core_ident[FPGA_IDENT_READ_LEN];  /* reply to op E2 after a load of our core (all 0: not asked;
+                                                         past CORE_IDENT_REPLY_LEN only a bus core is asked) */
     volatile uint32_t core_loads;  /* designs uploaded and identified since power-on: a driver takes a core as its own
                                     * once per load, whoever loaded it (fpga_bus.c) */
     volatile uint8_t  scope_status[4];  /* reply to op 03 after the upload */

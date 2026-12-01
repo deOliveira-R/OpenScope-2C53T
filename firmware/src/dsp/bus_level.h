@@ -27,4 +27,8 @@ bus_level_t bus_level_find(const uint8_t *codes, uint32_t n, uint32_t stride);
  * (fpga_bus.c reads them from the SPI frame and keeps no copy). */
 bus_level_t bus_level_from_hist(const uint16_t hist[256]);
 
+/* Thresholds between two levels (either order): around their middle, BUS_LEVEL_HYST_DIV of the swing apart (at
+ * least BUS_LEVEL_HYST_MIN codes). */
+void bus_level_thresholds(uint8_t l1, uint8_t l2, uint8_t *th_lo, uint8_t *th_hi);
+
 #endif

@@ -48,6 +48,12 @@
                                             line shows (then only real triggers) */
 #define FPGA_BUS_ST_WAVE_STATE_MASK 0x03u   /* E0 state byte bits 1:0: the waveform's state, FPGA_BUS_WS_* (bus_cmd.sv) */
 #define FPGA_BUS_SEAM_HI_MASK       0x03u   /* op 13 byte 1 bits 1:0: the seam's bits 9:8 (bus_cmd.sv) */
+#define FPGA_BUS_DEEP_CHUNK_WORDS 512u   /* the CAN core's deep capture: words read a turn (1 KB, ~1 ms of SPI); the FIFO
+                                            poll between chunks keeps up (its 1024 words hold ~40 ms of a full bus) */
+#define FPGA_BUS_DEEP_HOLD_MS    50u    /* ... every part held this long after the waveform held, or dropped: the log
+                                            writes at most FPGA_CAN_RST_LOG_POST * 4 entries more, or stops after 131 us of
+                                            quiet (can_pkg.sv) */
+#define FPGA_BUS_DEEP_WIN_FIRST   0u    /* ... edge windows from the frame's first edge (its SOF) */
 #define FPGA_BUS_CAT_READ_TRIES   8u     /* copies of a catalog part tried before giving up: a copy is one entry or
                                             the head, and a write (one record) comes at most every ~50 us of a full
                                             500 kbit/s bus, so a copy that has to be retried is rare */
@@ -63,6 +69,7 @@ typedef struct {
     uint32_t bad_counts;         /* a FIFO count above the core's depth */
     uint16_t depth;              /* the core's FIFO, words */
     uint8_t  tag;
+    uint8_t  family, caps2;      /* a family core's (bus_ident_t): FPGA_CAN_ID_FAM_BUS and 0 for the bus core */
     bool     running;            /* a decoder configured and on */
 } fpga_bus_stats_t;
 

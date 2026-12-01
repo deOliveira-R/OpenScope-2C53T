@@ -16,6 +16,9 @@
  *   bus wave [raw]     the newest waveform (dsp/bus_wave.h): its time, the records with it and, for each CAN frame,
  *                      its SOF placed on the samples and the line's nearest edge into dominant; raw: its records
  *                      as `bus read` prints them, and every sample (A B, hex, oldest first)
+ *   bus deep [raw]     the CAN core's deep capture of the newest waveform (dsp/can_deep.h): the level log's changes
+ *                      and the edge windows' edges, in core clocks from the log's oldest entry; raw: each window's
+ *                      samples (A, then B, oldest first)
  *
  * The waveform runs, takes one (single) or stops with bus.capture.
  * The CAN match trigger is bus.match / bus.mid / bus.merr (UP/DOWN on the Bus page steps bus.mid through the catalog).
@@ -87,6 +90,58 @@ static unsigned wave_level(const bus_wave_t *w, int32_t k)
     const unsigned c = w->dec_ch;
     const unsigned mid = ((unsigned)w->th_lo[c] + w->th_hi[c] + 1u) / 2u;
     return (unsigned)(w->code[c][k] >= mid) ^ ((w->inv >> c) & 1u);
+}
+
+/* the CAN core's deep capture of the newest waveform (can_deep.h): its status, the level log's changes and the edge
+ * windows' edges, times in core clocks from the log's oldest entry; raw: every window's samples */
+#define BUS_DEEP_SHOW_LOG  24u   /* log entries printed (the oldest) */
+static void print_deep(bool raw)
+{
+    const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_SHELL, NULL);
+    if (!w) { usb_send_str("bus: no waveform yet\r\n"); return; }
+    if (!w->deep) { usb_send_str("bus: the newest waveform has no deep capture (not the CAN core?)\r\n");
+                    fpga_bus_wave_release(FPGA_BUS_WAVE_READER_SHELL); return; }
+    const can_deep_status_t *s = &w->dst;
+    const can_log_span_t sp = can_deep_log_span(s);
+    usb_debug_printf("deep wave %lu %s: log %u entries (state %u, wrapped %u, newest t %lu), windows slot %u full %u, "
+                     "log_cfg %02X win_cfg %02X post %u, diff %u\r\n", (unsigned long)w->num,
+                     w->forced ? "forced" : "triggered", sp.n, s->log_state, s->log_wrapped, (unsigned long)s->log_t,
+                     s->win_slot, s->win_full, w->log_cfg, w->win_cfg, w->win_post, w->diff);
+    /* the oldest entry's time: the newest's less every later entry's DT (no copy of the log: RAM) */
+    uint32_t t0 = s->log_t;
+    for (unsigned i = 1; i < sp.n; i++) t0 -= w->log[i] & CAN_DEEP_DT_MASK;
+    const int tf = bus_wave_trigger_frame(w);
+    if (tf >= 0) usb_debug_printf("trigger frame ts %lu (t0 %+ld)\r\n", (unsigned long)w->rec[tf].ts,
+                                  (long)(int32_t)(w->rec[tf].ts - t0));
+    uint32_t t = t0;
+    for (unsigned i = 0; i < sp.n && i < BUS_DEEP_SHOW_LOG; i++) {
+        if (i > 0u) t += w->log[i] & CAN_DEEP_DT_MASK;
+        usb_debug_printf("log %u t %lu a %u b %u\r\n", i, (unsigned long)(t - t0),
+                         (w->log[i] >> FPGA_CAN_LOG_LINE_A) & 1u, (w->log[i] >> FPGA_CAN_LOG_LINE_B) & 1u);
+    }
+    const bool wrap = (w->win_cfg >> FPGA_CAN_WIN_WRAP) & 1u;
+    const uint8_t nw = can_deep_win_count(s, wrap);
+    for (uint8_t i = 0; i < nw; i++) {
+        static can_win_t win;
+        const uint8_t slot = can_deep_win_slot(s, wrap, i);
+        can_deep_win_parse(&w->win[slot * CAN_DEEP_WIN_WORDS], slot, &win);
+        uint8_t mn[2] = { 255, 255 }, mx[2] = { 0, 0 };
+        for (unsigned k = 0; k < FPGA_CAN_WIN_LD; k++)
+            for (unsigned c = 0; c < 2u; c++) {
+                if (win.code[c][k] < mn[c]) mn[c] = win.code[c][k];
+                if (win.code[c][k] > mx[c]) mx[c] = win.code[c][k];
+            }
+        usb_debug_printf("win %u slot %u edge %u t %lu A %u..%u B %u..%u\r\n", i, slot, win.edge,
+                         (unsigned long)(win.t_edge - t0), mn[0], mx[0], mn[1], mx[1]);
+        if (raw) {
+            for (unsigned c = 0; c < 2u; c++) {
+                usb_send_str(c ? " B" : " A");
+                for (unsigned k = 0; k < FPGA_CAN_WIN_LD; k++) usb_debug_printf(" %u", win.code[c][k]);
+                usb_send_str("\r\n");
+            }
+        }
+    }
+    fpga_bus_wave_release(FPGA_BUS_WAVE_READER_SHELL);
 }
 
 static void print_wave(bool raw)
@@ -162,8 +217,9 @@ void cmd_bus(const char *args)
     }
     if (!strcmp(c, "stat")) {
         fpga_bus_stats_t s; fpga_bus_stats(&s);
-        usb_debug_printf("bus: %s, tag %02X, FIFO %u words, decoder %s, ring %s%s, marks %u\r\n",
-                         fpga_bus_active() ? "core loaded" : "core not loaded", s.tag, s.depth, s.running ? "on" : "off",
+        usb_debug_printf("bus: %s, tag %02X, family %u caps2 %02X, FIFO %u words, decoder %s, ring %s%s, marks %u\r\n",
+                         fpga_bus_active() ? "core loaded" : "core not loaded", s.tag, s.family, s.caps2, s.depth,
+                         s.running ? "on" : "off",
                          fpga_bus_attached() ? "attached" : "none", fpga_bus_ring_wanted() ? " (read)" : "",
                          fpga_bus_marks());
         usb_debug_printf("bus: polls %lu words %lu records %lu, most words in a poll %lu (%lu us), lost by the core %lu, "
@@ -193,6 +249,12 @@ void cmd_bus(const char *args)
         const char *t = tok(&p);
         if (t && strcmp(t, "raw")) { usb_send_str("Usage: bus wave [raw]\r\n"); return; }
         print_wave(t != NULL);
+        return;
+    }
+    if (!strcmp(c, "deep")) {
+        const char *t = tok(&p);
+        if (t && strcmp(t, "raw")) { usb_send_str("Usage: bus deep [raw]\r\n"); return; }
+        print_deep(t != NULL);
         return;
     }
     if (!strcmp(c, "mark")) {

@@ -31,7 +31,7 @@ static const char *wire_name(uint8_t w)
 bool bus_auto(bool all, char *msg, size_t n)
 {
     int k = 0;
-    bool ok = true, found_changed = false;
+    bool ok = true, found_changed = false, levels_new = false;
     msg[0] = '\0';
     const uint8_t unmeasured = bus_setup.unmeasured;
     bus_setup.unmeasured = 0u;                /* tried now, whatever comes of it: no retry on every pass */
@@ -40,13 +40,23 @@ bool bus_auto(bool all, char *msg, size_t n)
         const uint8_t line = bus_setup.line[ch];
         if (line == BUS_LINE_OFF) continue;
         const bool changed = (unmeasured & (1u << ch)) != 0u;
-        if (all || changed || thresholds_default(ch)) {
+        const bool set_th = all || changed || thresholds_default(ch);   /* else the user's own thresholds stay */
+        const bool known = (bus_setup.levels_known & (1u << ch)) != 0u;
+        if (set_th || !known) {
             bus_level_t lv;
             const char *why = "";
             const bool lv_ok = fpga_bus_level(ch, &lv, &why);
             health_checkin_self();
-            if (lv_ok && set_thresholds(ch, lv.th_lo, lv.th_hi)) SAY(" CH%u %u..%u", ch + 1u, lv.th_lo, lv.th_hi);
-            else { SAY(" CH%u levels NOT measured", ch + 1u); ok = false; continue; }
+            if (lv_ok) {                           /* the levels first: the thresholds' apply builds on them (differential) */
+                bus_setup.level_idle[ch] = lv.idle; bus_setup.level_other[ch] = lv.other;
+                bus_setup.levels_known |= (uint8_t)(1u << ch);
+                if (!set_th) levels_new = true;    /* no threshold set to apply them: applied below */
+            }
+            if (!lv_ok) { SAY(" CH%u levels NOT measured", ch + 1u); ok = false; continue; }
+            if (set_th) {
+                if (set_thresholds(ch, lv.th_lo, lv.th_hi)) SAY(" CH%u %u..%u", ch + 1u, lv.th_lo, lv.th_hi);
+                else { SAY(" CH%u thresholds NOT set", ch + 1u); ok = false; continue; }
+            }
         }
         if (!bus_setup_line_can(line) || (!all && bus_setup.found[ch] != BUS_WIRE_UNKNOWN)) continue;
         fpga_bus_probe_t pr;
@@ -64,7 +74,7 @@ bool bus_auto(bool all, char *msg, size_t n)
     if (bus_setup.found[0] != BUS_WIRE_UNKNOWN && bus_setup.found[0] == bus_setup.found[1] &&
         bus_setup_line_can(bus_setup.line[0]) && bus_setup_line_can(bus_setup.line[1]))
         SAY(" (both on %s?)", wire_name(bus_setup.found[0]));
-    if (found_changed) {                       /* the decoder follows the wire found (bus_setup_cfg) */
+    if (found_changed || levels_new) {         /* the decoder follows the wire found and the levels (bus_setup_cfg) */
         model_touch(PG_BUS);
         if (!model_bus_apply()) ok = false;
     }

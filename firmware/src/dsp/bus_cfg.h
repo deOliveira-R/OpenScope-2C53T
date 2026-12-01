@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "fpga_bus_regs.h"
+#include "fpga_can_regs.h"
 
 typedef enum {
     BUS_PROTO_UART = 1,   /* one UART on converter ch */
@@ -39,6 +40,10 @@ typedef struct {
                                  keeps its reset, 512); what triggers it (REG_WAVE_TRIG) is the driver's */
     uint8_t      wave_sh;
     uint16_t     wave_pre;
+    bool         diff;        /* CAN: the decoder on CAN-H minus CAN-L (a core with FPGA_CAN_CAP2_DIFF; ch / inv are then
+                                 not the decoder's), thresholds dth_lo..dth_hi on the difference code (can_deep.h) */
+    bool         diff_h_b;    /* ... CAN-H on converter B */
+    uint8_t      dth_lo, dth_hi;
 } bus_cfg_t;
 
 typedef struct { uint8_t reg, val; } bus_regw_t;
@@ -89,6 +94,13 @@ unsigned bus_cfg_match_regs(const bus_match_t *m, bus_regw_t *out);
 /* The writes for c into out[] (BUS_CFG_REGS_MAX at most); the count, or 0 with *why set when the core cannot do it
  * (a rate the timer cannot hold, a CAN rate with no whole time quantum, ...). */
 unsigned bus_cfg_regs(const bus_cfg_t *c, bus_regw_t *out, const char **why);
+
+/* The differential front end's registers (a core with FPGA_CAN_CAP2_DIFF only: the driver asks): REG_DIFF_CFG, on or
+ * off, and with it on the two thresholds. The count. */
+#define BUS_CFG_DIFF_REGS_MAX  3u
+#define BUS_CAN_DIFF_GLITCH_CLKS 1u   /* the two converters sample half a clock apart, so a common-mode step is a one-clock
+                                         spike of the difference (can_pkg.sv): a new level must hold one clock more */
+unsigned bus_cfg_diff_regs(const bus_cfg_t *c, bus_regw_t out[BUS_CFG_DIFF_REGS_MAX]);
 
 /* round(num / den), halves to even (as the bench's Python does) */
 uint64_t bus_cfg_div_round(uint64_t num, uint64_t den);

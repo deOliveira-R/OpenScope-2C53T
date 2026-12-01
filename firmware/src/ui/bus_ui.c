@@ -652,7 +652,7 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         if (w) fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
         return;
     }
-    bus_wave_levels(w, w->dec_ch, work->lv);
+    bus_wave_dec_levels(w, work->lv);
     const int ci = chosen_frame(w);
     can_frame_t f;
     const bool placed = ci >= 0 && can_bits_on_wave(w, work->lv, &w->rec[ci], w->rate, &f, &work->bits, &work->place);

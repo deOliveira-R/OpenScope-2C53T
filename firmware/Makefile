@@ -98,6 +98,7 @@ C_SOURCES += src/dsp/bus_setup.c
 C_SOURCES += src/dsp/can_catalog.c
 C_SOURCES += src/dsp/bus_level.c
 C_SOURCES += src/dsp/bus_wave.c
+C_SOURCES += src/dsp/can_deep.c
 C_SOURCES += src/dsp/can_bits.c
 C_SOURCES += src/ui/bus_auto.c
 C_SOURCES += src/ui/bus_trig_screen.c
@@ -225,7 +226,7 @@ C_INCLUDES_M1 = -Isrc/model
 C_SOURCES += src/model/model_persist_v5.c
 M3_PERSIST_SRCS  = src/model/model_persist_v5.c src/model/model.c src/model/props_scope.c \
                    src/model/props_gen.c src/model/props_meter.c src/model/props_sys.c src/model/props_bus.c \
-                   src/model/model_session.c src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_catalog.c
+                   src/model/model_session.c src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_catalog.c src/dsp/can_deep.c src/dsp/bus_level.c
 M3_PERSIST_LINK  = src/ui/scope_measure.c src/ui/scope_cursor.c src/ui/key_model.c \
                    src/ui/osc_menu_model.c
 M3_CONFIG_PERSIST_EXTRA = $(M3_PERSIST_SRCS) $(M3_PERSIST_LINK)
@@ -1034,7 +1035,7 @@ test-units-c2-negative: tests/test_units_c2_negative.c $(UNITS_C2_NEG_HDRS) | $(
 # defaults and instruments, on the real pure modules with fake hardware ops.
 MODEL_SRCS      = src/model/model.c src/model/props_scope.c src/model/props_gen.c \
                   src/model/props_meter.c src/model/props_sys.c src/model/props_bus.c src/model/model_session.c \
-                  src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_catalog.c
+                  src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_catalog.c src/dsp/can_deep.c src/dsp/bus_level.c
 MODEL_TEST_LINK = src/ui/scope_state.c src/ui/scope_roll.c src/ui/scope_cal.c src/ui/scope_timebase.c \
                   src/ui/scope_measure.c src/ui/scope_cursor.c src/ui/meas_select.c src/ui/theme.c \
                   src/ui/key_model.c src/ui/osc_menu_model.c \
@@ -1703,27 +1704,35 @@ test-bus-cfg: $(BUILD_DIR)/test_bus_cfg
 	$(BUILD_DIR)/test_bus_cfg
 
 # A bus line's levels and thresholds from a capture (dsp/bus_level.c), the bus core's identity (dsp/bus_ident.h).
-$(BUILD_DIR)/test_bus_level: tests/test_bus_level.c src/dsp/bus_level.c src/dsp/bus_level.h src/dsp/bus_ident.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_bus_level: tests/test_bus_level.c src/dsp/bus_level.c src/dsp/bus_level.h src/dsp/bus_ident.h src/drivers/fpga_bus_regs.h src/drivers/fpga_can_regs.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_level.c -o $@
 
 .PHONY: test-bus-level
 test-bus-level: $(BUILD_DIR)/test_bus_level
 	$(BUILD_DIR)/test_bus_level
 
+# The CAN core's deep capture read back: status, level log times, edge windows, differential thresholds (dsp/can_deep.c).
+$(BUILD_DIR)/test_can_deep: tests/test_can_deep.c src/dsp/can_deep.c src/dsp/can_deep.h src/dsp/bus_level.c src/dsp/bus_level.h src/drivers/fpga_can_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+
+.PHONY: test-can-deep
+test-can-deep: $(BUILD_DIR)/test_can_deep
+	$(BUILD_DIR)/test_can_deep
+
 # A held waveform of the bus core: its samples in time, the levels the front end makes of them (dsp/bus_wave.c).
 $(BUILD_DIR)/test_bus_wave: tests/test_bus_wave.c src/dsp/bus_wave.c src/dsp/bus_wave.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_wave.c -o $@
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_wave.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
 
 # A CAN frame's bits rebuilt from its record and placed on the line (dsp/can_bits.c), against the bus core bench's
 # own CAN builders (tests/can_bits_fixture.h, made by fpga/bus/bench/c_bits_fixture.py), and on a waveform from the
 # unit (tests/bus_wave_unit_fixture.h).
 $(BUILD_DIR)/test_can_bits: tests/test_can_bits.c tests/can_bits_fixture.h tests/bus_wave_unit_fixture.h src/dsp/can_bits.c src/dsp/can_bits.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/can_catalog.c src/dsp/bus_wave.c -o $@
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/can_catalog.c src/dsp/bus_wave.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
 
 # ... and on the bus core's own records of CAN frames that broke (tests/can_err_fixture.h, made by
 # fpga/bus/bench/c_err_fixture.py): the bits agree up to the break, the error marked at its bit.
 $(BUILD_DIR)/test_can_err: tests/test_can_err.c tests/can_err_fixture.h src/dsp/can_bits.c src/dsp/can_bits.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/can_catalog.c src/dsp/bus_wave.c -o $@
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/can_catalog.c src/dsp/bus_wave.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
 
 .PHONY: test-can-err
 test-can-err: $(BUILD_DIR)/test_can_err
@@ -1739,7 +1748,7 @@ test-bus-wave: $(BUILD_DIR)/test_bus_wave
 
 # What each probe is on -> the bus decoder (dsp/bus_setup.c: the Bus instrument's bus.* values).
 $(BUILD_DIR)/test_bus_setup: tests/test_bus_setup.c src/dsp/bus_setup.c src/dsp/bus_setup.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_setup.c src/dsp/bus_cfg.c -o $@
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
 
 .PHONY: test-bus-setup
 test-bus-setup: $(BUILD_DIR)/test_bus_setup
@@ -1748,7 +1757,7 @@ test-bus-setup: $(BUILD_DIR)/test_bus_setup
 # The CAN catalog (dsp/can_catalog.c: every ID as it comes, the trigger's steps) and the CAN match the bus.* values
 # ask for (dsp/bus_setup.c, dsp/bus_cfg.c).
 $(BUILD_DIR)/test_can_catalog: tests/test_can_catalog.c tests/bus_rec_fixture.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_setup.c src/dsp/bus_setup.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_catalog.c src/dsp/bus_setup.c src/dsp/bus_cfg.c -o $@
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_catalog.c src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
 
 .PHONY: test-can-catalog
 test-can-catalog: $(BUILD_DIR)/test_can_catalog

@@ -2,6 +2,7 @@
  * OpenScope 2C53T - a held waveform of the bus core: see bus_wave.h.
  */
 #include "bus_wave.h"
+#include "can_deep.h"     /* can_deep_dcode: the differential front end's code */
 
 int64_t bus_wave_time(const bus_wave_t *w, int32_t k)
 {
@@ -61,5 +62,19 @@ void bus_wave_levels(const bus_wave_t *w, unsigned c, uint8_t out[BUS_WAVE_N])
         if (x >= hi) lv = 1u;
         else if (x < lo) lv = 0u;
         out[k] = (uint8_t)(lv ^ inv);
+    }
+}
+
+void bus_wave_dec_levels(const bus_wave_t *w, uint8_t out[BUS_WAVE_N])
+{
+    if (!w->diff) { bus_wave_levels(w, w->dec_ch, out); return; }
+    /* the difference's front end (can_pkg.sv): DCODE high = dominant with CAN-H on A, low with CAN-H on B */
+    const uint8_t dom_high = w->diff_h_b ? 0u : 1u;
+    uint8_t above = (uint8_t)(can_deep_dcode(w->code[0][0], w->code[1][0]) >= (uint8_t)((w->dth_lo + w->dth_hi + 1u) / 2u));
+    for (uint32_t k = 0; k < BUS_WAVE_N; k++) {
+        const uint8_t d = can_deep_dcode(w->code[0][k], w->code[1][k]);
+        if (d >= w->dth_hi) above = 1u;
+        else if (d < w->dth_lo) above = 0u;
+        out[k] = (uint8_t)(above ^ dom_high);        /* dominant = 0 */
     }
 }

@@ -456,6 +456,8 @@ static bool op_bus_apply(void)
     if (!fpga_bus_attached()) { model_hw_deferred("stored: Bus not in"); return true; }
     const char *why = "";
     if (!bus_setup.run) return fpga_bus_stop(&why);
+    /* the two probes' codes subtract (the differential front end) only on the same range and probe factor */
+    bus_setup.same_scale = prop_get(P(CH1_VDIV)) == prop_get(P(CH2_VDIV)) && prop_get(P(CH1_PROBE)) == prop_get(P(CH2_PROBE));
     bus_cfg_t c;
     if (!bus_setup_cfg(&bus_setup, &c, &why)) return fpga_bus_stop(&why);   /* the setter's note says why */
     return fpga_bus_configure(&c, bus_setup.th_lo, bus_setup.th_hi, &why);

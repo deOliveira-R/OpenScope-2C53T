@@ -22,12 +22,17 @@ bus_level_t bus_level_from_hist(const uint16_t hist[256])
         if (d >= BUS_LEVEL_MIN_SWING && hist[c] >= BUS_LEVEL_MIN_SAMPLES && (b == 256u || hist[c] > hist[b])) b = c;
     }
     if (b == 256u) return r;
-    const unsigned lo = a < b ? a : b, hi = a < b ? b : a, swing = hi - lo;
+    bus_level_thresholds((uint8_t)a, (uint8_t)b, &r.th_lo, &r.th_hi);
+    r.idle = (uint8_t)a; r.other = (uint8_t)b; r.ok = true;
+    return r;
+}
+
+void bus_level_thresholds(uint8_t l1, uint8_t l2, uint8_t *th_lo, uint8_t *th_hi)
+{
+    const unsigned lo = l1 < l2 ? l1 : l2, hi = l1 < l2 ? l2 : l1, swing = hi - lo;
     unsigned h = swing / BUS_LEVEL_HYST_DIV;
     if (h < BUS_LEVEL_HYST_MIN) h = BUS_LEVEL_HYST_MIN;
     const unsigned mid2 = lo + hi;                              /* twice the middle */
-    r.th_lo = (uint8_t)((mid2 - h) / 2u);
-    r.th_hi = (uint8_t)((mid2 + h + 1u) / 2u);
-    r.idle = (uint8_t)a; r.other = (uint8_t)b; r.ok = true;
-    return r;
+    *th_lo = (uint8_t)((mid2 - h) / 2u);
+    *th_hi = (uint8_t)((mid2 + h + 1u) / 2u);
 }

@@ -251,17 +251,21 @@ bb_restore_pins:
                                                     ((fpga_cfg_status() >> GOWIN_STATUS_DONE_BIT) & 1u) != 0u);
         /* Ask our core which build it is (op E2; the E-range is never sent to
          * a design that is not ours). A core older than D5 answers zeros. */
-        for (unsigned i = 0; i < CORE_IDENT_REPLY_LEN; i++) fboot.core_ident[i] = 0u;
+        for (unsigned i = 0; i < FPGA_IDENT_READ_LEN; i++) fboot.core_ident[i] = 0u;
         if (acq_design_ours) {
             SPI3_CS_ASSERT();
             fboot.core_ident[0] = spi3_xfer(FPGA_CORE_OP_IDENT);
             for (unsigned i = 1; i < CORE_IDENT_REPLY_LEN; i++)
                 fboot.core_ident[i] = spi3_xfer(0xFF);
+            /* a bus core's family extension: asked of a bus core only (the capture core's reply ends at nine) */
+            if (fboot.core_ident[FPGA_BUS_ID_I_MAGIC1] == FPGA_BUS_ID_MAGIC1)
+                for (unsigned i = CORE_IDENT_REPLY_LEN; i < FPGA_IDENT_READ_LEN; i++)
+                    fboot.core_ident[i] = spi3_xfer(0xFF);
             SPI3_CS_DEASSERT();
         }
         {   /* only our core, identified and complete, is acquired from; our bus core is the bus driver's */
-            uint8_t r[CORE_IDENT_REPLY_LEN];
-            for (unsigned i = 0; i < CORE_IDENT_REPLY_LEN; i++) r[i] = fboot.core_ident[i];
+            uint8_t r[FPGA_IDENT_READ_LEN];
+            for (unsigned i = 0; i < FPGA_IDENT_READ_LEN; i++) r[i] = fboot.core_ident[i];
             const bool capture = core_ident_usable(acq_design_ours, r);
             acq_core_ok_set(capture);
             core_kind = capture ? FPGA_CORE_CAPTURE

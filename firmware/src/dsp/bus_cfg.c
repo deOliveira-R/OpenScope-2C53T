@@ -153,3 +153,17 @@ unsigned bus_cfg_regs(const bus_cfg_t *c, bus_regw_t *out, const char **why)
 #undef W
     return n;
 }
+
+unsigned bus_cfg_diff_regs(const bus_cfg_t *c, bus_regw_t out[BUS_CFG_DIFF_REGS_MAX])
+{
+    const bool on = c->proto == BUS_PROTO_CAN && c->diff;
+    unsigned n = 0;
+    if (on) {                                        /* the thresholds before the switch */
+        out[n++] = (bus_regw_t){ FPGA_CAN_REG_DTH_HI, c->dth_hi };
+        out[n++] = (bus_regw_t){ FPGA_CAN_REG_DTH_LO, c->dth_lo };
+    }
+    out[n++] = (bus_regw_t){ FPGA_CAN_REG_DIFF_CFG,
+                             on ? (uint8_t)((1u << FPGA_CAN_DIFF_ON) | (c->diff_h_b ? 1u << FPGA_CAN_DIFF_H_ON_B : 0u) |
+                                       (BUS_CAN_DIFF_GLITCH_CLKS << FPGA_CAN_DIFF_GLITCH)) : 0u };
+    return n;
+}

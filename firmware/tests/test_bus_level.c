@@ -55,27 +55,37 @@ int main(void)
     CHECK(!bus_level_find(buf, N, 0).ok);
 
     /* identity: what the bus core sent on the unit (2026-11-30) */
-    const uint8_t b0[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB0, 0x3F, 0x0A, 0x89 };
+    const uint8_t b0[BUS_IDENT_EXT_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB0, 0x3F, 0x0A, 0x89 };
     bus_ident_t id = bus_ident_parse(b0);
     CHECK(id.valid && id.tag == 0xB0 && id.depth_log2 == 10);      /* build B0: before the CAN match */
     CHECK(id.caps == (FPGA_BUS_CAPS & ~(FPGA_BUS_CAP_CAN_MATCH | FPGA_BUS_CAP_WAVE_PRE_NWHOLE)) &&
           !(id.caps & FPGA_BUS_CAP_CAN_MATCH));
     /* build B1 (the CAN match and the waveform's time), on the unit the same day */
-    const uint8_t b1[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB1, 0x7F, 0x0A, 0xC8 };
+    const uint8_t b1[BUS_IDENT_EXT_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB1, 0x7F, 0x0A, 0xC8 };
     id = bus_ident_parse(b1);
     CHECK(id.valid && id.tag == 0xB1u && id.caps == (FPGA_BUS_CAPS & ~FPGA_BUS_CAP_WAVE_PRE_NWHOLE) && id.depth_log2 == 10);
     /* build B2 (a CAN record's whole data bytes, the trigger position) and B3 (a CAN record's last byte the error flag
      * may hold, in the same record format): every capability (the bench's identity reads) */
-    const uint8_t b2[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB2, 0xFF, 0x0A, 0x4B };
+    const uint8_t b2[BUS_IDENT_EXT_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB2, 0xFF, 0x0A, 0x4B };
     id = bus_ident_parse(b2);
     CHECK(id.valid && id.tag == 0xB2u && id.caps == FPGA_BUS_CAPS && id.depth_log2 == 10);
-    const uint8_t b3[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB3, 0xFF, 0x0A, 0x4A };
+    const uint8_t b3[BUS_IDENT_EXT_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB3, 0xFF, 0x0A, 0x4A };
     id = bus_ident_parse(b3);
     CHECK(id.valid && id.tag == 0xB3u && id.tag == FPGA_BUS_TAG && id.caps == FPGA_BUS_CAPS && id.depth_log2 == 10);
+    CHECK(id.family == FPGA_CAN_ID_FAM_BUS && id.caps2 == 0u);   /* zeros past byte 8: no extension, the bus family */
+    /* the CAN core (C1): the bus core's nine bytes with its own tag and CAPS, then family, CAPS2 and their check */
+    uint8_t c1[BUS_IDENT_EXT_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, FPGA_CAN_CAN_TAG, 0xF0, 0x0A, 0x37,
+                                      FPGA_CAN_ID_FAM_CAN, FPGA_CAN_CAPS2_CAN,
+                                      FPGA_CAN_ID_FAM_CAN ^ FPGA_CAN_CAPS2_CAN ^ FPGA_CAN_ID_XCHECK_SEED };
+    id = bus_ident_parse(c1);
+    CHECK(id.valid && id.tag == FPGA_CAN_CAN_TAG && id.family == FPGA_CAN_ID_FAM_CAN && id.caps2 == FPGA_CAN_CAPS2_CAN);
+    c1[FPGA_CAN_ID_I_XCHECK] ^= 0x01u;                           /* a wrong extension check: the bus family */
+    id = bus_ident_parse(c1);
+    CHECK(id.valid && id.family == FPGA_CAN_ID_FAM_BUS && id.caps2 == 0u);
     /* the capture core's reply (core D6): not the bus core */
-    const uint8_t d6[BUS_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD6, 0x1F, 0x0A, 0xDE };
+    const uint8_t d6[BUS_IDENT_EXT_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD6, 0x1F, 0x0A, 0xDE };
     CHECK(!bus_ident_parse(d6).valid);
-    uint8_t x[BUS_IDENT_REPLY_LEN];
+    uint8_t x[BUS_IDENT_EXT_LEN] = { 0 };
     for (unsigned i = 0; i < BUS_IDENT_REPLY_LEN; i++)            /* one wrong bit anywhere: refused */
         for (unsigned bit = 0; bit < 8; bit++) {
             memcpy(x, b0, sizeof x); x[i] ^= (uint8_t)(1u << bit);

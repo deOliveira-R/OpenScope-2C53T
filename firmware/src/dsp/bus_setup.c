@@ -4,6 +4,7 @@
 #include "bus_setup.h"
 #include <string.h>
 #include "can_catalog.h"     /* CAN_KEY_*: the key is the match word's {IDE, id} */
+#include "can_deep.h"        /* can_deep_diff_thresholds: the differential front end's thresholds */
 
 /* The built-in defaults, once: the live values start on them, bus_setup_defaults() hands them out. */
 #define BUS_SETUP_INIT {                                                                                   \
@@ -83,6 +84,16 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
         c->proto = BUS_PROTO_CAN;
         c->ch = (uint8_t)(l >= 0 ? l : h);
         c->inv = l < 0;
+        /* Both wires, measured, on the same scale: the differential front end (CAN-H minus CAN-L, as a transceiver
+         * decides), which a common-mode step of both wires does not move; a core without it decodes as above. */
+        const unsigned both = (1u << BUS_PROBES) - 1u;
+        if (l >= 0 && h >= 0 && (s->levels_known & both) == both && s->same_scale) {
+            const unsigned a = 0u, b = 1u;           /* converter A = probe 0, B = probe 1 */
+            const can_diff_levels_t lv = { s->level_idle[a], s->level_other[a], s->level_idle[b], s->level_other[b],
+                                           h == (int)b };
+            c->diff = can_deep_diff_thresholds(&lv, &c->dth_lo, &c->dth_hi);
+            c->diff_h_b = lv.h_on_b;
+        }
         break;
     }
     case FAM_UART:
