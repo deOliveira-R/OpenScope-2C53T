@@ -13,8 +13,10 @@
 // the frame: its record goes out with what was received and the field it failed in, and the decoder waits for 11
 // recessive bits. The SOF timestamp and the data go to the record memory (rec_ram: one BSRAM shared with nothing
 // else) as they come: word CAN_RAM_TS = timestamp low half (high half in the next word), then the data from
-// CAN_RAM_DATA on, two bytes per word, the earlier byte high; for an odd count the last byte is the low byte of
-// the last word (its high byte is undefined). A standard
+// CAN_RAM_DATA on, two bytes per word, the earlier byte high. Every byte is written as it completes: the first of a
+// word lands in the word's low byte (the high byte then holds bits of the word before), and the second rewrites the
+// whole word. So whatever count of whole bytes a frame stops at (nwhole), those bytes are in the memory: an odd
+// count's last byte is the low byte of its word, as for a frame whose DLC is odd. A standard
 // frame's 11 identifier bits are id[10:0]; the bits above are not cleared. Fault confinement (TEC/REC, error passive, bus off) is not here: a node that
 // never transmits does not need it.
 `default_nettype none
@@ -36,6 +38,7 @@ module can_rx (
   output logic       rtr,
   output logic [3:0] dlc,
   output logic [3:0] nbytes,       // data bytes in the record: 0 for RTR, DLC above 8 counts as 8
+  output logic [3:0] nwhole,       // ... of those, the ones received whole (bus_pkg CAN_W2_NWHOLE)
   output logic       f_stuff, f_crc, f_form, f_ack,
   output bus_pkg::can_field_e field,   // where the frame ended (CF_EOF when complete)
   // data bits for can_match, registered (one clock after the sample point): d_take (one clock) gives d_bit, and
@@ -134,7 +137,8 @@ module can_rx (
   logic        f_end = 1'b0, crc_on = 1'b0, idle_ok = 1'b0, run_full = 1'b0;
   logic [6:0]  dbits_last = 7'd0, f_last, f_last_r = 7'd0;
   logic [15:0] dsh = 16'd0;                            // data bits of the current word
-  logic        d_we = 1'b0, dw_now = 1'b0;           // dw_now: a data bit at this sample point ends a word
+  logic        d_we = 1'b0, dw_now = 1'b0;           // dw_now: a data bit at this sample point ends a byte
+  logic        byte_end = 1'b0;                       // ... the bit within the field is a byte's last (any field)
   logic [3:0]  d_wa = 4'd0;
   logic [15:0] d_wd = 16'd0;
   wire  [14:0] crc_n = {crc[13:0], 1'b0} ^ ((bit_v ^ crc[14]) ? bus_pkg::CAN_CRC_POLY : 15'd0);
@@ -179,14 +183,15 @@ module can_rx (
   logic nodata1 = 1'b0;                                 // RTR (a 1 last DLC bit: data unless RTR)
   logic [bus_pkg::CAN_FIELDS-1:0] in_f = '0;   // fs one-hot, registered: the field's own update below tests
                                                        // one bit instead of decoding fs (still between sample points)
-  initial begin ev_sof = 1'b0; ev = 1'b0; ev_err = 1'b0; id = '0; ide = 1'b0; rtr = 1'b0; dlc = 4'd0; nbytes = 4'd0;
+  initial begin ev_sof = 1'b0; ev = 1'b0; ev_err = 1'b0; id = '0; ide = 1'b0; rtr = 1'b0; dlc = 4'd0; nbytes = 4'd0; nwhole = 4'd0;
                 f_stuff = 1'b0; f_crc = 1'b0; f_form = 1'b0; f_ack = 1'b0; field = bus_pkg::CF_WAIT; end
   always_ff @(posedge clk) begin
     // registered decisions (still between sample points)
     f_last_r   <= f_last;                              // (two stages: a bit is many clocks long)
     for (int f = 0; f < bus_pkg::CAN_FIELDS; f++) in_f[f] <= (fs == bus_pkg::can_field_e'(f));
     f_end      <= (fc == f_last_r);
-    dw_now     <= (fs == bus_pkg::CF_DATA) && ((fc[3:0] == 4'hF) || (fc == f_last_r));
+    byte_end   <= (fc[2:0] == 3'd7);
+    dw_now     <= (fs == bus_pkg::CF_DATA) && (fc[2:0] == 3'd7);
     crc_on     <= (fs >= bus_pkg::CF_ID_A) && (fs <= bus_pkg::CF_CRC);
     idle_ok    <= (rc == 4'(bus_pkg::CAN_IDLE_BITS - 1));
     run_full   <= (run == 3'(bus_pkg::CAN_STUFF_RUN - 1));
@@ -220,7 +225,7 @@ module can_rx (
         if (in_f[bus_pkg::CF_WAIT]) begin if (!bit_v) rc <= 4'd0; else if (!idle_ok) rc <= rc + 4'd1; end
         if (in_f[bus_pkg::CF_IDLE] && !bit_v) begin    // SOF (a 0 stepped into an all-zero CRC leaves it 0)
           fc <= 7'd0; crc <= 15'd0; st_on <= 1'b1; last <= 1'b0; run <= 3'd1;
-          ev_sof <= 1'b1; id <= '0; ide <= 1'b0; rtr <= 1'b0; dlc <= 4'd0;
+          ev_sof <= 1'b1; id <= '0; ide <= 1'b0; rtr <= 1'b0; dlc <= 4'd0; nwhole <= 4'd0;
           f_stuff <= 1'b0; f_crc <= 1'b0; f_form <= 1'b0; f_ack <= 1'b0;
         end
         if (in_f[bus_pkg::CF_ID_A] || in_f[bus_pkg::CF_ID_B]) id <= {id[27:0], bit_v};
@@ -229,6 +234,7 @@ module can_rx (
         if (in_f[bus_pkg::CF_RTR]) rtr <= bit_v;
         if (in_f[bus_pkg::CF_DLC]) dlc <= {dlc[2:0], bit_v};
         if (in_f[bus_pkg::CF_DATA]) dsh <= {dsh[14:0], bit_v};
+        if (in_f[bus_pkg::CF_DATA] && byte_end) nwhole <= nwhole + 4'd1;   // a data byte complete (not a stuff bit)
         if (in_f[bus_pkg::CF_CRC] && f_end) begin st_on <= 1'b0; f_crc <= (crc_n != 15'd0); end
         if (in_f[bus_pkg::CF_ACK]) f_ack <= bit_v;
         if (in_f[bus_pkg::CF_IFS] && !bit_v) rc <= 4'd0;   // overload frame: wait for idle

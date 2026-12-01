@@ -34,9 +34,12 @@ keeps the records in a ring (`bus read`, `bus stat`). No instrument or screen ye
   `FIFO_BLOCKS=2`). When the FIFO is full, records are dropped and counted; one `REC_LOST` record with the count
   goes out once it is half empty again.
 - Keeps a 1024-sample waveform of both converters, triggered by decoder events (a CAN match among them) or held on
-  request (ops 13, 14). Op E0 gives the time of its newest sample, so every sample has a time and a record's fields
+  request (ops 13, 14), with the trigger where `REG_WAVE_PRE` puts it. Op E0 gives the time of its newest sample, so every sample has a time and a record's fields
   can be placed on the trace.
 - Says what it is: op E2 returns 'O' 'B', the protocol version, the build tag, capability bits and the FIFO depth.
+- Since B2: a CAN record says how many of its data bytes came whole (`CAN_W2_NWHOLE`: fewer than the DLC's when the
+  frame broke in its data), and the waveform keeps a chosen number of samples before its trigger (`REG_WAVE_PRE`:
+  0..1020 in steps of 4, 512 at reset), both under `CAP_WAVE_PRE_NWHOLE`.
 
 The protocol is specified in the header of `rtl/bus_cmd.sv`; every number is in `rtl/bus_pkg.sv`.
 
@@ -77,9 +80,12 @@ The simulation models of the vendor cells are the capture core's (`../core/sim/c
     sh build.sh
 
 Tools as `../core/README.md` (nextpnr `deOliveira-R/nextpnr` `gw1n2-alusel` `52c8e5fb` with `--vopt ff_sel`, Apicula
-`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B1 (the CAN match): seed 16, the largest margin over seeds 1..32 (28 of them pass): clk 138.79 MHz against 125,
-SCLK 83.22 against 62.5; 1878 LUT4, 498 ALU, 1490 DFF, 3 of 4 block RAMs. `build/top.fs` has sha256
-`7b464101dea2cc39b45a46282153495f785d920173ff6e57ba4a1b30124f681f` (74,678-byte stream); a rebuild is bit-identical. The
+`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B2 (a CAN record's whole data bytes, the waveform's trigger position): seed 29 (build.sh's default), the largest
+margin over seeds 1..32: clk 141.42 MHz against 125, SCLK 81.05 against 62.5; 1923 LUT4, 514 ALU, 1518 DFF, 3 of 4
+block RAMs. `build/top.fs` has sha256 `f3b8bb588262726363a0d4af9759ae6c51256ff796614f17bd44e3c9257ab7e1`; a rebuild
+is bit-identical. 24 of 32 seeds pass, then 21 (136.02) and 14 (135.23); seed 16 (B1's) passes with 3.8 % (129.70);
+the failing seeds reach 112-121 MHz. (B1, the CAN match: seed 16 at 138.79 / 83.22, 1878 LUT4, 498 ALU, 1490 DFF, 28 of 32 seeds, sha256
+`7b464101dea2cc39b45a46282153495f785d920173ff6e57ba4a1b30124f681f`.) The
 build fails if either clock is missed. FIFO_BLOCKS=2: 10 of seeds 1..16 pass, the best seed 7 (132.01 MHz). (B0,
 before the match: 1606 LUT4, 31 of 32 seeds, seed 29 at 144.36 MHz.)
 
@@ -126,9 +132,7 @@ take before: it now takes a bus core once per load, `fpga_boot`'s `core_loads`).
 - A 5-baud address with bit 0 low gives no address record (see `bench/README.md`).
 - The minimum sample-tick shift and CAN prescaler are not enforced (CAN needs a time quantum of
   `CAN_TQ_MIN_CLKS` clocks or more).
-- Timing margin: 28 of 32 seeds since the CAN match (81 % of the LUTs); the failing seeds' worst paths are older ones
-  (can_rx's identifier register), crowded rather than new.
-- The match fires at the frame's end with 512 samples before it: a whole 8-byte frame at 500 kbit/s needs a sample
-  every 512 ns (4 a bit); a finer waveform shows the frame's end only. A deeper waveform (a CAN family core) is the way
-  to both.
-- The firmware does not drive the CAN match yet (its registers are in `fpga_bus_regs.h`).
+- The match fires at the frame's end: with `REG_WAVE_PRE` at 1008 samples a whole extended 8-byte frame at 500 kbit/s
+  fits at a sample every 512 ns (4 a bit; bench wave_can_match_pre_sh6); a finer waveform still shows only the frame's
+  end. A deeper waveform (a CAN family core) is the way to both.
+- Timing margin: 24 of 32 seeds pass for B2 (83 % of the LUTs); the shipped seed 29 has 13 %.

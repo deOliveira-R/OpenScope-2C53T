@@ -36,7 +36,8 @@ typedef struct {
     uint32_t key;                 /* {IDE, id}: CAN_KEY_IDE | id */
     bool     ide, rtr;
     uint8_t  dlc;                 /* as sent (0..15) */
-    uint8_t  ndata;               /* data bytes carried: the DLC's, none for a remote frame, fewer when it broke */
+    uint8_t  ndata;               /* data bytes received whole: the DLC's (8 at most), none for a remote frame, fewer
+                                   * when it broke in its data (FPGA_BUS_CAN_W2_NWHOLE; a core before B2 cannot tell) */
     uint8_t  data[FPGA_BUS_CAN_DATA_MAX];
     uint8_t  field;               /* where the frame ended: FPGA_BUS_CF_EOF when it was whole */
     uint8_t  errs;                /* bit k: error kind k (F_CAN_STUFF .. F_CAN_ACK) */

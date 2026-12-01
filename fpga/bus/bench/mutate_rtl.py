@@ -21,7 +21,7 @@ MUTATIONS = [
     ('lost_kept', 'rtl/rec_wr.sv', "if (lost_sel) begin lost_n <= 16'd0;", 'if (lost_sel) begin lost_n <= lost_n;', 'uart_overrun_recover',
      'uart_fifo_overflow'),
                  # the lost count not cleared after its REC_LOST went out: the next episode counts the earlier one too
-    ('wave_post_plus1', 'rtl/bus_pkg.sv', 'localparam int WAVE_POST_LAST = 510;', 'localparam int WAVE_POST_LAST = 511;', 'wave_rec_sh0', None),
+    ('wave_post_plus1', 'rtl/wave_cap.sv', 'post_last <= POST_OFS - pre_n;', "post_last <= POST_OFS - pre_n + 1'b1;", 'wave_rec_sh0', None),
                  # one more sample after the trigger: the trigger sample at 511, not 512
     ('wave_swapped', 'rtl/top.sv', '.DI({cha_q, chb_q})', '.DI({chb_q, cha_q})', 'wave_rec_sh3', None),
                  # the converters' bytes swapped (as before the fix): B sent first
@@ -29,10 +29,10 @@ MUTATIONS = [
                  # WTRIG_ERR's bit dropped: nothing holds the error case's capture (the record trigger, the control, still does)
     ('no_hysteresis', 'rtl/rec_wr.sv', "room <= (used < (AW+1)'(LOST_RESUME));", "room <= (used <= (AW+1)'(FIT_MAX));", 'uart_overrun_recover', None),
                  # losing ends as soon as one record fits (as before the fix): a REC_LOST per freed slot, no kept runs
-    ('wave_any_write', 'rtl/top.sv', '(reg_wr && (reg_addr == bus_pkg::REG_WAVE_TRIG || reg_addr == bus_pkg::REG_WAVE_SH))', 'reg_wr',
+    ('wave_any_write', 'rtl/top.sv', '(reg_wr && (reg_addr == bus_pkg::REG_WAVE_TRIG || reg_addr == bus_pkg::REG_WAVE_SH || reg_addr == bus_pkg::REG_WAVE_PRE))', 'reg_wr',
      'wave_write_keeps', 'wave_write_discards'),
                  # every register write restarts the capture (the behaviour before 2026-11-29): a held capture is dropped
-    ('wave_no_cfg', 'rtl/top.sv', '(reg_wr && (reg_addr == bus_pkg::REG_WAVE_TRIG || reg_addr == bus_pkg::REG_WAVE_SH))', "1'b0",
+    ('wave_no_cfg', 'rtl/top.sv', '(reg_wr && (reg_addr == bus_pkg::REG_WAVE_TRIG || reg_addr == bus_pkg::REG_WAVE_SH || reg_addr == bus_pkg::REG_WAVE_PRE))', "1'b0",
      'wave_write_discards', 'wave_write_keeps'),
                  # the waveform's own registers do not restart it: the held capture survives a new trigger mask
     ('wave_no_on', 'rtl/top.sv', ' || (en[bus_pkg::EN_WAVE] && !wave_on_d)', '', 'wave_write_discards', 'wave_write_keeps'),
@@ -86,6 +86,23 @@ MUTATIONS = [
     ('cm_commit_kept', 'rtl/can_match.sv', "else if (wr && addr >= bus_pkg::REG_CAN_M_ID) pend <= 1'b0;", '',
      'can_match_supersede', 'can_match_commit'),
                  # a pending commit survives a new filter's writes: a SOF among them takes a mix of the two
+    # the trigger position (bus_pkg REG_WAVE_PRE)
+    ('wave_post_fixed', 'rtl/wave_cap.sv', 'post_last <= POST_OFS - pre_n;', "post_last <= AW'(510);", 'wave_pre_low_sh3', 'wave_rec_sh0'),
+                 # the samples after the trigger fixed at 512 (as before B2): a low PRE's trigger lands at 512, not 4
+    ('wave_post_fixed_hi', 'rtl/wave_cap.sv', 'post_last <= POST_OFS - pre_n;', "post_last <= AW'(510);", 'wave_pre_high_sh0', 'wave_rec_sh0'),
+                 # ... and a high PRE's
+    ('wave_pre_no_restart', 'rtl/top.sv', ' || reg_addr == bus_pkg::REG_WAVE_PRE))', '))', 'wave_pre_write', 'wave_write_discards'),
+                 # a REG_WAVE_PRE write does not restart the capture: the held one survives it
+    ('wave_arm_by_pre', 'rtl/wave_cap.sv', 'arm_last  <= ~pre_n;', "arm_last  <= pre_n - 1'b1;", 'wave_force_pre_low', 'wave_force'),
+                 # op 14 waits PRE samples after arming instead of a whole ring since the restart: with a low PRE it holds
+                 # samples older than the restart (the default PRE of 512 gives the same count: the control passes)
+    # a CAN record's whole data bytes (bus_pkg CAN_W2_NWHOLE)
+    ('can_word_writes', 'rtl/can_rx.sv', "dw_now     <= (fs == bus_pkg::CF_DATA) && (fc[2:0] == 3'd7);",
+     "dw_now     <= (fs == bus_pkg::CF_DATA) && ((fc[3:0] == 4'hF) || (fc == f_last_r));", 'can_500k_stuff_bytes', 'can_500k_std'),
+                 # data written a word at a time (as B1): a frame that breaks after an odd count leaves its last byte out
+    ('can_nwhole_dlc', 'rtl/top.sv', 'can_w2[bus_pkg::CAN_W2_NWHOLE +: bus_pkg::CAN_W2_NWHOLE_W] = cn_nw;',
+     'can_w2[bus_pkg::CAN_W2_NWHOLE +: bus_pkg::CAN_W2_NWHOLE_W] = cn_nb;', 'can_500k_stuff_bytes', 'can_500k_std'),
+                 # the count taken from the DLC: a broken frame claims the bytes it never had
     ('block_stuck', 'rtl/top.sv', 'rsel <= rp[FAW-1];', "rsel <= 1'b0;", 'fifo2_dense_spi', None),
                  # FIFO_BLOCKS = 2: the read side always takes the first block's words
 ]

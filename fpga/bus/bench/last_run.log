@@ -1,4 +1,4 @@
-C decoders: firmware 7897f4bd
+C decoders: firmware 27e3e463
 wave_rec_sh3                   rtl UB  PASS      5 events, time within 0.011 bit
 wave_rec_sh3                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
 wave_rec_sh3                   wave 0  PASS      held, seam 559, A one tick apart all round
@@ -124,6 +124,53 @@ wave_force                     wave 1 B PASS      0 of 1024 samples differ from 
 wave_force                     wave 1 newer PASS      oldest sample 32823 clocks after the read before
 wave_force                     wave 1 order PASS      converter A sent first (bus_pkg: A first)
 wave_force                     wave 1 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_pre_0_sh3                 rtl UB  PASS      2 events, time within 0.005 bit
+wave_pre_0_sh3                 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_0_sh3                 wave 0  PASS      held, seam 644, A one tick apart all round
+wave_pre_0_sh3                 wave 0 B PASS      0 of 1024 samples differ from the line
+wave_pre_0_sh3                 wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_pre_0_sh3                 wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_pre_0_sh3                 wave 0 trigger PASS      sample 0 is 9 clocks after the rec reference (bound 3..10)
+wave_pre_low_sh3               rtl UB  PASS      2 events, time within 0.005 bit
+wave_pre_low_sh3               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_low_sh3               wave 0  PASS      held, seam 640, A one tick apart all round
+wave_pre_low_sh3               wave 0 B PASS      0 of 1024 samples differ from the line
+wave_pre_low_sh3               wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_pre_low_sh3               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_pre_low_sh3               wave 0 trigger PASS      sample 4 is 9 clocks after the rec reference (bound 3..10)
+wave_pre_high_sh0              rtl UB  PASS      2 events, time within 0.005 bit
+wave_pre_high_sh0              rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_high_sh0              wave 0  PASS      held, seam 33, A one tick apart all round
+wave_pre_high_sh0              wave 0 B PASS      0 of 1024 samples differ from the line
+wave_pre_high_sh0              wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_pre_high_sh0              wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_pre_high_sh0              wave 0 trigger PASS      sample 1020 is 3 clocks after the rec reference (bound 3..3)
+wave_can_match_pre_sh6         rtl CAN PASS      6 events, time within 0.000 clk
+wave_can_match_pre_sh6         rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_can_match_pre_sh6         wave 0  PASS      held, seam 988, A one tick apart all round
+wave_can_match_pre_sh6         wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_match_pre_sh6         wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_match_pre_sh6         wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_match_pre_sh6         wave 0 trigger PASS      sample 1008 is 240 clocks after the can_match reference (bound 182..245)
+wave_pre_write                 rtl UB  PASS      2 events, time within 0.010 bit
+wave_pre_write                 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_write                 wave 0  PASS      not held, seam bytes 0 0
+wave_pre_write                 wave 1  PASS      held, seam 89, A one tick apart all round
+wave_pre_write                 wave 1 B PASS      0 of 1024 samples differ from the line
+wave_pre_write                 wave 1 order PASS      converter A sent first (bus_pkg: A first)
+wave_pre_write                 wave 1 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_pre_write                 wave 1 trigger PASS      sample 64 is 3 clocks after the rec reference (bound 3..10)
+wave_force_pre_low             rtl UB  PASS      1 events, time within 0.005 bit
+wave_force_pre_low             rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_force_pre_low             wave 0  PASS      held (forced), seam 60, A one tick apart all round
+wave_force_pre_low             wave 0 B PASS      0 of 1024 samples differ from the line
+wave_force_pre_low             wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_force_pre_low             wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_force_pre_low             wave 1  PASS      held (forced), seam 60, A one tick apart all round
+wave_force_pre_low             wave 1 B PASS      0 of 1024 samples differ from the line
+wave_force_pre_low             wave 1 newer PASS      oldest sample 32825 clocks after the read before
+wave_force_pre_low             wave 1 order PASS      converter A sent first (bus_pkg: A first)
+wave_force_pre_low             wave 1 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_force_then_event          rtl UB  PASS      1 events, time within 0.010 bit
 wave_force_then_event          rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
 wave_force_then_event          wave 0  PASS      held, seam 559, A one tick apart all round
@@ -451,6 +498,9 @@ can_500k_crc_error             rtl ident PASS      depth 2^10 words (built for 2
 can_500k_form_error            c CAN   PASS      2 events, time within 0.000 bit
 can_500k_form_error            rtl CAN PASS      2 events, time within 0.000 clk
 can_500k_form_error            rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_stuff_bytes           c CAN   PASS      25 events, time within 0.000 bit
+can_500k_stuff_bytes           rtl CAN PASS      25 events, time within 0.000 clk
+can_500k_stuff_bytes           rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
 can_500k_eof_overload          c CAN   PASS      2 events, time within 0.000 bit
 can_500k_eof_overload          rtl CAN PASS      2 events, time within 0.000 clk
 can_500k_eof_overload          rtl ident PASS      depth 2^10 words (built for 2^10), check byte right

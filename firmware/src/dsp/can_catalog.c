@@ -7,14 +7,14 @@
 
 #define PAY_IDHI      0u          /* {IDE, RTR, 0, id[28:16]} */
 #define PAY_IDLO      1u          /* id[15:0] */
-#define PAY_DLC       2u          /* {DLC, 000, field, 0000} */
+#define PAY_W2        2u          /* {DLC, 00, has the count, field, whole bytes}: FPGA_BUS_CAN_W2_* */
 #define PAY_DATA      3u          /* data words, the earlier byte high */
 #define IDHI_IDE_BIT  15u
 #define IDHI_RTR_BIT  14u
 #define IDHI_ID_MASK  0x1FFFu
-#define DLC_SHIFT     12u
-#define FIELD_SHIFT   4u
+#define DLC_MASK      ((1u << FPGA_BUS_CAN_DLC_BITS) - 1u)
 #define FIELD_MASK    ((1u << FPGA_BUS_CAN_FIELD_W) - 1u)
+#define NWHOLE_MASK   ((1u << FPGA_BUS_CAN_W2_NWHOLE_W) - 1u)
 #define ERR_MASK      ((1u << CAN_ERR_KINDS) - 1u)    /* F_CAN_STUFF .. F_CAN_ACK are flags bits 0..3 */
 
 _Static_assert(FPGA_BUS_F_CAN_STUFF == 0u && FPGA_BUS_F_CAN_ACK == CAN_ERR_KINDS - 1u, "error kinds: flags bits 0..3");
@@ -27,8 +27,9 @@ bool can_frame_from_rec(const bus_rec_t *r, can_frame_t *f)
     f->ide = (hi >> IDHI_IDE_BIT) & 1u;
     f->rtr = (hi >> IDHI_RTR_BIT) & 1u;
     f->key = (f->ide ? CAN_KEY_IDE : 0u) | ((uint32_t)(hi & IDHI_ID_MASK) << 16) | r->pay[PAY_IDLO];
-    f->dlc = (uint8_t)(r->pay[PAY_DLC] >> DLC_SHIFT);
-    f->field = (uint8_t)((r->pay[PAY_DLC] >> FIELD_SHIFT) & FIELD_MASK);
+    const uint16_t w2 = r->pay[PAY_W2];
+    f->dlc = (uint8_t)((w2 >> FPGA_BUS_CAN_W2_DLC) & DLC_MASK);
+    f->field = (uint8_t)((w2 >> FPGA_BUS_CAN_W2_FIELD) & FIELD_MASK);
     f->errs = r->flags & ERR_MASK;
     f->matched = (r->flags >> FPGA_BUS_F_CAN_MATCH) & 1u;
     /* the IDE bit and the whole ID are in once the frame is past them: ID_B for an extended frame, IDE for a
@@ -36,9 +37,16 @@ bool can_frame_from_rec(const bus_rec_t *r, can_frame_t *f)
     f->id_whole = f->field > (f->ide ? FPGA_BUS_CF_ID_B : FPGA_BUS_CF_IDE);
     /* the CRC checked: past the CRC field without a CRC error (an ACK or a form error after it leaves the ID good) */
     f->id_sure = f->id_whole && f->field > FPGA_BUS_CF_CRC && !(f->errs & (1u << FPGA_BUS_F_CAN_CRC));
+    /* the bytes received whole, as the record says (bus_pkg CAN_W2_NWHOLE: fewer than the DLC's when the frame broke
+     * in its data; the words after them are an earlier frame's). A record without the count (a core before B2) has
+     * only the DLC: then every byte the DLC names, as that core wrote them. */
     unsigned nd = f->rtr ? 0u : (f->dlc > FPGA_BUS_CAN_DATA_MAX ? FPGA_BUS_CAN_DATA_MAX : f->dlc);
+    if ((w2 >> FPGA_BUS_CAN_W2_HAS_NWHOLE) & 1u) {
+        const unsigned whole = (w2 >> FPGA_BUS_CAN_W2_NWHOLE) & NWHOLE_MASK;
+        if (whole < nd) nd = whole;
+    }
     const unsigned carried = 2u * (unsigned)(r->npay - PAY_DATA);
-    if (carried < nd) nd = carried;                        /* broke in the data field */
+    if (carried < nd) nd = carried;                        /* never past the record's own words */
     f->ndata = (uint8_t)nd;
     /* two bytes a word, the earlier high; an odd last byte is its word's low byte (can_rx.sv) */
     for (unsigned i = 0; i < nd; i++) {

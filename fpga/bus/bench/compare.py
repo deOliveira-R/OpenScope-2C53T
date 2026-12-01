@@ -178,6 +178,12 @@ def match(truth, got, keys, tkey_truth, tkey_got, tol_ps, unit_ps):
 CAN_RTL_SOF_LATE_CLKS = 9
 CAN_C_START_TOL_SAMPLES = 2
 
+def can_bytes(words, n):
+    """a CAN record's first n data bytes: two a word, the earlier high; an odd n's last byte is its word's low byte"""
+    data = []
+    for j, w in enumerate(words): data += [w & 0xFF] if (n % 2 and j == (n - 1) // 2) else [w >> 8, w & 0xFF]
+    return data[:n]
+
 def can(meta, recs, cfr):
     out = {}
     truth = meta['truth']
@@ -186,18 +192,22 @@ def can(meta, recs, cfr):
     for r in recs:
         if r.get('typ') != K['REC_CAN']: continue
         p = r['pay']
-        dlc = p[2] >> 12
+        dlc = (p[2] >> K['CAN_W2_DLC']) & 0xF
         nd = 0 if (p[0] >> 14) & 1 else min(dlc, 8)
-        data = []                                     # two bytes a word, earlier high; an odd last byte is low
-        for j, w in enumerate(p[3:]): data += [w & 0xFF] if (nd % 2 and j == (nd - 1) // 2) else [w >> 8, w & 0xFF]
+        nwhole = (p[2] >> K['CAN_W2_NWHOLE']) & ((1 << K['CAN_W2_NWHOLE_W']) - 1)
         got.append(dict(ext=p[0] >> 15, rtr=(p[0] >> 14) & 1, id=((p[0] & 0x1FFF) << 16) | p[1], dlc=dlc,
-                        data=data[:nd], field=(p[2] >> 4) & 0x1F, t_ps=r['t_ps'], ovr=r['ovr'],
+                        data=can_bytes(p[3:], nd), nwhole=nwhole, data_rx=can_bytes(p[3:], nwhole),
+                        has_nwhole=(p[2] >> K['CAN_W2_HAS_NWHOLE']) & 1,
+                        field=(p[2] >> K['CAN_W2_FIELD']) & ((1 << K['CAN_FIELD_W']) - 1), t_ps=r['t_ps'], ovr=r['ovr'],
                         stuff=bit(r['flags'], 'F_CAN_STUFF'), crc=bit(r['flags'], 'F_CAN_CRC'),
                         form=bit(r['flags'], 'F_CAN_FORM'), nak=bit(r['flags'], 'F_CAN_ACK'), match=bit(r['flags'], 'F_CAN_MATCH')))
     clk_ps = NS_PER_CLK * 1000
     late = CAN_RTL_SOF_LATE_CLKS * clk_ps
-    tr = [dict(t, t_late_ps=t['t_ps'] + late) for t in truth]                    # the expected record time
-    out['rtl CAN'] = match_sets(tr, got, ['stuff', 'crc', 'form', 'nak', 'match'], 't_late_ps', 't_ps', ((1 << meta['sh']) + 1) * clk_ps, clk_ps, 'clk')
+    # the expected record time; every record carries its whole-byte count (bus_pkg CAN_W2_NWHOLE), and its first
+    # bytes are the ones the line carried whole, broken frames included
+    tr = [dict(t, t_late_ps=t['t_ps'] + late, nwhole=len(t['data_rx']), has_nwhole=1) for t in truth]
+    out['rtl CAN'] = match_sets(tr, got, ['stuff', 'crc', 'form', 'nak', 'match', 'nwhole', 'data_rx', 'has_nwhole'], 't_late_ps', 't_ps',
+                                ((1 << meta['sh']) + 1) * clk_ps, clk_ps, 'clk')
     if cfr is None: return out
     ts_ps = 1e12 / meta['sample_hz']
     cg = [dict(ext=int(bool(f['flags'] & 0x20)), rtr=int(bool(f['flags'] & 0x40)), id=f['id'], data=f['data'],
@@ -386,7 +396,6 @@ def reads(meta, rd):
         detail += '; %d crossed word %d (the second block), %d the wrap; %d records straddle a block boundary' % (blk, half, wrap, straddle)
     return ok, detail
 
-WAVE_TRIG_INDEX = K['WAVE_PRE_LAST'] + 1     # the trigger sample's place in a held capture (512 before it)
 PS_PER_CLK = NS_PER_CLK * 1000
 
 def wave_reads(path):
@@ -404,7 +413,8 @@ def wave(meta, recs, path, ts0):
     """every op 13 read against what the case says it must find: the seam's held and forced flags; for a held capture,
     converter A (the timestamp >> sh, tb_bench +ts_on_a) one tick apart all round the ring from the seam (ring order,
     no sample lost), A sent first (bus_pkg), converter B the bus line at each sample's time, and the trigger sample at
-    WAVE_TRIG_INDEX: its time against the trigger event's (the record's timestamp)"""
+    pair number PRE (bus_pkg REG_WAVE_PRE: the case's, or the read's after a write): its time against the trigger event's
+    (the record's timestamp)"""
     w = meta['wave']; sh = w['sh']; out = {}
     reads, forces = wave_reads(path)
     if len(reads) != len(w['reads']): return {'wave reads': (False, '%d op 13 reads, the case has %d' % (len(reads), len(w['reads'])))}
@@ -424,6 +434,7 @@ def wave(meta, recs, path, ts0):
         out[leg + ' order'] = (a_hi, 'converter A sent %s (bus_pkg: A first)' % ('first' if a_hi else 'second'))
         a = [x if a_hi else y for x, y in ring]; b = [y if a_hi else x for x, y in ring]
         trig = want.get('trig')
+        trig_index = want['pre'] << K['WAVE_PRE_STEP_SH'] if 'pre' in want else w['pre']   # the trigger sample's place
         if trig:                                   # absolute sample ticks: anchored on the trigger event's record
             kind, idx = trig
             t_ev = meta['truth'][idx]['t_ps']
@@ -436,7 +447,7 @@ def wave(meta, recs, path, ts0):
             else:
                 rec = min((r for r in recs if r.get('typ') in srcs), key=lambda r: abs(r['t_ps'] - t_ev))
                 ref = ts0 + round(rec['t_ps'] / PS_PER_CLK)
-            anchor = WAVE_TRIG_INDEX
+            anchor = trig_index
         else:                                      # ... or on the read: the newest sample, the last tick before it
             ref = g['ts']; anchor = len(a) - 1
         lag = WAVE_TRIG_LAG_CLKS[trig[0]] if trig else 0   # unwrapped about the expected sample: A's 8 bits span 256 ticks
@@ -456,10 +467,10 @@ def wave(meta, recs, path, ts0):
             bad += b[k] != (w['hi'] if lv else w['lo'])
         out[leg + ' B'] = (bad == 0, '%d of %d samples differ from the line' % (bad, len(b)))
         if trig:
-            d = (ticks[WAVE_TRIG_INDEX] << sh) - ref
+            d = (ticks[trig_index] << sh) - ref
             lo_ = WAVE_TRIG_LAG_CLKS[kind]          # + the wait for the next tick: 0 .. 2^sh - 1 clocks
             out[leg + ' trigger'] = (lo_ <= d < lo_ + (1 << sh), 'sample %d is %d clocks after the %s reference (bound %d..%d)' %
-                                     (WAVE_TRIG_INDEX, d, kind, lo_, lo_ + (1 << sh) - 1))
+                                     (trig_index, d, kind, lo_, lo_ + (1 << sh) - 1))
         if g.get('wts') is not None:               # E0's time of the newest sample (bus_pkg ST_I_WTS)
             d = g['wts'] - (ticks[-1] << sh)
             out[leg + ' time'] = (d == WAVE_WTS_LAG_CLKS, 'E0 time %d clocks after the newest sample\'s (exactly %d)' %

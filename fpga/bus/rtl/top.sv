@@ -7,7 +7,8 @@
 //                 bus_sync ══ crossing ══ bus_cmd ── spi_slave ── MCU                  (read side of both: SCLK)
 `default_nettype none
 module top #(
-  parameter logic [7:0] TAG = 8'hB1,                   // B1: the CAN match trigger and the waveform's time
+  parameter logic [7:0] TAG = 8'hB2,                   // B2: a CAN record's whole data bytes (B1: the CAN match trigger
+                                                       // and the waveform's time)
   parameter int FIFO_BLOCKS = 1,                       // 1: 1024 words, 2: 2048 words
   parameter logic [7:0] INC = 8'hFF                    // a 0 at EN_x builds without that decoder (a smaller design)
 ) (
@@ -86,14 +87,14 @@ module top #(
     .ev(ic_ev), .ev_stop(ic_stop), .data(ic_d), .ack(ic_ack), .f_start(ic_st), .f_rstart(ic_rs),
     .f_addr(ic_ad));
   wire cn_sof, cn_ev, cn_err, cn_ide, cn_rtr, cn_fs, cn_fc, cn_ff, cn_fa;
-  wire [28:0] cn_id; wire [3:0] cn_dlc, cn_nb; bus_pkg::can_field_e cn_field;
+  wire [28:0] cn_id; wire [3:0] cn_dlc, cn_nb, cn_nw; bus_pkg::can_field_e cn_field;
   wire cn_we; wire [3:0] cn_wa, cn_ra; wire [15:0] cn_wd, cn_rd;
   wire cn_dtake, cn_dbit, cn_dend; wire [5:0] cn_didx; wire cn_mev, cn_match;
   can_rx u_can (.clk(clk), .en_in(en[bus_pkg::EN_CAN]), .sen_in(sen), .rx(can_in), .ts(ts),
     .brp(cfg.ua_bit[bus_pkg::CAN_T_BRP +: bus_pkg::CAN_T_BRP_W]), .tseg1(cfg.ua_bit[bus_pkg::CAN_T_TSEG1 +: 4]),
     .tseg2(cfg.ua_bit[bus_pkg::CAN_T_TSEG2 +: 3]), .sjw(cfg.ua_bit[bus_pkg::CAN_T_SJW +: 2]),
     .ev_sof(cn_sof), .ev(cn_ev), .ev_err(cn_err), .id(cn_id), .ide(cn_ide), .rtr(cn_rtr), .dlc(cn_dlc),
-    .nbytes(cn_nb), .f_stuff(cn_fs), .f_crc(cn_fc), .f_form(cn_ff), .f_ack(cn_fa),
+    .nbytes(cn_nb), .nwhole(cn_nw), .f_stuff(cn_fs), .f_crc(cn_fc), .f_form(cn_ff), .f_ack(cn_fa),
     .field(cn_field), .d_take(cn_dtake), .d_bit(cn_dbit), .d_byte_end(cn_dend), .d_idx(cn_didx), .ram_we(cn_we), .ram_wa(cn_wa), .ram_wd(cn_wd));
   // the CAN match (bus_pkg REG_CAN_M_*): the CAN record goes out with it, CAN_M_LAT clocks after the frame's end
   can_match u_cm (.clk(clk), .wr(reg_wr), .addr(reg_addr), .data(reg_data), .en_can(en[bus_pkg::EN_CAN]),
@@ -106,6 +107,14 @@ module top #(
   logic [NS-1:0] r_ev; logic [NS*4-1:0] r_typ, r_len; logic [NS*7-1:0] r_fl;
   logic [NS*PM*16-1:0] r_pay;
   wire [3:0] can_dw = (cn_nb + 4'd1) >> 1;             // data words: two bytes each
+  logic [15:0] can_w2;                                  // CAN record word 2 (bus_pkg CAN_W2_*)
+  always_comb begin
+    can_w2 = '0;
+    can_w2[bus_pkg::CAN_W2_NWHOLE +: bus_pkg::CAN_W2_NWHOLE_W] = cn_nw;
+    can_w2[bus_pkg::CAN_W2_FIELD +: bus_pkg::CAN_FIELD_W] = cn_field;
+    can_w2[bus_pkg::CAN_W2_HAS_NWHOLE] = 1'b1;
+    can_w2[bus_pkg::CAN_W2_DLC +: 4] = cn_dlc;
+  end
   always_comb begin
     r_ev = '0; r_typ = '0; r_len = '0; r_fl = '0; r_pay = '0;
     r_ev[S_CAN] = cn_mev; r_typ[4*S_CAN +: 4] = bus_pkg::REC_CAN; r_len[4*S_CAN +: 4] = bus_pkg::LEN_CAN_BASE + can_dw;
@@ -113,7 +122,7 @@ module top #(
     r_fl[7*S_CAN + bus_pkg::F_CAN_FORM] = cn_ff;  r_fl[7*S_CAN + bus_pkg::F_CAN_ACK] = cn_fa;
     r_fl[7*S_CAN + bus_pkg::F_CAN_MATCH] = cn_match;
     // words 3-5 here; the timestamp and the data words come from the CAN record memory (rec_wr RAM_SRC)
-    r_pay[16*PM*S_CAN +: 48] = {cn_dlc, 3'd0, cn_field, 4'd0, cn_id[15:0], cn_ide, cn_rtr, 1'b0, cn_id[28:16]};
+    r_pay[16*PM*S_CAN +: 48] = {can_w2, cn_id[15:0], cn_ide, cn_rtr, 1'b0, cn_id[28:16]};
     r_ev[S_SPI] = sp_ev; r_typ[4*S_SPI +: 4] = sp_end ? bus_pkg::REC_SPI_END : bus_pkg::REC_SPI_WORD;
     r_len[4*S_SPI +: 4] = sp_end ? bus_pkg::LEN_SPI_END : bus_pkg::LEN_SPI_WORD;
     r_fl[7*S_SPI + bus_pkg::F_SPI_FIRST] = sp_first; r_fl[7*S_SPI + bus_pkg::F_SPI_PART] = sp_part;
@@ -155,10 +164,10 @@ module top #(
   logic wave_on_d = 1'b0, wave_new = 1'b0;
   always_ff @(posedge clk) begin
     wave_on_d <= en[bus_pkg::EN_WAVE];
-    wave_new  <= (reg_wr && (reg_addr == bus_pkg::REG_WAVE_TRIG || reg_addr == bus_pkg::REG_WAVE_SH))
+    wave_new  <= (reg_wr && (reg_addr == bus_pkg::REG_WAVE_TRIG || reg_addr == bus_pkg::REG_WAVE_SH || reg_addr == bus_pkg::REG_WAVE_PRE))
                  || (en[bus_pkg::EN_WAVE] && !wave_on_d);
   end
-  wave_cap u_wave (.clk(clk), .tick(wtick), .fire(wtrig), .restart(rearm_ev || wave_new || rst), .force_ev(force_ev),
+  wave_cap u_wave (.clk(clk), .tick(wtick), .fire(wtrig), .restart(rearm_ev || wave_new || rst), .force_ev(force_ev), .pre(cfg.wave_pre),
                    .we(wwe), .wp(wwp), .st(wst), .forced(wforced));
   // the newest sample's time (bus_pkg ST_I_WTS): still once held. Taken whole in one clock: the high half the low half
   // goes with is ts_hi + ts_cy (ts_hi takes the carry one clock late, so {ts_hi, ts_lo} is 65536 low as ts_lo wraps)

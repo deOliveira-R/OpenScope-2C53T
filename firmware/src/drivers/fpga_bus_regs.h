@@ -4,7 +4,7 @@
 #ifndef FPGA_BUS_REGS_H
 #define FPGA_BUS_REGS_H
 
-#define FPGA_BUS_TAG                 0xB1u   /* the build this header was made with */
+#define FPGA_BUS_TAG                 0xB2u   /* the build this header was made with */
 
 /* opcodes (first byte of a frame) */
 #define FPGA_BUS_OP_REG_WR          0x10u    /* 10 aa vv  write register aa (REG_*) with vv */
@@ -52,15 +52,18 @@
 #define FPGA_BUS_CAP_CAN            0x10u
 #define FPGA_BUS_CAP_WAVE           0x20u
 #define FPGA_BUS_CAP_CAN_MATCH      0x40u    /* the CAN match trigger (REG_CAN_M_*) and the waveform's time (E0) */
-#define FPGA_BUS_CAPS               0x7Fu
+#define FPGA_BUS_CAP_WAVE_PRE_NWHOLE 0x80u   /* B2: the trigger position (REG_WAVE_PRE), CAN whole bytes (CAN_W2_NWHOLE) */
+#define FPGA_BUS_CAPS               0xFFu
 
 /* clock and geometry */
 #define FPGA_BUS_CLK_HZ             125000000u /* 25 MHz reference x 5, as the capture core */
 #define FPGA_BUS_LOCK_OK_CYCLES     255u     /* clkgen: PLL locked this long before anything runs */
 #define FPGA_BUS_TS_W               32u      /* timestamp: 125 MHz cycles, wraps after 34 s (the MCU extends it) */
 #define FPGA_BUS_WAVE_AW            10u      /* waveform: 1024 sample pairs */
-#define FPGA_BUS_WAVE_PRE_LAST      511u     /* 512 samples before the trigger */
-#define FPGA_BUS_WAVE_POST_LAST     510u     /* 512 from the trigger on */
+#define FPGA_BUS_WAVE_PRE_STEP_SH   2u       /* REG_WAVE_PRE counts samples before the trigger in steps of 2^this (4) */
+#define FPGA_BUS_RST_WAVE_PRE       0x80u    /* REG_WAVE_PRE's reset: 512 samples before the trigger, 512 from it on */
+#define FPGA_BUS_WAVE_PRE_LAST      511u     /* reset PRE: 512 before the trigger */
+#define FPGA_BUS_WAVE_POST_LAST     510u     /* ... 512 from it on */
 #define FPGA_BUS_KL_T_W             8u       /* K-line wake-up times: wake ticks, saturating */
 #define FPGA_BUS_KL_TICK_SH         17u
 #define FPGA_BUS_KL_WMIN            19u      /* 20 ms: a shorter low is a data bit, not a wake-up (10400 baud: < 1 ms) */
@@ -96,6 +99,7 @@
 #define FPGA_BUS_REG_CAN_CFG        0x20u    /* bit 0: CAN on B */
 #define FPGA_BUS_REG_WAVE_TRIG      0x25u    /* WTRIG_* mask: which decoder events trigger the waveform */
 #define FPGA_BUS_REG_WAVE_SH        0x26u    /* bits 3:0: one waveform sample per 2^n clocks (125 MS/s .. 3.8 kS/s) */
+#define FPGA_BUS_REG_WAVE_PRE       0x24u    /* n: samples kept before the trigger, PRE = n * 2^WAVE_PRE_STEP_SH */
 #define FPGA_BUS_EN_UA              0u
 #define FPGA_BUS_EN_UB              1u
 #define FPGA_BUS_EN_KL              2u
@@ -147,7 +151,12 @@
 #define FPGA_BUS_REC_SPI_END        0x06u    /* no payload: the idle gap ended a frame */
 #define FPGA_BUS_REC_I2C_BYTE       0x07u    /* payload: {0000000, ack, data} */
 #define FPGA_BUS_REC_I2C_STOP       0x08u
-#define FPGA_BUS_REC_CAN            0x09u    /* payload: {IDE, RTR, 0, id[28:16]}, id[15:0], {DLC, 000, field, 0000}, */
+#define FPGA_BUS_REC_CAN            0x09u    /* payload: {IDE, RTR, 0, id[28:16]}, id[15:0], word 2 (CAN_W2_*), */
+#define FPGA_BUS_CAN_W2_NWHOLE      0u       /* bits 3:0: data bytes received whole (0..CAN_DATA_MAX) */
+#define FPGA_BUS_CAN_W2_NWHOLE_W    4u
+#define FPGA_BUS_CAN_W2_FIELD       4u       /* bits 8:4: the field the frame ended in (can_field_e; CF_EOF when complete) */
+#define FPGA_BUS_CAN_W2_HAS_NWHOLE  9u       /* bit 9: 1, the record carries CAN_W2_NWHOLE */
+#define FPGA_BUS_CAN_W2_DLC         12u      /* bits 15:12: the DLC as received */
 #define FPGA_BUS_REC_LOST           0x0Fu    /* payload: records dropped since the last one of these */
 #define FPGA_BUS_REC_HDR_W          3u       /* header + timestamp */
 #define FPGA_BUS_LEN_UART           0x04u

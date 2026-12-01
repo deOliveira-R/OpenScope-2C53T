@@ -408,12 +408,12 @@ def can_truth_match(m, tr):
     if m['kinds'] and not any(f for j, f in enumerate(fl) if (m['kinds'] >> j) & 1): return 0
     return 1
 
-def rx_bits(sent):
-    """bits a receiver keeps from a stuffed sequence (stuff bits dropped)"""
-    kept, run, last, skip = 0, 0, None, False
+def rx_kept(sent):
+    """the bits a receiver keeps from a stuffed sequence, in order (stuff bits dropped)"""
+    kept, run, last, skip = [], 0, None, False
     for x in sent:
         if skip: skip = False; last = x; run = 1; continue
-        kept += 1
+        kept.append(x)
         run = run + 1 if x == last else 1; last = x
         if run == 5: skip = True
     return kept
@@ -453,8 +453,10 @@ def can_case(name, rate, frames, sh=0, rate_err=0.0, chan='A', inv=False, ifs_bi
             sent = seq[:cut] + [0] * 6                          # the stuff error: the 6th equal bit in a row (SOF on)
             j = next(k for k in range(cut, len(sent)) if len(set(sent[k - 5:k + 1])) == 1)
             tr.update(stuff=1, cmp=['ext', 'rtr', 'id'], t_err_ps=t_sof + j * bt)   # the start of that bit
-            whole = max(0, rx_bits(sent[:j]) - (len(raw) - 8 * nd)) // 8          # data bytes whole before it
-            tr['data_rx'] = tr['data'][:min(whole, nd)]
+            # the data bytes whole before it, as the line had them: the error flag's first dominant bits can be the
+            # last bits of a byte, which then differs from the one meant
+            bits = rx_kept(sent[:j])[len(raw) - 8 * nd:]                        # after SOF .. DLC
+            tr['data_rx'] = [int(''.join(map(str, bits[8 * k:8 * k + 8])), 2) for k in range(min(len(bits) // 8, nd))]
         else:
             for x in seq: put(x)
             if f == 'form':
@@ -832,15 +834,22 @@ def with_ops(c, ops):
     c['stim'] = out
     return c
 
-def wave_case(c, sh, trig, reads, ops):
+def wave_pre_samples(n):
+    """REG_WAVE_PRE n -> the samples kept before the trigger (bus_pkg): the trigger sample's place in a held capture"""
+    return n << K['WAVE_PRE_STEP_SH']
+
+def wave_case(c, sh, trig, reads, ops, pre=None):
     """c: a case on converter B; sh: REG_WAVE_SH; trig: WTRIG_* names; reads: what each op 13 must find, in order:
-    dict(held, forced, trig=(kind, truth index) or None, after_prev=True: every sample newer than the previous read);
-    ops: (t_ps, OP_READ | OP_FORCE | 1, reg, value)"""
+    dict(held, forced, trig=(kind, truth index) or None, after_prev=True: every sample newer than the previous read,
+    pre=n: REG_WAVE_PRE was written n before it); ops: (t_ps, OP_READ | OP_FORCE | 1, reg, value); pre: REG_WAVE_PRE
+    (None: not written, its reset)"""
     mask = sum(1 << K[t] for t in trig)
     en = next(v for k, r, v, _ in c['regs'] if r == K['REG_EN']) | (1 << K['EN_WAVE'])
-    c['regs'] = [x for x in c['regs'] if x[1] != K['REG_EN']] + [reg('REG_WAVE_TRIG', mask), reg('REG_WAVE_SH', sh), reg('REG_EN', en)]
+    c['regs'] = ([x for x in c['regs'] if x[1] != K['REG_EN']] + [reg('REG_WAVE_TRIG', mask), reg('REG_WAVE_SH', sh)]
+                 + ([reg('REG_WAVE_PRE', pre)] if pre is not None else []) + [reg('REG_EN', en)])
     lines, _ = stim_lines(c['stim'])
-    c.update(wave=dict(sh=sh, trig=trig, reads=reads, line_b=lines[1], hi=HI, lo=LO), rtl_only=True)
+    c.update(wave=dict(sh=sh, trig=trig, reads=reads, line_b=lines[1], hi=HI, lo=LO,
+                       pre=wave_pre_samples(K['RST_WAVE_PRE'] if pre is None else pre)), rtl_only=True)
     return with_ops(c, ops)
 
 def wave_rec():
@@ -862,27 +871,36 @@ def wave_rec():
 WAVE_READ_AFTER_PS = 40_000_000              # a read this long after the trigger event: its 512 later samples are in
                                               # (shift 3: 33 us; shift 4: 66 us, read later)
 
-def wave_uart_trig(name, sh, trig, kind, data, bad=None, parity=None):
+WAVE_AFTER_MARGIN = 1.25                     # a read after the samples from the trigger on, with this much to spare
+
+def wave_read_after(sh, pre=None):
+    """how long after the trigger event a read finds its capture held: WAVE_READ_AFTER_PS as before (512 samples from
+    the trigger on), or longer when REG_WAVE_PRE leaves more than that after it"""
+    post = WAVE_SAMPLES - wave_pre_samples(K['RST_WAVE_PRE'] if pre is None else pre)
+    return max(WAVE_READ_AFTER_PS * max(1, (1 << sh) // 8), WAVE_AFTER_MARGIN * (post << sh) * 1e12 / K['CLK_HZ'])
+
+def wave_uart_trig(name, sh, trig, kind, data, bad=None, parity=None, pre=None):
     """one byte's capture: WTRIG_REC (every byte records) or WTRIG_ERR (the faulty byte only)"""
     c = uart_case(name, 57600, data, chan='B', gap_bits=30, parity=parity, faults=bad or {})
     i = min(bad) if bad else 0
-    after = WAVE_READ_AFTER_PS * max(1, (1 << sh) // 8)
-    return wave_case(c, sh, [trig], [dict(held=True, forced=False, trig=(kind, i))], [(c['truth'][i]['t_ps'] + after, OP_READ, 0, 0)])
+    return wave_case(c, sh, [trig], [dict(held=True, forced=False, trig=(kind, i))],
+                     [(c['truth'][i]['t_ps'] + wave_read_after(sh, pre), OP_READ, 0, 0)], pre=pre)
 
-def wave_can_trig(name, sh, trig, kind, frames, i, match=None):
+def wave_can_trig(name, sh, trig, kind, frames, i, match=None, pre=None):
     c = can_case(name, 500000, frames, chan='B', match=match)
     t = c['truth'][i]; t_ref = t['t_ps'] if kind == 'can_sof' else t['t_ev_ps']
-    after = WAVE_READ_AFTER_PS * max(1, (1 << sh) // 8)
-    return wave_case(c, sh, [trig], [dict(held=True, forced=False, trig=(kind, i))], [(t_ref + after, OP_READ, 0, 0)])
+    return wave_case(c, sh, [trig], [dict(held=True, forced=False, trig=(kind, i))], [(t_ref + wave_read_after(sh, pre), OP_READ, 0, 0)],
+                     pre=pre)
 
-def wave_force():
+def wave_force(name='wave_force', pre=None):
     """mask 0: op 14 after the ring is full holds it at once; op 14 inside a new capture's first 1024 samples holds it
-    only when all of them are newer than the restart (the read before it re-armed): its oldest is after that read"""
-    c = uart_case('wave_force', 57600, b'\x5a', chan='B')
+    only when all of them are newer than the restart (the read before it re-armed): its oldest is after that read
+    (whatever REG_WAVE_PRE: pre)"""
+    c = uart_case(name, 57600, b'\x5a', chan='B')
     t0 = 200e6; rd = WAVE_READ_PS
     ops = [(t0, OP_FORCE, 0, 0), (t0 + 5e6, OP_READ, 0, 0), (t0 + 5e6 + rd + 8e6, OP_FORCE, 0, 0), (t0 + 5e6 + rd + 70e6, OP_READ, 0, 0)]
     c['stim'][-1] = (4, c['stim'][-1][1] + round(2 * rd), 0, 0)
-    return wave_case(c, 3, [], [dict(held=True, forced=True), dict(held=True, forced=True, after_prev=True)], ops)
+    return wave_case(c, 3, [], [dict(held=True, forced=True), dict(held=True, forced=True, after_prev=True)], ops, pre=pre)
 
 def wave_force_then_event():
     """op 14 in a capture's first 512 samples, then a byte before the force could hold: the trigger wins (not forced)"""
@@ -917,6 +935,17 @@ def wave_write_keeps():
            (tr[0]['t_ps'] + a + 3e6, 1, K['REG_EN'], 1 << K['EN_WAVE']), (tr[0]['t_ps'] + a + 4e6, 1, K['REG_EN'], en),
            (tr[1]['t_ps'] + a, OP_READ, 0, 0)]
     return wave_case(c, 3, ['WTRIG_REC'], [dict(held=True, forced=False, trig=('rec', 0))], ops)
+
+WAVE_PRE_NEW = 16                             # wave_pre_write: REG_WAVE_PRE written while a capture is held (64 samples)
+
+def wave_pre_write():
+    """REG_WAVE_PRE written while a capture is held and unread restarts it (bus_pkg REG_WAVE_PRE): the read finds
+    nothing held; the next byte holds a capture with the new trigger position"""
+    c = uart_case('wave_pre_write', 115200, b'\x5a\x3c', chan='B', gap_bits=WAVE_GAP_BITS)
+    tr = c['truth']; a = WAVE_READ_AFTER_PS
+    ops = [(tr[0]['t_ps'] + a, 1, K['REG_WAVE_PRE'], WAVE_PRE_NEW), (tr[0]['t_ps'] + a + 5e6, OP_READ, 0, 0),
+           (tr[1]['t_ps'] + wave_read_after(3, WAVE_PRE_NEW), OP_READ, 0, 0)]
+    return wave_case(c, 3, ['WTRIG_REC'], [dict(held=False), dict(held=True, forced=False, trig=('rec', 1), pre=WAVE_PRE_NEW)], ops)
 
 WAVE_READ_PS = 262_500_000                    # an op 13 read: 2051 bytes at 62.5 MHz SPI
 
@@ -959,6 +988,34 @@ def can_match_clean():
     f = match_filter(id=0x400, idm=0x700, clean=True)
     return can_case('can_match_clean', 500000, [fr(0x410, 2), fr(0x411, 2, fault='nak'), fr(0x412, 8, fault='stuff'),
                                                  fr(0x413, 3), fr(0x513, 3)], match=f)
+
+# can_500k_stuff_bytes: where each frame breaks (gen.can_case stuff_at: stuffed bit index from the SOF; the error flag's
+# zeros then run until the sixth equal bit), with the data bytes the receiver has whole there (the truth works them
+# out from the line; listed here to say what each frame is for). D_BREAK has no runs of 5 equal bits in its data.
+D_BREAK = [0x5A, 0xA5, 0x3C, 0xC3, 0x69, 0x96, 0x1E, 0xE1]
+D_BEFORE = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]   # the whole frame before each break: other bytes to go stale
+STD_BREAKS = [16,      # in the DLC: none
+              25,      # 1 byte, its low bits the error flag's (0x58, not 0x5A)
+              40,      # 3, the third the flag's (0x38)
+              46,      # 3, as sent
+              55,      # 5, the fifth the flag's (0x60)
+              76,      # 7, as sent
+              82]      # 8, the last the flag's: the frame breaks in its last data bit's run
+EXT_BREAKS = [34,      # in the DLC: none
+              43,      # 1, the flag's (0x50)
+              61,      # 3, as sent
+              94]      # 7, as sent
+
+def can_500k_stuff_bytes():
+    """frames that break inside their data after 0..8 whole bytes, standard and extended, each after a whole frame
+    whose bytes differ, and one that breaks in its CRC: the record's whole-byte count and those bytes (bus_pkg
+    CAN_W2_NWHOLE) against the bytes the line carried"""
+    frames = []
+    for ext, base, cuts in ((False, 0x2AA, STD_BREAKS), (True, 0x0AAAAAAA, EXT_BREAKS)):
+        for k, cut in enumerate(cuts):
+            frames += [fr(base + 2 * k, 8, D_BEFORE, ext=ext), fr(base + 2 * k + 1, 8, D_BREAK, ext=ext, fault='stuff', stuff_at=cut)]
+    frames += [fr(0x123, 8, D_BEFORE), fr(0x124, 5, D_BREAK, fault='stuff'), fr(0x125, 1, D_BEFORE)]   # in the CRC: all 5
+    return can_case('can_500k_stuff_bytes', 500000, frames)
 
 CAN_COMMIT_AFTER_BITS = 40       # the staging writes and the commit go this far into a frame (well inside it: the
                                  # writes land within LAND_TOL_PS, 5 bits at 500 kbit/s)
@@ -1030,6 +1087,17 @@ CASES = {
     'can_match_commit': can_match_commit,
     'can_match_supersede': can_match_supersede,
     'wave_force': wave_force,
+    # the trigger position (REG_WAVE_PRE): none before it, a few, nearly all; a CAN match with the whole frame before it
+    # (1008 samples of 512 ns, 252 bits: an extended 8-byte frame with its stuff bits; the three frames before it fill
+    # the ring first, as a trigger is taken only once PRE samples are in)
+    'wave_pre_0_sh3': lambda: wave_uart_trig('wave_pre_0_sh3', 3, 'WTRIG_REC', 'rec', b'\x5a\x96', pre=0),
+    'wave_pre_low_sh3': lambda: wave_uart_trig('wave_pre_low_sh3', 3, 'WTRIG_REC', 'rec', b'\x5a\x96', pre=1),
+    'wave_pre_high_sh0': lambda: wave_uart_trig('wave_pre_high_sh0', 0, 'WTRIG_REC', 'rec', b'\x5a\x96', pre=255),
+    'wave_can_match_pre_sh6': lambda: wave_can_trig('wave_can_match_pre_sh6', 6, 'WTRIG_CAN_MATCH', 'can_match',
+                                                    [fr(0x10, 8), fr(0x11, 8), fr(0x12, 8), fr(0x18DAF110, 8, ext=True), fr(0x13, 8), fr(0x14, 8)], 3,
+                                                    match=match_filter(id=0x18DAF110 | (1 << K['CAN_MW_IDE']), idm=MW_ID_EXT), pre=252),
+    'wave_pre_write': wave_pre_write,
+    'wave_force_pre_low': lambda: wave_force('wave_force_pre_low', pre=1),
     'wave_force_then_event': wave_force_then_event,
     'wave_write_discards': wave_write_discards,
     'wave_write_keeps': wave_write_keeps,
@@ -1080,6 +1148,7 @@ CASES = {
     'can_500k_stuff_error': lambda: can_case('can_500k_stuff_error', 500000, [rframe(dlc=8), rframe(dlc=8, fault='stuff'), rframe(dlc=3)]),
     'can_500k_crc_error': lambda: can_case('can_500k_crc_error', 500000, [rframe(dlc=4, fault='crc'), rframe(dlc=1)]),
     'can_500k_form_error': lambda: can_case('can_500k_form_error', 500000, [rframe(dlc=5, fault='form'), rframe(dlc=2)]),
+    'can_500k_stuff_bytes': can_500k_stuff_bytes,
     'can_500k_eof_overload': lambda: can_case('can_500k_eof_overload', 500000, [rframe(dlc=6, fault='overload'), rframe(dlc=2)]),
     'i2c_100k_write': lambda: i2c_case('i2c_100k_write', 100000, [i2c_write(0x50, list(rbytes(6)))]),
     'i2c_400k_read_rstart': lambda: i2c_case('i2c_400k_read_rstart', 400000, [i2c_read_reg(0x68, 0x3B, 6), i2c_write(0x68, [0x6B, 0x00])]),

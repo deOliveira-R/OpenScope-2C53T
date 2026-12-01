@@ -14,6 +14,7 @@ module bus_regs (
     cfg.th_hi_b = bus_pkg::RST_TH_HI; cfg.th_lo_b = bus_pkg::RST_TH_LO;
     cfg.ua_bit = bus_pkg::RST_UART_BIT; cfg.ub_bit = bus_pkg::RST_UART_BIT;
     cfg.wave_sh = bus_pkg::RST_WAVE_SH;
+    cfg.wave_pre = bus_pkg::RST_WAVE_PRE;
   end
   always_ff @(posedge clk) if (wr) case (addr)
     bus_pkg::REG_EN:         cfg.en <= data;
@@ -35,6 +36,7 @@ module bus_regs (
     bus_pkg::REG_CAN_CFG:    cfg.can_b <= data[0];
     bus_pkg::REG_WAVE_TRIG:  cfg.wave_trig <= data[bus_pkg::WTRIG_W-1:0];
     bus_pkg::REG_WAVE_SH:    cfg.wave_sh <= data[3:0];
+    bus_pkg::REG_WAVE_PRE:   cfg.wave_pre <= data;
     default: ;
   endcase
 endmodule

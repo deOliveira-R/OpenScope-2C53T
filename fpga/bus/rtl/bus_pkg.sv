@@ -54,15 +54,20 @@ package bus_pkg;
   localparam logic [7:0] CAP_CAN   = 8'h10;
   localparam logic [7:0] CAP_WAVE  = 8'h20;
   localparam logic [7:0] CAP_CAN_MATCH = 8'h40;   // the CAN match trigger (REG_CAN_M_*) and the waveform's time (E0)
-  localparam logic [7:0] CAPS = CAP_UART | CAP_KLINE | CAP_SPI | CAP_I2C | CAP_CAN | CAP_WAVE | CAP_CAN_MATCH;
+  localparam logic [7:0] CAP_WAVE_PRE_NWHOLE = 8'h80;   // B2: the trigger position (REG_WAVE_PRE), CAN whole bytes (CAN_W2_NWHOLE)
+  // (the last spare bit, so one for both of B2's additions; a CAN record also says itself that it has the count)
+  localparam logic [7:0] CAPS = CAP_UART | CAP_KLINE | CAP_SPI | CAP_I2C | CAP_CAN | CAP_WAVE | CAP_CAN_MATCH | CAP_WAVE_PRE_NWHOLE;
 
   // ---- clock and geometry
   localparam int CLK_HZ = 125000000;            // 25 MHz reference x 5, as the capture core
   localparam int LOCK_OK_CYCLES = 255;          // clkgen: PLL locked this long before anything runs
   localparam int TS_W = 32;                     // timestamp: 125 MHz cycles, wraps after 34 s (the MCU extends it)
   localparam int WAVE_AW = 10;                  // waveform: 1024 sample pairs
-  localparam int WAVE_PRE_LAST = 511;           // 512 samples before the trigger
-  localparam int WAVE_POST_LAST = 510;          // 512 from the trigger on
+  localparam int WAVE_PRE_STEP_SH = 2;          // REG_WAVE_PRE counts samples before the trigger in steps of 2^this (4)
+  localparam logic [7:0] RST_WAVE_PRE = 8'd128; // REG_WAVE_PRE's reset: 512 samples before the trigger, 512 from it on
+  // at the reset PRE (and in every build before B2): the last of the samples before the trigger, and of those after it
+  localparam int WAVE_PRE_LAST = 32'(RST_WAVE_PRE) * (1 << WAVE_PRE_STEP_SH) - 1;   // reset PRE: 512 before the trigger
+  localparam int WAVE_POST_LAST = (1 << WAVE_AW) - 32'(RST_WAVE_PRE) * (1 << WAVE_PRE_STEP_SH) - 2;   // ... 512 from it on
   localparam int KL_T_W = 8;                    // K-line wake-up times: wake ticks, saturating
   // K-line wake-up timing: the tick is the timestamp's bit KL_TICK_SH falling: 2^17 / 125 MHz = 1.049 ms (the
   // patterns are absolute times, so the tick does not follow the sample tick). Windows in those ticks; a measured
@@ -114,9 +119,17 @@ package bus_pkg;
   localparam logic [5:0] REG_CAN_CFG   = 6'h20; // bit 0: CAN on B
   localparam logic [5:0] REG_WAVE_TRIG = 6'h25; // WTRIG_* mask: which decoder events trigger the waveform
   localparam logic [5:0] REG_WAVE_SH   = 6'h26; // bits 3:0: one waveform sample per 2^n clocks (125 MS/s .. 3.8 kS/s)
+  localparam logic [5:0] REG_WAVE_PRE  = 6'h24; // n: samples kept before the trigger, PRE = n * 2^WAVE_PRE_STEP_SH
+  // The trigger position (REG_WAVE_PRE, CAP_WAVE_PRE_NWHOLE): a held capture is PRE = 4n samples before the trigger
+  // sample and 1024 - PRE from it on (the trigger sample and the 1023 - PRE after it); n = 0..255, PRE = 0..1020. Read
+  // out from the seam (op 13), the trigger sample is pair number PRE (0-based): n = 0 puts it first. Reset: n = 128,
+  // PRE 512, as every build before B2. A trigger is taken once the ring holds PRE samples newer than the restart
+  // (events before are ignored; n = 0: 1024); op 14 holds once all 1024 are newer than the restart, whatever PRE (n = 0:
+  // 2048: the counts wrap at the ring's size, wave_cap.sv). E0's time (ST_I_WTS)
+  // is still the newest sample's, so the trigger sample's time is WTS - (1023 - PRE) * 2^REG_WAVE_SH.
   // The waveform capture restarts (a held capture nobody has read is dropped) on its own settings only: a write to
-  // REG_WAVE_TRIG or REG_WAVE_SH, EN_WAVE turning on (the ring then holds nothing from before the gap), and an op 13
-  // read of a held capture. Other register writes, REG_EN with EN_WAVE staying set among them, leave it alone.
+  // REG_WAVE_TRIG, REG_WAVE_SH or REG_WAVE_PRE, EN_WAVE turning on (the ring then holds nothing from before the gap),
+  // and an op 13 read of a held capture. Other register writes, REG_EN with EN_WAVE staying set among them, leave it alone.
 
   localparam int EN_UA = 0, EN_UB = 1, EN_KL = 2 /* K-line wake-up detector, on UART A's converter */, EN_SPI = 3, EN_I2C = 4, EN_CAN = 5, EN_WAVE = 6;
   localparam int UART_CFG_PAR = 0;              // a parity bit follows the data
@@ -175,7 +188,7 @@ package bus_pkg;
     logic [3:0]  spi_cfg;
     logic        i2c_scl_b;
     logic        can_b;
-    logic [WTRIG_W-1:0] wave_trig; logic [3:0] wave_sh;
+    logic [WTRIG_W-1:0] wave_trig; logic [3:0] wave_sh; logic [7:0] wave_pre;
   } cfg_t;
 
   // ---- records in the FIFO: 16-bit words. Word 0 = {type, number of words, flags}, words 1-2 = timestamp
@@ -188,8 +201,20 @@ package bus_pkg;
   localparam logic [3:0] REC_SPI_END = 4'h6;    // no payload: the idle gap ended a frame
   localparam logic [3:0] REC_I2C_BYTE = 4'h7;   // payload: {0000000, ack, data}
   localparam logic [3:0] REC_I2C_STOP = 4'h8;
-  localparam logic [3:0] REC_CAN = 4'h9;        // payload: {IDE, RTR, 0, id[28:16]}, id[15:0], {DLC, 000, field, 0000},
+  localparam logic [3:0] REC_CAN = 4'h9;        // payload: {IDE, RTR, 0, id[28:16]}, id[15:0], word 2 (CAN_W2_*),
                                                 //   then data words, earlier byte high (can_rx.sv)
+  // CAN record word 2: {DLC, 00, 1, field, whole bytes}. The data words follow the DLC (min(DLC, 8) bytes, none for a
+  // remote frame), and so does the record's length, whole or broken; CAN_W2_NWHOLE says how many of those bytes came
+  // whole: min(DLC, 8) (0 for a remote frame) when the frame got past its data, else the bytes complete before the bit
+  // it broke at (a byte the error flag's dominant bits completed counts, as the line carried it). Those bytes are the
+  // record's first NWHOLE, with an odd NWHOLE's last byte the low byte of its word; the words after them hold bytes
+  // of an earlier frame. CAN_W2_HAS_NWHOLE is 1 in every record that carries the count (bus core B2 on); a record
+  // with it 0 has 0 there and only the DLC to go by.
+  localparam int CAN_W2_NWHOLE = 0;             // bits 3:0: data bytes received whole (0..CAN_DATA_MAX)
+  localparam int CAN_W2_NWHOLE_W = 4;
+  localparam int CAN_W2_FIELD = 4;              // bits 8:4: the field the frame ended in (can_field_e; CF_EOF when complete)
+  localparam int CAN_W2_HAS_NWHOLE = 9;         // bit 9: 1, the record carries CAN_W2_NWHOLE
+  localparam int CAN_W2_DLC = 12;               // bits 15:12: the DLC as received
   localparam logic [3:0] REC_LOST = 4'hF;       // payload: records dropped since the last one of these
   localparam int REC_HDR_W = 3;                 // header + timestamp
   localparam logic [3:0] LEN_UART = 4'd4, LEN_KL_WAKE = 4'd4, LEN_SPI_WORD = 4'd4, LEN_SPI_END = 4'd3,

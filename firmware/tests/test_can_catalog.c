@@ -15,10 +15,13 @@ static unsigned checks, fails;
 
 #define MS  125000                       /* bus core cycles (125 MHz) in a millisecond */
 
-/* A CAN record as the bus core writes it: {IDE, RTR, 0, id[28:16]}, id[15:0], {DLC, 000, field, 0000}, data words
- * with the earlier byte high (an odd last byte in its word's low byte). */
-static bus_rec_t can_rec(uint32_t key, bool rtr, uint8_t dlc, const uint8_t *d, uint8_t ndata, uint8_t field,
-                         uint8_t flags, int64_t ts)
+#define STALE 0xEEu                      /* a data byte the record carries but the frame did not: an earlier frame's */
+
+/* A CAN record as the bus core writes it: {IDE, RTR, 0, id[28:16]}, id[15:0], word 2 (FPGA_BUS_CAN_W2_*: DLC, the
+ * count's flag, field, whole bytes), then the DLC's data words with the earlier byte high (an odd last byte in its
+ * word's low byte): the first ndata bytes the frame's, the rest STALE. has_count false: a core before B2 (no count). */
+static bus_rec_t can_rec_core(uint32_t key, bool rtr, uint8_t dlc, const uint8_t *d, uint8_t ndata, uint8_t field,
+                              uint8_t flags, int64_t ts, bool has_count)
 {
     bus_rec_t r;
     memset(&r, 0, sizeof r);
@@ -29,13 +32,23 @@ static bus_rec_t can_rec(uint32_t key, bool rtr, uint8_t dlc, const uint8_t *d, 
     const uint32_t id = key & CAN_ID_EXT_MAX;
     r.pay[0] = (uint16_t)((ide ? 0x8000u : 0u) | (rtr ? 0x4000u : 0u) | (id >> 16));
     r.pay[1] = (uint16_t)id;
-    r.pay[2] = (uint16_t)((dlc << 12) | (field << 4));
+    r.pay[2] = (uint16_t)(((unsigned)dlc << FPGA_BUS_CAN_W2_DLC) | ((unsigned)field << FPGA_BUS_CAN_W2_FIELD)
+                          | (has_count ? (1u << FPGA_BUS_CAN_W2_HAS_NWHOLE) | ((unsigned)ndata << FPGA_BUS_CAN_W2_NWHOLE) : 0u));
     r.npay = 3;
-    for (unsigned i = 0; i < ndata; i += 2) {
-        r.pay[r.npay++] = (i + 1u < ndata) ? (uint16_t)((d[i] << 8) | d[i + 1]) : d[i];
+    const unsigned nd = rtr ? 0u : (dlc > FPGA_BUS_CAN_DATA_MAX ? FPGA_BUS_CAN_DATA_MAX : dlc);   /* the record's length */
+    for (unsigned i = 0; i < nd; i += 2) {
+        const uint8_t hi = i < ndata ? d[i] : STALE, lo = i + 1u < ndata ? d[i + 1] : STALE;
+        r.pay[r.npay++] = (i + 1u < nd) ? (uint16_t)((hi << 8) | lo) : (uint16_t)((STALE << 8) | hi);
     }
+    if (ndata & 1u) r.pay[3u + ndata / 2u] = (uint16_t)((STALE << 8) | d[ndata - 1u]);   /* an odd count's last: low */
     r.words = (uint8_t)(3u + r.npay);
     return r;
+}
+
+static bus_rec_t can_rec(uint32_t key, bool rtr, uint8_t dlc, const uint8_t *d, uint8_t ndata, uint8_t field,
+                         uint8_t flags, int64_t ts)
+{
+    return can_rec_core(key, rtr, dlc, d, ndata, field, flags, ts, true);
 }
 
 static bus_rec_t whole(uint32_t key, const uint8_t *d, uint8_t n, int64_t ts)
@@ -64,6 +77,21 @@ static void frames(void)
     CHECK(can_frame_from_rec(&r, &f) && !f.id_whole);
     r.type = FPGA_BUS_REC_UART_A;
     CHECK(!can_frame_from_rec(&r, &f));
+
+    /* broken in its data: the bytes received whole, as the record counts them (an odd count's last in its word's low
+     * byte); the record still has the DLC's words, the rest an earlier frame's */
+    const uint8_t d8[8] = { 0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87 };
+    for (uint8_t k = 0; k <= 8u; k++) {
+        r = can_rec(0x321u, false, 8, d8, k, k < 8u ? FPGA_BUS_CF_DATA : FPGA_BUS_CF_CRC, 1u << FPGA_BUS_F_CAN_STUFF, 0);
+        CHECK(r.npay == 3u + 4u);
+        CHECK(can_frame_from_rec(&r, &f) && f.dlc == 8 && f.ndata == k && memcmp(f.data, d8, k) == 0);
+    }
+    /* a core before B2 has no count: every byte the DLC names */
+    r = can_rec_core(0x321u, false, 5, d8, 5, FPGA_BUS_CF_EOF, 0u, 0, false);
+    CHECK(can_frame_from_rec(&r, &f) && f.ndata == 5 && memcmp(f.data, d8, 5) == 0);
+    /* a DLC above 8: 8 bytes */
+    r = can_rec(0x321u, false, 12, d8, 8, FPGA_BUS_CF_EOF, 0u, 0);
+    CHECK(can_frame_from_rec(&r, &f) && f.dlc == 12 && f.ndata == 8 && memcmp(f.data, d8, 8) == 0);
 
     char t[12];
     can_key_text(0x07Bu, t, sizeof t);                         CHECK(strcmp(t, "07B") == 0);
@@ -141,7 +169,7 @@ static void catalog(void)
  * an ID or as malformed. The bench's error cases (NAK, stuff, CRC, form) are among them. */
 static void bench_records(void)
 {
-    unsigned n = 0, errs = 0, crc = 0, stuff = 0, ack = 0, ide = 0, rtr = 0;
+    unsigned n = 0, errs = 0, crc = 0, stuff = 0, ack = 0, ide = 0, rtr = 0, short_ = 0;
     can_catalog_clear(&cat);
     for (unsigned k = 0; k < sizeof fx_cases / sizeof fx_cases[0]; k++) {
         const fx_case_t *fc = &fx_cases[k];
@@ -160,6 +188,11 @@ static void bench_records(void)
             else         CHECK(f.id_sure == (f.id_whole && f.field > FPGA_BUS_CF_CRC && !(f.errs & (1u << FPGA_BUS_F_CAN_CRC))));
             if (f.errs & (1u << FPGA_BUS_F_CAN_CRC)) CHECK(!f.id_sure);
             CHECK(f.ndata <= FPGA_BUS_CAN_DATA_MAX && (!f.rtr || f.ndata == 0));
+            CHECK((r.pay[2] >> FPGA_BUS_CAN_W2_HAS_NWHOLE) & 1u);                    /* every B2 record has the count */
+            const unsigned dlc_n = f.rtr ? 0u : (f.dlc > FPGA_BUS_CAN_DATA_MAX ? FPGA_BUS_CAN_DATA_MAX : f.dlc);
+            if (f.field > FPGA_BUS_CF_DATA) CHECK(f.ndata == dlc_n);                 /* past its data: all of them */
+            else                            CHECK(f.ndata < dlc_n || dlc_n == 0u);   /* broken before its end: fewer */
+            short_ += f.ndata < dlc_n;
             errs += f.errs != 0; crc += (f.errs >> FPGA_BUS_F_CAN_CRC) & 1u; stuff += (f.errs >> FPGA_BUS_F_CAN_STUFF) & 1u;
             ack += (f.errs >> FPGA_BUS_F_CAN_ACK) & 1u; ide += f.ide; rtr += f.rtr;
             can_catalog_feed(&cat, &r);
@@ -169,8 +202,9 @@ static void bench_records(void)
     for (uint32_t i = 0; i < cat.h.n; i++) filed += cat.e[i].frames;
     CHECK(n > 0 && cat.h.frames == n && filed + cat.h.malformed + cat.h.full == n);
     CHECK(crc > 0 && stuff > 0 && ack > 0 && ide > 0 && rtr > 0);       /* the error cases and frame kinds are there */
-    printf("bench CAN records: %u (%u with errors: crc %u, stuff %u, ack %u), %u IDs, %u malformed\n", n, errs, crc,
-           stuff, ack, (unsigned)cat.h.n, (unsigned)cat.h.malformed);
+    CHECK(short_ > 0);                                                  /* ... and frames broken inside their data */
+    printf("bench CAN records: %u (%u with errors: crc %u, stuff %u, ack %u; %u broke in their data), %u IDs, %u malformed\n",
+           n, errs, crc, stuff, ack, short_, (unsigned)cat.h.n, (unsigned)cat.h.malformed);
 }
 
 static void stepping(void)
