@@ -11,6 +11,7 @@
     .bits = BUS_BITS_MAX, .spi_mode = 0u, .spi_lsb = false,                                                  \
     .th_lo = { FPGA_BUS_RST_TH_LO, FPGA_BUS_RST_TH_LO }, .th_hi = { FPGA_BUS_RST_TH_HI, FPGA_BUS_RST_TH_HI }, \
     .run = true, .match = false, .mid = 0u, .merr = BUS_MERR_ANY, .capture = BUS_CAPTURE_RUN,                \
+    .mmask = CAN_KEY_MAX, .md = { 0 },                                                                       \
     .view = BUS_VIEW_TRACE,                                                                                  \
 }
 
@@ -146,7 +147,11 @@ void bus_setup_match(const bus_setup_t *s, bus_match_t *m)
     m->wave_trig = (uint8_t)(1u << (s->match ? FPGA_BUS_WTRIG_CAN_MATCH : FPGA_BUS_WTRIG_REC));
     if (!s->match) { m->err = BUS_MATCH_ERR_NEVER; return; }
     m->word = s->mid & CAN_KEY_MAX;
-    m->mask = CAN_KEY_MAX;
+    m->mask = s->mmask & CAN_KEY_MAX;
+    for (unsigned i = 0; i < FPGA_BUS_CAN_DATA_MAX; i++) {
+        m->d[i]  = (uint8_t)(s->md[i] & BUS_MD_VALUE_MASK);
+        m->dm[i] = (uint8_t)(s->md[i] >> BUS_MD_MASK_SHIFT);
+    }
     switch (s->merr) {
     case BUS_MERR_CLEAN: m->err = BUS_MATCH_ERR_CLEAN; break;
     case BUS_MERR_ERROR: m->err = BUS_MATCH_ERR_KINDS; break;

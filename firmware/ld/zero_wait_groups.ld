@@ -185,6 +185,7 @@ _ezw_record = .;
     *libm.a:libm_a-sf_floor.o(.text .text*)
     */meter_screen.o(.text.meter_screen_bar .text.meter_softkey_bar .text.meter_softkeys_epoch)
     */bus_screen.o(.text.bus_screen_bar .text.bus_softkeys_epoch)
+    */bus_trig_screen.o(.text.bus_trig_bar)
     *libm.a:libm_a-kf_sin.o(.text .text*)
     *libm.a:libm_a-sf_sin.o(.text .text*)
     */meas_select.o(.text .text*)
@@ -229,6 +230,7 @@ _ezw_record = .;
     */meas_select.o(.rodata.fft_meas_labels)
     */measure_strip.o(.rodata.mstrip_show_priority)
     */bus_screen.o(.rodata.bus_bar_can .rodata.bus_bar_other)
+    */bus_trig_screen.o(.rodata.trig_bar)
     */meter_screen.o(.rodata.meter_bar_cont .rodata.meter_bar_fuse .rodata.meter_bar_fuse_scan
                      .rodata.meter_bar_fuse_types .rodata.meter_bar_limits .rodata.meter_bar_main
                      .rodata.meter_bar_temp)

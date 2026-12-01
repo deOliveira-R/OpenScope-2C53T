@@ -157,6 +157,25 @@ prop_status_t bus_capture_set(const prop_desc_t *p, int32_t v, uint8_t origin, p
     return PS_OK;
 }
 
+int32_t bus_mmask_get(const prop_desc_t *p) { (void)p; return (int32_t)bus_setup.mmask; }
+void    bus_mmask_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.mmask = (uint32_t)v; }
+prop_status_t bus_mmask_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
+{
+    const int32_t old = bus_mmask_get(p);
+    bus_mmask_store(p, v);
+    return match_applied(p, old, origin, note);
+}
+
+_Static_assert(FPGA_BUS_CAN_DATA_MAX == 8u && BUS_MD_MASK_SHIFT == 8u, "bus.d0..d7: value + 256 * mask (model_table.h)");
+int32_t bus_md_get(const prop_desc_t *p) { return bus_setup.md[p->arg]; }
+void    bus_md_store(const prop_desc_t *p, int32_t v) { bus_setup.md[p->arg] = (uint16_t)v; }
+prop_status_t bus_md_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
+{
+    const int32_t old = bus_md_get(p);
+    bus_md_store(p, v);
+    return match_applied(p, old, origin, note);
+}
+
 /* What the page shows: the screen's alone, nothing to send. */
 int32_t bus_view_get(const prop_desc_t *p) { (void)p; return bus_setup.view; }
 void    bus_view_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.view = (uint8_t)v; }

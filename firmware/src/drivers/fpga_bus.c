@@ -78,7 +78,8 @@ static unsigned match_n;
 
 /* ---- requests from the caller's task, taken by the acquisition task */
 typedef enum { REQ_NONE = 0, REQ_APPLY, REQ_LEVEL, REQ_STOP, REQ_ATTACH, REQ_DETACH, REQ_MATCH, REQ_CAT_CLEAR,
-               REQ_MARK, REQ_CAPTURE, REQ_PROBE } req_kind_t;
+               REQ_MARK, REQ_CAPTURE, REQ_PROBE,
+               REQ_CLAIMED /* taken by a caller filling its values: the acquisition task leaves it alone */ } req_kind_t;
 static volatile req_kind_t req;
 static volatile bool req_ok;
 static uint8_t req_ch;
@@ -199,6 +200,7 @@ static bool ring_reset(bool open)
 static void sink(void *ctx, const bus_rec_t *r)
 {
     (void)ctx;
+    last_rec_tick = xTaskGetTickCount();       /* the parser's time base moved (a trial's records too): est_now's */
     if (probing) {                             /* a trial decode: counted, never a record anyone sees */
         can_frame_t f;
         if (can_frame_from_rec(r, &f)) {
@@ -510,6 +512,7 @@ void fpga_bus_service(void)
         memcpy(th_lo, req_th_lo, sizeof th_lo); memcpy(th_hi, req_th_hi, sizeof th_hi);
         wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; wave_pre = req_wave_pre; dec_ch = req_dec_ch; fe_inv = req_fe_inv; dec_rate = req_dec_rate;
         trig_gen++;
+        single_done = false;                   /* single: a new setting takes a new waveform */
         apply(); req_ok = true; req = REQ_NONE; break;
     case REQ_LEVEL:
         req_ok = level(req_ch, &req_level); req = REQ_NONE; break;
@@ -532,6 +535,7 @@ void fpga_bus_service(void)
         write_match();
         wave_trig = req_wave_trig;
         trig_gen++;
+        if (wave_mode == BUS_CAPTURE_SINGLE && single_done) { single_done = false; wave_armed = true; }  /* re-armed below */
         if (wave_on() && wave_armed) wave_arm(true);
         req_ok = true; req = REQ_NONE; break;
     case REQ_CAPTURE:                          /* run, a new single, or stop (a held waveform is dropped) */
@@ -561,9 +565,24 @@ void fpga_bus_service(void)
 }
 
 /* ---------------------------------------------------------------- the caller's side */
+/* The request slot, taken before its req_* values are written: two tasks (the input task, the shell) never fill it
+ * at once. Given back by post (always), or by release when the caller gives up before posting. */
+static bool claim(const char **why)
+{
+    bool ok;
+    taskENTER_CRITICAL();
+    ok = req == REQ_NONE;
+    if (ok) req = REQ_CLAIMED;
+    taskEXIT_CRITICAL();
+    if (!ok) *why = "a request is still waiting";
+    return ok;
+}
+
+static void release(void) { req = REQ_NONE; }
+
 static bool post(req_kind_t k, const char **why)
 {
-    if (fpga_core_kind() != FPGA_CORE_BUS) { *why = "the bus core is not loaded (set sys.instrument bus)"; return false; }
+    if (fpga_core_kind() != FPGA_CORE_BUS) { release(); *why = "the bus core is not loaded (set sys.instrument bus)"; return false; }
     req_ok = false;
     req = k;
     for (uint32_t t = 0; t < FPGA_BUS_REQ_TIMEOUT_MS && req != REQ_NONE; t++) vTaskDelay(pdMS_TO_TICKS(1));
@@ -616,15 +635,14 @@ bool fpga_bus_active(void) { return fpga_core_kind() == FPGA_CORE_BUS; }
 bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t lo[2], const uint8_t hi[2], const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    for (unsigned c = 0; c < 2u; c++)
+        if (lo[c] >= hi[c]) { *why = "a threshold pair must have lo < hi"; return false; }
+    if (!claim(why)) return false;
     req_n = bus_cfg_regs(cfg, req_regs, why);
-    if (req_n == 0u) return false;
+    if (req_n == 0u) { release(); return false; }
     req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_wave_pre = cfg->wave_pre; req_dec_ch = cfg->ch; req_dec_rate = cfg->rate;
     req_fe_inv = cfg->inv ? (uint8_t)(1u << cfg->ch) : 0u;
-    for (unsigned c = 0; c < 2u; c++) {
-        if (lo[c] >= hi[c]) { *why = "a threshold pair must have lo < hi"; return false; }
-        req_th_lo[c] = lo[c]; req_th_hi[c] = hi[c];
-    }
+    for (unsigned c = 0; c < 2u; c++) { req_th_lo[c] = lo[c]; req_th_hi[c] = hi[c]; }
     return post(REQ_APPLY, why);
 }
 
@@ -632,7 +650,7 @@ bool fpga_bus_level(uint8_t ch, bus_level_t *out, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
     if (ch > 1u) { *why = "converter A or B"; return false; }
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    if (!claim(why)) return false;
     req_ch = ch;
     const bool ok = post(REQ_LEVEL, why);
     *out = req_level;
@@ -643,7 +661,7 @@ bool fpga_bus_level(uint8_t ch, bus_level_t *out, const char **why)
 bool fpga_bus_stop(const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    if (!claim(why)) return false;
     return post(REQ_STOP, why);
 }
 
@@ -651,7 +669,7 @@ bool fpga_bus_attach(bus_pool_t *pool, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
     if (!pool) { *why = "no pool"; return false; }
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    if (!claim(why)) return false;
     req_pool = pool;
     return post(REQ_ATTACH, why);
 }
@@ -670,9 +688,9 @@ bool fpga_bus_detach(const char **why)
         ok = true;
     } else {
         /* A request in flight (a `bus level` from the shell) is let finish: the detach must not be refused. */
-        for (uint32_t t = 0; t < FPGA_BUS_REQ_TIMEOUT_MS && req != REQ_NONE; t++) vTaskDelay(pdMS_TO_TICKS(1));
-        ok = req == REQ_NONE && post(REQ_DETACH, why);
-        if (!ok && req != REQ_NONE) *why = "a request is still waiting";
+        bool claimed = claim(why);
+        for (uint32_t t = 0; t < FPGA_BUS_REQ_TIMEOUT_MS && !claimed; t++) { vTaskDelay(pdMS_TO_TICKS(1)); claimed = claim(why); }
+        ok = claimed && post(REQ_DETACH, why);
     }
     ring_closing = false;                      /* the ring is NULL now (or kept, with the pool) */
     return ok;
@@ -738,7 +756,7 @@ uint32_t fpga_bus_take(bus_rec_t *out, uint32_t max)
 bool fpga_bus_mark(uint8_t source, uint16_t *num, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    if (!claim(why)) return false;
     req_mark_src = source;
     req_mark_num = (uint16_t)(marks + 1u);
     if (!post(REQ_MARK, why)) return false;
@@ -767,7 +785,7 @@ void fpga_bus_stats(fpga_bus_stats_t *out) { *out = st; }
 bool fpga_bus_match(const bus_match_t *m, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    if (!claim(why)) return false;
     req_match_n = bus_cfg_match_regs(m, req_match);
     req_wave_trig = m->wave_trig;
     return post(REQ_MATCH, why);
@@ -777,13 +795,13 @@ bool fpga_bus_can_probe(uint8_t ch, uint32_t rate, uint8_t lo, uint8_t hi, fpga_
 {
     const char *dummy; if (!why) why = &dummy;
     if (ch > 1u || lo >= hi) { *why = "converter A or B, lo < hi"; return false; }
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    if (!claim(why)) return false;
     for (unsigned inv = 0; inv < 2u; inv++) {       /* the trial decoders' writes, here: the acquisition task only writes */
         bus_cfg_t c;
         memset(&c, 0, sizeof c);
         c.proto = BUS_PROTO_CAN; c.ch = ch; c.rate = rate; c.inv = inv != 0u;
         req_probe_n[inv] = bus_cfg_regs(&c, req_probe_regs[inv], why);
-        if (req_probe_n[inv] == 0u) return false;
+        if (req_probe_n[inv] == 0u) { release(); return false; }
     }
     req_probe_ch = ch; req_probe_lo = lo; req_probe_hi = hi;
     const bool ok = post(REQ_PROBE, why);
@@ -795,7 +813,7 @@ bool fpga_bus_capture(uint8_t mode, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
     if (mode >= BUS_CAPTURE_COUNT) { *why = "run, single or stop"; return false; }
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    if (!claim(why)) return false;
     req_capture = mode;
     return post(REQ_CAPTURE, why);
 }
@@ -839,7 +857,7 @@ void fpga_bus_wave_info(fpga_bus_wave_info_t *out)
 bool fpga_bus_catalog_clear(const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
-    if (req != REQ_NONE) { *why = "a request is still waiting"; return false; }
+    if (!claim(why)) return false;
     if (!post(REQ_CAT_CLEAR, why)) { *why = "no catalog (Bus not in)"; return false; }
     return true;
 }

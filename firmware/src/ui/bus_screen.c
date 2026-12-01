@@ -9,9 +9,9 @@
 #include "fpga_bus.h"
 #include "bus_setup.h"
 #include "bus_auto.h"
+#include "bus_trig_screen.h"
 
-#define BUS_SCREEN_MIN_FRAMES  5u
-#define BUS_BAR_OTHER_EPOCH    0x5A5A5A5Au   /* mixed in when the other bus's bar is up: a switch repaints the bar */    /* at most one repaint per 250 ms (50 ms display ticks): counts stay readable */
+#define BUS_SCREEN_MIN_FRAMES  5u    /* at most one repaint per 250 ms (50 ms display ticks): counts stay readable */
 
 /* ── the frame the trace shows: the input task moves it, the display task reads it ─────────────────────────────── */
 
@@ -42,7 +42,7 @@ static void v_trigger(char *b, uint8_t n)
     if (!bus_setup.match) { snprintf(b, n, "off"); return; }
     can_key_text(bus_setup.mid, b, n);
 }
-static void p_trigger(void)               { (void)prop_set_local(P(BUS_MATCH), !bus_setup.match, ORIGIN_KEY, NULL); }
+static void p_trigger(void)               { (void)screen_push(SCR_BUS_TRIG); }   /* the direct pick */
 static void v_mark(char *b, uint8_t n)    { snprintf(b, n, "%u", fpga_bus_marks()); }
 /* "I acted now": a mark in the records the computer gets; one not made says so */
 static void p_mark(void)
@@ -67,12 +67,12 @@ static const softkey_bar_t bus_bar_other = { {
 
 const softkey_bar_t *bus_screen_bar_for(bool can) { return can ? &bus_bar_can : &bus_bar_other; }
 
-const softkey_bar_t *bus_screen_bar(void) { return bus_screen_bar_for(bus_setup_is_can(&bus_setup)); }
-uint32_t bus_softkeys_epoch(void)
+const softkey_bar_t *bus_screen_bar(void)
 {
-    const softkey_bar_t *b = bus_screen_bar();
-    return softkey_bar_epoch(b) ^ (b == &bus_bar_can ? 0u : BUS_BAR_OTHER_EPOCH);   /* the bar itself changes too */
+    if (screen_is_open(SCR_BUS_TRIG)) return bus_trig_bar();
+    return bus_screen_bar_for(bus_setup_is_can(&bus_setup));
 }
+uint32_t bus_softkeys_epoch(void) { return softkey_bar_epoch(bus_screen_bar()); }   /* it hashes the labels too */
 
 /* ── input task ────────────────────────────────────────────────────── */
 
@@ -100,7 +100,7 @@ static scr_res_t b_key(scr_key_t k)
 {
     if (k.is_long) return SCR_HANDLED;
     const int8_t slot = softkey_slot_for_button(k.btn);   /* the four keys under the screen do what the bar says */
-    if (slot >= 0) { (void)softkey_bar_press(bus_screen_bar(), slot); return SCR_DRAW; }
+    if (slot >= 0) { (void)softkey_bar_press(bus_screen_bar(), slot); return SCR_DRAW_FULL; }   /* a page may open */
     switch (k.btn) {
     case BTN_MENU:
         (void)prop_set_local(P(SYS_MODE), (int32_t)MODE_HOME, ORIGIN_KEY, NULL);

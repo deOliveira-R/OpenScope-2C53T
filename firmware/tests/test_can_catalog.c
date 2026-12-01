@@ -86,6 +86,13 @@ static void frames(void)
         CHECK(r.npay == 3u + 4u);
         CHECK(can_frame_from_rec(&r, &f) && f.dlc == 8 && f.ndata == k && memcmp(f.data, d8, k) == 0);
     }
+    /* the last whole byte may hold error-flag bits (FPGA_BUS_CAN_W2_LAST_UNSURE): told only with a byte to tell of */
+    r = can_rec(0x321u, false, 8, d8, 3, FPGA_BUS_CF_DATA, 1u << FPGA_BUS_F_CAN_STUFF, 0);
+    CHECK(can_frame_from_rec(&r, &f) && !f.last_unsure);
+    r.pay[2] |= 1u << FPGA_BUS_CAN_W2_LAST_UNSURE;
+    CHECK(can_frame_from_rec(&r, &f) && f.ndata == 3 && f.last_unsure && f.data[2] == d8[2]);
+    r.npay = 4;                                                  /* a record cut short: byte 2 is not given, nor told of */
+    CHECK(can_frame_from_rec(&r, &f) && f.ndata == 2 && !f.last_unsure);
     /* a core before B2 has no count: every byte the DLC names */
     r = can_rec_core(0x321u, false, 5, d8, 5, FPGA_BUS_CF_EOF, 0u, 0, false);
     CHECK(can_frame_from_rec(&r, &f) && f.ndata == 5 && memcmp(f.data, d8, 5) == 0);
@@ -169,7 +176,7 @@ static void catalog(void)
  * an ID or as malformed. The bench's error cases (NAK, stuff, CRC, form) are among them. */
 static void bench_records(void)
 {
-    unsigned n = 0, errs = 0, crc = 0, stuff = 0, ack = 0, ide = 0, rtr = 0, short_ = 0;
+    unsigned n = 0, errs = 0, crc = 0, stuff = 0, ack = 0, ide = 0, rtr = 0, short_ = 0, unsure = 0;
     can_catalog_clear(&cat);
     for (unsigned k = 0; k < sizeof fx_cases / sizeof fx_cases[0]; k++) {
         const fx_case_t *fc = &fx_cases[k];
@@ -188,11 +195,14 @@ static void bench_records(void)
             else         CHECK(f.id_sure == (f.id_whole && f.field > FPGA_BUS_CF_CRC && !(f.errs & (1u << FPGA_BUS_F_CAN_CRC))));
             if (f.errs & (1u << FPGA_BUS_F_CAN_CRC)) CHECK(!f.id_sure);
             CHECK(f.ndata <= FPGA_BUS_CAN_DATA_MAX && (!f.rtr || f.ndata == 0));
-            CHECK((r.pay[2] >> FPGA_BUS_CAN_W2_HAS_NWHOLE) & 1u);                    /* every B2 record has the count */
+            CHECK((r.pay[2] >> FPGA_BUS_CAN_W2_HAS_NWHOLE) & 1u);                    /* every record since B2 has the count */
             const unsigned dlc_n = f.rtr ? 0u : (f.dlc > FPGA_BUS_CAN_DATA_MAX ? FPGA_BUS_CAN_DATA_MAX : f.dlc);
             if (f.field > FPGA_BUS_CF_DATA) CHECK(f.ndata == dlc_n);                 /* past its data: all of them */
             else                            CHECK(f.ndata < dlc_n || dlc_n == 0u);   /* broken before its end: fewer */
             short_ += f.ndata < dlc_n;
+            CHECK(r.npay == 3u + (dlc_n + 1u) / 2u);                                /* the DLC's words, as received */
+            if (f.last_unsure) CHECK((f.errs & (1u << FPGA_BUS_F_CAN_STUFF)) && f.ndata > 0u);   /* a stuff error, a byte */
+            unsure += f.last_unsure;
             errs += f.errs != 0; crc += (f.errs >> FPGA_BUS_F_CAN_CRC) & 1u; stuff += (f.errs >> FPGA_BUS_F_CAN_STUFF) & 1u;
             ack += (f.errs >> FPGA_BUS_F_CAN_ACK) & 1u; ide += f.ide; rtr += f.rtr;
             can_catalog_feed(&cat, &r);
@@ -203,8 +213,10 @@ static void bench_records(void)
     CHECK(n > 0 && cat.h.frames == n && filed + cat.h.malformed + cat.h.full == n);
     CHECK(crc > 0 && stuff > 0 && ack > 0 && ide > 0 && rtr > 0);       /* the error cases and frame kinds are there */
     CHECK(short_ > 0);                                                  /* ... and frames broken inside their data */
-    printf("bench CAN records: %u (%u with errors: crc %u, stuff %u, ack %u; %u broke in their data), %u IDs, %u malformed\n",
-           n, errs, crc, stuff, ack, short_, (unsigned)cat.h.n, (unsigned)cat.h.malformed);
+    CHECK(unsure > 0);                                                  /* ... and last bytes the flag may hold */
+    printf("bench CAN records: %u (%u with errors: crc %u, stuff %u, ack %u; %u broke in their data, %u with the last "
+           "byte unsure), %u IDs, %u malformed\n",
+           n, errs, crc, stuff, ack, short_, unsure, (unsigned)cat.h.n, (unsigned)cat.h.malformed);
 }
 
 static void stepping(void)
@@ -240,6 +252,10 @@ static void match(void)
     CHECK(m.word == 0x123u && m.mask == CAN_KEY_MAX && m.err == 0u);        /* IDE compared, RTR not */
     CHECK(!(m.mask & (1u << FPGA_BUS_CAN_MW_RTR)) && (m.mask & (1u << FPGA_BUS_CAN_MW_IDE)));
     for (unsigned i = 0; i < FPGA_BUS_CAN_DATA_MAX; i++) CHECK(m.dm[i] == 0u);
+    s.mmask = CAN_KEY_MAX & ~0xFu; s.md[2] = (uint16_t)(0x33u | (0x0Fu << BUS_MD_MASK_SHIFT));   /* 0x12x, d2 low nibble 3 */
+    bus_setup_match(&s, &m);
+    CHECK(m.mask == (CAN_KEY_MAX & ~0xFu) && m.d[2] == 0x33u && m.dm[2] == 0x0Fu && m.dm[0] == 0u && m.dm[7] == 0u);
+    s.mmask = CAN_KEY_MAX; s.md[2] = 0u;
     s.merr = BUS_MERR_CLEAN; bus_setup_match(&s, &m); CHECK(m.err == BUS_MATCH_ERR_CLEAN);
     s.merr = BUS_MERR_ERROR; bus_setup_match(&s, &m); CHECK(m.err == BUS_MATCH_ERR_KINDS);
     s.merr = BUS_MERR_FORM;  bus_setup_match(&s, &m); CHECK(m.err == (1u << FPGA_BUS_F_CAN_FORM));

@@ -92,6 +92,8 @@ typedef struct {
     bool     match;                     /* the CAN match trigger on (off: it takes no frame) */
     uint8_t  merr;                      /* ... what it asks of the errors (bus_merr_t) */
     uint32_t mid;                       /* ... the ID it takes: {IDE, id} (can_catalog.h CAN_KEY_*), data and remote */
+    uint32_t mmask;                     /* ... the bits of mid compared (CAN_KEY_MAX: all, IDE included) */
+    uint16_t md[FPGA_BUS_CAN_DATA_MAX]; /* ... data byte i: value in bits 7:0, the bits compared in 15:8 (0: any) */
     uint8_t  capture;                   /* the waveform: bus_capture_t */
     uint8_t  view;                      /* the page: bus_view_kind_t */
     uint8_t  found[BUS_PROBES];         /* the CAN wire each probe was found on (bus_wire_t): state the scope measured,
@@ -130,8 +132,11 @@ bool bus_setup_wire_conflict(const bus_setup_t *s, unsigned ch);
 #define BUS_WIRE_MIN_FRAMES 2u      /* clean frames that make a polarity: one could be chance, two with right CRCs are not */
 bus_wire_t bus_wire_from_decode(uint32_t clean_as_is, uint32_t clean_inverted);
 
-/* The CAN match the set asks for: the ID word under the full ID and IDE (a standard 0x123 is not the extended
- * 0x00000123), RTR not compared, no data condition; match off is a match no frame meets. */
+/* The CAN match the set asks for: the ID word under mmask (by default the full ID and IDE: a standard 0x123 is not
+ * the extended 0x00000123), RTR not compared, each data byte under its mask (a masked byte the frame did not carry
+ * fails); match off is a match no frame meets. */
+#define BUS_MD_VALUE_MASK  0xFFu
+#define BUS_MD_MASK_SHIFT  8u
 void bus_setup_match(const bus_setup_t *s, bus_match_t *m);
 
 #endif

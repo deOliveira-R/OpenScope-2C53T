@@ -6,6 +6,7 @@
 #include "model.h"
 #include "fpga_bus.h"
 #include "bus_setup.h"
+#include "watchdog.h"     /* health_checkin_self: each measurement waits on the acquisition task */
 
 /* The pair as bus.loN / bus.hiN, in the order that never has lo >= hi on the way (each set re-applies the decoder). */
 static bool set_thresholds(unsigned ch, uint8_t lo, uint8_t hi)
@@ -38,13 +39,17 @@ bool bus_auto(bool all, char *msg, size_t n)
         if (all || thresholds_default(ch)) {
             bus_level_t lv;
             const char *why = "";
-            if (fpga_bus_level(ch, &lv, &why) && set_thresholds(ch, lv.th_lo, lv.th_hi)) SAY(" CH%u %u..%u", ch + 1u, lv.th_lo, lv.th_hi);
+            const bool lv_ok = fpga_bus_level(ch, &lv, &why);
+            health_checkin_self();
+            if (lv_ok && set_thresholds(ch, lv.th_lo, lv.th_hi)) SAY(" CH%u %u..%u", ch + 1u, lv.th_lo, lv.th_hi);
             else { SAY(" CH%u levels NOT measured", ch + 1u); ok = false; continue; }
         }
         if (!bus_setup_line_can(line) || (!all && bus_setup.found[ch] != BUS_WIRE_UNKNOWN)) continue;
         fpga_bus_probe_t pr;
         const char *why = "";
-        if (!fpga_bus_can_probe(ch, bus_setup.rate, bus_setup.th_lo[ch], bus_setup.th_hi[ch], &pr, &why)) {
+        const bool pr_ok = fpga_bus_can_probe(ch, bus_setup.rate, bus_setup.th_lo[ch], bus_setup.th_hi[ch], &pr, &why);
+        health_checkin_self();
+        if (!pr_ok) {
             SAY(" CH%u wire NOT tried", ch + 1u); ok = false; continue;
         }
         const uint8_t w = (uint8_t)bus_wire_from_decode(pr.clean[0], pr.clean[1]);

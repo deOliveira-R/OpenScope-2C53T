@@ -114,8 +114,8 @@ can_err_mark_t can_bits_error(const can_frame_t *f, const can_bits_t *b, const c
         int32_t pos = p->start[0];
         for (uint32_t i = 0; i < (uint32_t)b->n + CAN_BITS_MAX; i++) {
             pos = i < b->n ? p->start[i] : pos + bit;
+            if (pos + bit / 2 < 0) continue;                /* before the first sample */
             const int32_t k = (pos + bit / 2) / CAN_BITS_Q;
-            if (k < 0) continue;
             if ((uint32_t)k >= n) break;
             run = lv[k] == last ? (uint8_t)(run + 1u) : 1u;
             last = lv[k];

@@ -100,6 +100,7 @@ C_SOURCES += src/dsp/bus_level.c
 C_SOURCES += src/dsp/bus_wave.c
 C_SOURCES += src/dsp/can_bits.c
 C_SOURCES += src/ui/bus_auto.c
+C_SOURCES += src/ui/bus_trig_screen.c
 C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
 C_SOURCES += src/drivers/fpga_bitstream_core.c
@@ -1980,7 +1981,7 @@ check-owners:
 ROUTER_TEST_SCREENS = src/ui/ui_router.c src/ui/home_screen.c src/ui/home_model.c src/ui/settings_screen.c \
                       src/ui/siggen_screen.c src/ui/siggen_edit.c src/ui/meter_screen.c src/ui/softkey.c \
                       src/ui/fuse_model.c src/ui/scope_screen.c src/ui/osc_menu_screen.c src/ui/gallery_screen.c \
-                      src/ui/gallery_nav.c src/ui/overlay_screens.c src/ui/bus_screen.c
+                      src/ui/gallery_nav.c src/ui/overlay_screens.c src/ui/bus_screen.c src/ui/bus_trig_screen.c
 $(BUILD_DIR)/test_screen_router: tests/test_screen_router.c tests/fw_screens_env.h $(ROUTER_TEST_SCREENS) src/ui/ui_router.h \
                                  src/ui/redraw_gate.h $(SCREEN_TEST_DEPS) | $(BUILD_DIR)
 	$(SCREEN_TEST_CC) $< $(ROUTER_TEST_SCREENS) src/ui/screen.c \

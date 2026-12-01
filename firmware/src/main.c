@@ -997,7 +997,9 @@ static void vDisplayTask(void *pvParameters)
              * redraw gate (scope_view_tick below): it paints by itself and
              * answers REDRAW_SKIP. */
             const screen_t *const nb_tick = native_base();   /* one look, as above */
-            if (nb_tick != NULL && nb_tick->tick != NULL && nb_tick->tick(frame) != REDRAW_SKIP) {
+            /* the tick runs whatever is over the base (its side effects: the scope's heartbeat); its paint only when
+             * no page covers the base (screen.h: drawing starts at the highest OPAQUE layer) */
+            if (nb_tick != NULL && nb_tick->tick != NULL && nb_tick->tick(frame) != REDRAW_SKIP && page_layer() == NULL) {
                 native_paint(nb_tick, SCR_PAINT_UPDATE, frame);
                 g_screen_painted = true;
             }

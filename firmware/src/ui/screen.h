@@ -46,6 +46,7 @@ typedef enum {
     SCR_OSC_MENU, SCR_GALLERY, SCR_LOGO, SCR_POWER_PROMPT,              /* overlays             */
     SCR_BUS,                                                            /* base: the Bus instrument (appended:
                                                                          * the ids before it stay) */
+    SCR_BUS_TRIG,                                                       /* the Bus page's trigger pick (a child) */
     SCR_COUNT
 } screen_id_t;
 

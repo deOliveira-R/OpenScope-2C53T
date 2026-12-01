@@ -16,6 +16,7 @@
 #include "fpga_bus.h"
 #include "can_catalog.h"
 #include "can_bits.h"
+#include "bus_trig_screen.h"
 #include "softkey.h"         /* SOFTKEY_BAR_Y: the page ends above the bar */
 #include "scope_cal.h"       /* volts of a code */
 #include "scope_measure.h"
@@ -81,7 +82,8 @@ static void record_text(const bus_rec_t *r, char *out, size_t n)
         char key[12];
         can_key_text(f.key, key, sizeof key);
         k = snprintf(out, n, "CAN %s [%u]%s", key, f.dlc, f.rtr ? " RTR" : "");
-        for (unsigned i = 0; i < f.ndata && k > 0 && (size_t)k < n; i++) k += snprintf(out + k, n - (size_t)k, " %02X", f.data[i]);
+        for (unsigned i = 0; i < f.ndata && k > 0 && (size_t)k < n; i++)
+            k += snprintf(out + k, n - (size_t)k, f.last_unsure && i + 1u == f.ndata ? " %02X?" : " %02X", f.data[i]);
         return;
     }
     if ((r->type == FPGA_BUS_REC_UART_A || r->type == FPGA_BUS_REC_UART_B) && r->npay >= 1u) {
@@ -373,7 +375,8 @@ static void field_label(const can_frame_t *f, uint8_t field, uint8_t byte, char 
     case FPGA_BUS_CF_ID_A: if (!f->ide) can_key_text(f->key, t, (unsigned)n); break;
     case FPGA_BUS_CF_ID_B: can_key_text(f->key, t, (unsigned)n); break;
     case FPGA_BUS_CF_DLC:  snprintf(t, n, "%u", f->dlc); break;
-    case FPGA_BUS_CF_DATA: snprintf(t, n, "%02X", f->data[byte]); break;
+    case FPGA_BUS_CF_DATA:                                /* "?": the error flag may have made this byte */
+        snprintf(t, n, f->last_unsure && byte + 1u == f->ndata ? "%02X?" : "%02X", f->data[byte]); break;
     case FPGA_BUS_CF_CRC:  snprintf(t, n, "CRC"); break;
     case FPGA_BUS_CF_ACK:  snprintf(t, n, "A"); break;
     case FPGA_BUS_CF_EOF:  snprintf(t, n, "EOF"); break;
@@ -466,9 +469,11 @@ static const char *err_name(uint8_t kind)
 
 static void err_mark(can_err_mark_t em, uint32_t k0, uint32_t span, const theme_t *th)
 {
+    if (em.at < (int32_t)k0 * CAN_BITS_Q) return;          /* left of the view */
     const int32_t x = x_of(em.at, k0, span);
     if (x >= (int32_t)TR_W) return;
-    lcd_fill_rect((uint16_t)(TR_X0 + x), TR_TOP, TR_ERR_MARK_W, (uint16_t)(TR_BAND_Y - TR_TOP), th->warning);
+    const uint16_t mw = (uint16_t)(x + (int32_t)TR_ERR_MARK_W <= (int32_t)TR_W ? TR_ERR_MARK_W : TR_W - (uint32_t)x);
+    lcd_fill_rect((uint16_t)(TR_X0 + x), TR_TOP, mw, (uint16_t)(TR_BAND_Y - TR_TOP), th->warning);
     const char *t = err_name(em.kind);
     const uint16_t tw = (uint16_t)(font_string_width(t, &font_small) + 2u);
     const uint16_t xl = (uint16_t)(TR_X0 + x + tw <= TR_X0 + TR_W ? TR_X0 + x : TR_X0 + TR_W - tw);
@@ -529,6 +534,8 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
     if (lc >= 0 && hc >= 0 && have[lc] && have[hc] && k < (int)sizeof v) {      /* the differential when dominant */
         mv_text(a, sizeof a, dom_mv[hc] - dom_mv[lc]);
         snprintf(v + k, sizeof v - (size_t)k, "diff %s V", a);
+    } else if (k < (int)sizeof v && (have[0] || have[1])) {
+        snprintf(v + k, sizeof v - (size_t)k, "V");                                /* the pairs' unit */
     }
     const bool fits = ph->ok[w->dec_ch];
     if (!fits) snprintf(v, sizeof v, "the line does not fit this frame (bus.rate? levels: AUTO)");
@@ -680,6 +687,82 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
 }
 
 void bus_softkeys_draw(void) { softkey_bar_draw(bus_screen_bar()); }
+
+/* ── the trigger pick page (bus_trig_screen.c) ──────────────────────────────────────────────────────────────────── */
+#define TP_LABEL_W   72u                        /* "ID mask" and its value */
+
+/* text into row i at x, the cell at index cur (if any) inverted: the cursor of an edit */
+static uint16_t cells_text(unsigned i, uint16_t x, const char *t, int cur, uint16_t fg, uint16_t bg, const theme_t *th)
+{
+    char one[2] = { 0, 0 };
+    for (int k = 0; t[k]; k++) {
+        one[0] = t[k];
+        const bool on = k == cur;
+        const uint16_t w = font_string_width(one, &font_small);        /* the cell whole, its gaps too */
+        (void)font_draw_string_box(x, row_y(i), w, one, on ? th->background : fg, on ? th->highlight : bg, &font_small,
+                                   FONT_ALIGN_LEFT);
+        x = (uint16_t)(x + w);
+    }
+    return x;
+}
+
+void bus_trig_ui_draw(bool full)
+{
+    const theme_t *th = theme_get();
+    if (full) lcd_fill_rect(0, SB_H, LCD_WIDTH, SOFTKEY_BAR_Y - SB_H, th->background);
+    const bus_setup_t s = bus_setup;
+    const bus_trig_view_t v = bus_trig_view();
+    char t[64], key[16];
+    can_key_text(s.mid, key, sizeof key);
+    const int ix = fpga_bus_catalog_find(s.mid);
+    can_cat_entry_t e;
+    if (ix >= 0 && fpga_bus_catalog_entry((uint32_t)ix, &e))
+        snprintf(t, sizeof t, "Trigger %s: %lu of %lu frames matched", key, (unsigned long)e.matched, (unsigned long)e.frames);
+    else snprintf(t, sizeof t, "Trigger %s: not seen yet", key);
+    line(0, t, s.match ? th->trigger : th->text_secondary, th);
+    for (uint8_t r = 0; r < BUS_TRIG_ROWS; r++) {
+        const unsigned i = r + 1u;
+        const bool sel = r == v.row;
+        const uint16_t bg = sel ? th->menu_selected_bg : th->background;
+        const int cur = sel && v.edit ? (int)v.cur : -1;
+        char lab[16], val[24];
+        val[0] = '\0';
+        switch (r) {
+        case BUS_TRIG_MATCH: snprintf(lab, sizeof lab, "Match"); snprintf(val, sizeof val, "%s", s.match ? "on" : "off"); break;
+        case BUS_TRIG_ID: {
+            const bool ext = (s.mid & CAN_KEY_IDE) != 0u;
+            snprintf(lab, sizeof lab, "ID");
+            snprintf(val, sizeof val, ext ? "%08lX%c" : "%03lX%c", (unsigned long)(s.mid & CAN_ID_EXT_MAX), ext ? 'x' : 's');
+            break;
+        }
+        case BUS_TRIG_MASK:
+            snprintf(lab, sizeof lab, "ID mask");
+            if (s.mmask == CAN_KEY_MAX && cur < 0) snprintf(val, sizeof val, "all bits");
+            else snprintf(val, sizeof val, "%08lX", (unsigned long)(s.mmask & CAN_ID_EXT_MAX));
+            break;
+        case BUS_TRIG_ERR: snprintf(lab, sizeof lab, "Errors"); prop_format(P(BUS_MERR), s.merr, val, sizeof val); break;
+        default: {
+            const unsigned d = r - BUS_TRIG_D0;
+            snprintf(lab, sizeof lab, "Byte %u", d);
+            for (unsigned b = 0; b < 8u; b++) {               /* bit 7 first: x not compared */
+                const unsigned bit = 7u - b;
+                const bool cmp = (s.md[d] >> (BUS_MD_MASK_SHIFT + bit)) & 1u;
+                val[b] = !cmp ? 'x' : (((s.md[d] >> bit) & 1u) ? '1' : '0');
+            }
+            val[8] = '\0';
+            break;
+        }
+        }
+        lcd_fill_rect(0, row_y(i), BUS_LABEL_X, BUS_ROW_H, bg);
+        row_box(i, BUS_LABEL_X, TP_LABEL_W, lab, th->text_secondary, bg);
+        const uint16_t x0 = BUS_LABEL_X + TP_LABEL_W;
+        const uint16_t x1 = cells_text(i, x0, val, cur, th->text_primary, bg, th);
+        row_box(i, x1, (uint16_t)(LCD_WIDTH - x1), r >= BUS_TRIG_D0 && s.md[r - BUS_TRIG_D0] == 0u ? "  (any)" : "",
+                th->text_secondary, bg);
+        lcd_fill_rect(x0, (uint16_t)(row_y(i) + font_small.height), (uint16_t)(x1 - x0),
+                      (uint16_t)(BUS_ROW_H - font_small.height), bg);
+    }
+}
 
 void bus_ui_draw(bool full)
 {

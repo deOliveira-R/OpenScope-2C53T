@@ -489,6 +489,7 @@ static void test_locking_and_reentry(void)
  * after a key; which layer the display task paints. */
 
 #include "fw_screens_env.h"
+#include "bus_trig_screen.h"
 
 /* ── tests ─────────────────────────────────────────────────────────── */
 
@@ -522,6 +523,7 @@ static void test_fw_table(void)
     CHECK("not a mode: the scope, and current_mode says so", screen_base() == SCR_SCOPE && current_mode == MODE_OSCILLOSCOPE);
     CHECK("the Bus page's softkey bar: every label has a handler, no handler without a label",
           softkey_bar_valid(bus_screen_bar_for(true)) && softkey_bar_valid(bus_screen_bar_for(false)) &&
+          softkey_bar_valid(bus_trig_bar()) &&
           bus_screen_bar() == bus_screen_bar_for(false));   /* no probe on a bus (the defaults): not CAN's */
 }
 

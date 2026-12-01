@@ -24,6 +24,7 @@
 #include "settings_screen.h"
 #include "siggen_screen.h"
 #include "bus_screen.h"
+#include "bus_trig_screen.h"
 #include "meter_screen.h"
 #include "scope_screen.h"
 #include "osc_menu_screen.h"
@@ -148,7 +149,7 @@ static const screen_hooks_t ur_hooks = {
 
 static const screen_t *const ur_screens[] = {
     &home_screen, &scope_screen, &meter_screen, &siggen_screen, &bus_screen,
-    &settings_screen, &settings_sound_screen, &settings_about_screen,
+    &settings_screen, &settings_sound_screen, &settings_about_screen, &bus_trig_screen,
     &osc_menu_screen, &gallery_screen, &logo_screen, &power_prompt_screen,
 };
 _Static_assert(sizeof ur_screens / sizeof ur_screens[0] == SCR_COUNT, "one screen per id");

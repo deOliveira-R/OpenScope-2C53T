@@ -711,6 +711,7 @@ MODEL_PROP_FNS(bus_bits)    MODEL_PROP_FNS(bus_spimode) MODEL_PROP_FNS(bus_spils
 MODEL_PROP_FNS(bus_thlo)    MODEL_PROP_FNS(bus_thhi)    MODEL_PROP_FNS(bus_run)
 MODEL_PROP_FNS(bus_match)   MODEL_PROP_FNS(bus_mid)     MODEL_PROP_FNS(bus_merr)
 MODEL_PROP_FNS(bus_capture) MODEL_PROP_FNS(bus_view)
+MODEL_PROP_FNS(bus_mmask)   MODEL_PROP_FNS(bus_md)
 extern const char *const lbl_bus_line[];
 extern const char *const lbl_bus_parity[];
 extern const char *const lbl_bus_merr[];
