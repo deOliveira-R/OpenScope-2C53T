@@ -71,6 +71,7 @@ extern void system_clock_config(void);
 #include "model.h"
 #include "meter_link_policy.h"
 #include "meter_screen.h"       /* meter_softkeys_epoch: the softkey bar */
+#include "bus_auto.h"           /* bus_auto_service: a probe changed in Bus measured again */
 #include "bus_screen.h"         /* bus_softkeys_epoch: the Bus page's */
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -1108,6 +1109,7 @@ static void vInputTask(void *pvParameters)
         /* Property sets queued by other tasks (the shell's `set`), after the
          * key: the two never interleave. No-op when the queue is empty. */
         (void)model_exec_drain();
+        bus_auto_service();     /* a probe set to another line in Bus: its levels and wire measured (bus_auto.h) */
         input_call_serve();     /* a step another task asked this one to make (input_handler.h) */
         input_autooff_poll();   /* idle power-off (C15); no-op while "Off" */
         /* Backstop: the buzzer task ends a key click, but if it failed to

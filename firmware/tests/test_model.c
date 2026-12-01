@@ -1091,8 +1091,17 @@ static void test_bus_props(void)
     fresh();
     prop_note_t n;
     log_clear();
+    bus_setup.found[0] = BUS_WIRE_CANH;
+    bus_setup.unmeasured = 0u;
     CHECK(prop_set_local(P(BUS_CH1), BUS_LINE_CANL, ORIGIN_BOOT, &n) == PS_OK && bus_setup.line[0] == BUS_LINE_CANL);
     CHECK(g_log[0] == '\0');                                    /* boot: stored, nothing applied */
+    /* another line: what was measured of the probe is forgotten, and it is marked to be measured again */
+    CHECK(bus_setup.found[0] == BUS_WIRE_UNKNOWN && bus_setup.unmeasured == 1u);
+    bus_setup.found[0] = BUS_WIRE_CANH;
+    bus_setup.unmeasured = 0u;
+    CHECK(prop_set_local(P(BUS_CH1), BUS_LINE_CANL, ORIGIN_SHELL, &n) == PS_OK);   /* the same line: kept */
+    CHECK(bus_setup.found[0] == BUS_WIRE_CANH && bus_setup.unmeasured == 0u);
+    log_clear();
     CHECK(prop_set_local(P(BUS_HI2), 200, ORIGIN_SHELL, &n) == PS_OK && bus_setup.th_hi[1] == 200);
     CHECK(strcmp(g_log, "bus_apply;") == 0);
     g_fail = true;

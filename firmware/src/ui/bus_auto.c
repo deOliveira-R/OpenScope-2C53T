@@ -6,6 +6,7 @@
 #include "model.h"
 #include "fpga_bus.h"
 #include "bus_setup.h"
+#include "ui.h"           /* scope_show_popup */
 #include "watchdog.h"     /* health_checkin_self: each measurement waits on the acquisition task */
 
 /* The pair as bus.loN / bus.hiN, in the order that never has lo >= hi on the way (each set re-applies the decoder). */
@@ -32,11 +33,14 @@ bool bus_auto(bool all, char *msg, size_t n)
     int k = 0;
     bool ok = true, found_changed = false;
     msg[0] = '\0';
+    const uint8_t unmeasured = bus_setup.unmeasured;
+    bus_setup.unmeasured = 0u;                /* tried now, whatever comes of it: no retry on every pass */
 #define SAY(...) do { if ((size_t)k < n) k += snprintf(msg + k, n - (size_t)k, __VA_ARGS__); } while (0)
     for (uint8_t ch = 0; ch < BUS_PROBES; ch++) {
         const uint8_t line = bus_setup.line[ch];
         if (line == BUS_LINE_OFF) continue;
-        if (all || thresholds_default(ch)) {
+        const bool changed = (unmeasured & (1u << ch)) != 0u;
+        if (all || changed || thresholds_default(ch)) {
             bus_level_t lv;
             const char *why = "";
             const bool lv_ok = fpga_bus_level(ch, &lv, &why);
@@ -66,4 +70,15 @@ bool bus_auto(bool all, char *msg, size_t n)
     }
 #undef SAY
     return ok;
+}
+
+void bus_auto_service(void)
+{
+    if (bus_setup.unmeasured == 0u || !fpga_bus_attached()) return;
+    char msg[96];
+    (void)bus_auto(false, msg, sizeof msg);
+    if (!msg[0]) return;
+    char pop[104];
+    snprintf(pop, sizeof pop, "Bus:%s", msg);
+    scope_show_popup(pop);
 }

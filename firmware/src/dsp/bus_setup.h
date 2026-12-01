@@ -98,6 +98,8 @@ typedef struct {
     uint8_t  view;                      /* the page: bus_view_kind_t */
     uint8_t  found[BUS_PROBES];         /* the CAN wire each probe was found on (bus_wire_t): state the scope measured,
                                            not a setting (no property writes it; bus_auto does) */
+    uint8_t  unmeasured;                /* bit ch: probe ch's line changed since its levels and wire were measured
+                                           (state: the line's setter sets it, bus_auto clears it) */
 } bus_setup_t;
 
 /* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */

@@ -63,7 +63,14 @@ static prop_status_t applied(const prop_desc_t *p, int32_t old, uint8_t origin, 
     }
 
 int32_t bus_line_get(const prop_desc_t *p) { return bus_setup.line[p->arg]; }
-void    bus_line_store(const prop_desc_t *p, int32_t v) { bus_setup.line[p->arg] = (uint8_t)v; }
+/* A probe on another line: what was measured of it no longer holds (bus_auto_service measures it again in Bus). */
+void bus_line_store(const prop_desc_t *p, int32_t v)
+{
+    if (bus_setup.line[p->arg] == (uint8_t)v) return;
+    bus_setup.line[p->arg] = (uint8_t)v;
+    bus_setup.found[p->arg] = BUS_WIRE_UNKNOWN;
+    bus_setup.unmeasured |= (uint8_t)(1u << p->arg);
+}
 BUS_SETTER(bus_line)
 
 int32_t bus_rate_get(const prop_desc_t *p) { (void)p; return (int32_t)bus_setup.rate; }
