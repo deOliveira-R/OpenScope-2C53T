@@ -794,6 +794,8 @@ static bool claim(const char **why)
 
 static void release(void) { req = REQ_NONE; }
 
+static const char REQ_NOT_DONE[] = "the bus core did not do it";   /* post: taken, done, and it failed */
+
 static bool post(req_kind_t k, const char **why)
 {
     if (fpga_core_kind() != FPGA_CORE_BUS) { release(); *why = "the bus core is not loaded (set sys.instrument bus)"; return false; }
@@ -801,7 +803,7 @@ static bool post(req_kind_t k, const char **why)
     req = k;
     for (uint32_t t = 0; t < FPGA_BUS_REQ_TIMEOUT_MS && req != REQ_NONE; t++) vTaskDelay(pdMS_TO_TICKS(1));
     if (req != REQ_NONE) { req = REQ_NONE; *why = "the acquisition task did not take the request"; return false; }
-    if (!req_ok) *why = "the bus core did not do it";
+    if (!req_ok) *why = REQ_NOT_DONE;
     return req_ok;
 }
 
@@ -914,7 +916,7 @@ bool fpga_bus_level(uint8_t ch, bus_level_t *out, const char **why)
     req_level = none;                         /* the acquisition task's measurement replaces it, if it runs one */
     const bool ok = post(REQ_LEVEL, why);
     *out = req_level;
-    if (!ok && req_level.ok == false) *why = "no second level in the capture (no traffic on that line?)";
+    if (!ok && *why == REQ_NOT_DONE) *why = "no second level in the capture (no traffic on that line?)";   /* it ran */
     return ok;
 }
 

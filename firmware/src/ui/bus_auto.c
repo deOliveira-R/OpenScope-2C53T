@@ -56,13 +56,18 @@ void bus_front_apply(void)
     /* the two probes' codes subtract (the differential front end) only on one range and probe factor */
     bus_setup.same_scale = range[0] == range[1] && px[0] == px[1];
     if (moved) scope_frontend_hold(range, pos);
-    /* levels measured on another front end (or none) are stale: forgotten, and the probe measured again */
-    uint8_t stale = 0u;
-    for (uint8_t ch = 0; ch < BUS_PROBES; ch++)
-        if (bus_setup.meas_front[ch].range != range[ch] || bus_setup.meas_front[ch].pos != pos[ch]) stale |= (uint8_t)(1u << ch);
+    for (uint8_t ch = 0; ch < BUS_PROBES; ch++) { bus_setup.front[ch].range = range[ch]; bus_setup.front[ch].pos = pos[ch]; }
+    /* levels and thresholds taken on another front end (or none) are stale: forgotten, and the probe measured again */
+    const uint8_t stale = bus_setup_stale(&bus_setup);
     bus_setup.levels_known &= (uint8_t)~stale;
     bus_setup.offscale &= (uint8_t)~stale;
     bus_setup.unmeasured |= stale;
+}
+
+void bus_front_release(void)
+{
+    scope_frontend_release();
+    for (uint8_t ch = 0; ch < BUS_PROBES; ch++) bus_setup.front[ch].range = BUS_FE_RANGE_NONE;
 }
 
 bool bus_auto(bool all, char *msg, size_t n)
@@ -102,9 +107,9 @@ bool bus_auto(bool all, char *msg, size_t n)
                 else { SAY(" CH%u thresholds NOT set", ch + 1u); ok = false; continue; }
             }
             /* levels and thresholds taken on this front end: only now no longer stale (a failed try leaves the probe
-             * stale, so its thresholds, codes on the old front end, are set again by the next measurement) */
-            bus_setup.meas_front[ch].range = scope_frontend_range((uint8_t)(ch + 1u));
-            bus_setup.meas_front[ch].pos = (int8_t)scope_frontend_pos((uint8_t)(ch + 1u));
+             * stale, so its thresholds, codes on the old front end, are set again by the next measurement; a hand-set
+             * pair is taken by its setter) */
+            bus_setup_taken(&bus_setup, ch);
         }
         if (!bus_setup_line_can(line) || (!all && bus_setup.found[ch] != BUS_WIRE_UNKNOWN)) continue;
         fpga_bus_probe_t pr;

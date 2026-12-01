@@ -352,7 +352,7 @@ static void send_cmd(QueueHandle_t q, uint8_t cmd)
  * detached first (no record is written into a pool changing hands), the
  * capture core loaded (the scope's stored registers follow it: fpga_bus_exit
  * moves the posture generation), the scope's front end put back (routing,
- * ranges, positions: scope_frontend_release),
+ * ranges, positions: bus_front_release),
  * then the scope's views take their memory again (scope_apply.h). A detach
  * the acquisition task did not answer keeps the pool the bus's (the views
  * keep storing) until the next leave. Each reload is ~2.3 s on this task.
@@ -424,7 +424,7 @@ static bool bus_posture_enter(void)
     (void)fpga_bus_exit(&exit_why);
     shared_mem_release();
     scope_apply_pool_restore();
-    scope_frontend_release();
+    bus_front_release();
     scope_show_popup("Bus: core NOT loaded");
     return false;
 }
@@ -435,7 +435,7 @@ static void bus_posture_leave(void)
     if (!bus_posture_held()) return;
     const bool detached = fpga_bus_detach(&why);
     if (!fpga_bus_exit(&why)) scope_show_popup("Capture core NOT back");
-    scope_frontend_release();                        /* the scope's routing, ranges and positions, from its settings */
+    bus_front_release();                             /* the scope's routing, ranges and positions, from its settings */
     if (!detached)                              scope_show_popup("Bus: memory kept (busy)");
     else if (shared_mem_get(SHMEM_OWNER_BUS))   shared_mem_release();
     scope_apply_pool_restore();

@@ -15,6 +15,7 @@
     .mmask = CAN_KEY_MAX, .md = { 0 },                                                                       \
     .view = BUS_VIEW_TRACE,                                                                                  \
     .meas_front = { { BUS_FE_RANGE_NONE, 0 }, { BUS_FE_RANGE_NONE, 0 } },                                     \
+    .front = { { BUS_FE_RANGE_NONE, 0 }, { BUS_FE_RANGE_NONE, 0 } },                                          \
 }
 
 bus_setup_t bus_setup = BUS_SETUP_INIT;
@@ -202,4 +203,18 @@ bus_front_t bus_setup_front(uint8_t line, uint32_t probe_x, const float *nominal
         if (fits) break;
     }
     return f;
+}
+
+void bus_setup_taken(bus_setup_t *s, uint8_t ch)
+{
+    if (ch < BUS_PROBES && s->front[ch].range != BUS_FE_RANGE_NONE) s->meas_front[ch] = s->front[ch];
+}
+
+uint8_t bus_setup_stale(const bus_setup_t *s)
+{
+    uint8_t stale = 0u;
+    for (uint8_t ch = 0; ch < BUS_PROBES; ch++)
+        if (s->meas_front[ch].range != s->front[ch].range || s->meas_front[ch].pos != s->front[ch].pos)
+            stale |= (uint8_t)(1u << ch);
+    return stale;
 }

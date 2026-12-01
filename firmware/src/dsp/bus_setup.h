@@ -115,8 +115,10 @@ typedef struct {
                                            subtract (the differential front end); bus_auto writes it with the fronts */
     uint8_t  offscale;                  /* bit ch: probe ch's line went past the converter's range when last measured
                                            (bus_level_offscale; state: bus_auto writes it, a line change clears it) */
-    bus_front_t meas_front[BUS_PROBES]; /* the front end probe ch's levels (and the thresholds from them) were measured
-                                           on; another one in force makes them stale (state: bus_auto) */
+    bus_front_t meas_front[BUS_PROBES]; /* the front end probe ch's thresholds (and levels) were taken on, by a
+                                           measurement or by hand; another one held makes them stale (bus_setup_taken) */
+    bus_front_t front[BUS_PROBES];      /* the front end Bus holds for probe ch, BUS_FE_RANGE_NONE while it holds none
+                                           (state: ui/bus_auto.c bus_front_apply / bus_front_release) */
 } bus_setup_t;
 
 /* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */
@@ -186,5 +188,11 @@ void bus_setup_window(uint8_t line, int32_t *min_mv, int32_t *max_mv);
  * (ui/scope_cal.c scope_cal_nominal_table: the same for both channels, so two probes on one window get one range),
  * ranges its length. No range holds the window: the coarsest, its position clamped. */
 bus_front_t bus_setup_front(uint8_t line, uint32_t probe_x, const float *nominal_mv, unsigned ranges);
+
+/* Probe ch's thresholds (or levels) were just written, by a measurement or by hand: taken on the front end Bus holds
+ * (s->front), so no longer stale. While Bus holds none, nothing: codes on an unknown front end stay stale. */
+void bus_setup_taken(bus_setup_t *s, uint8_t ch);
+/* The probes (bits) whose thresholds and levels were not taken on the front end Bus holds. */
+uint8_t bus_setup_stale(const bus_setup_t *s);
 
 #endif

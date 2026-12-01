@@ -96,11 +96,12 @@ void    bus_spilsb_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.s
 BUS_SETTER(bus_spilsb)
 
 int32_t bus_thlo_get(const prop_desc_t *p) { return bus_setup.th_lo[p->arg]; }
-void    bus_thlo_store(const prop_desc_t *p, int32_t v) { bus_setup.th_lo[p->arg] = (uint8_t)v; }
+/* a threshold written (a measurement's or by hand) is a code on the front end Bus holds: taken there (bus_setup_taken) */
+void    bus_thlo_store(const prop_desc_t *p, int32_t v) { bus_setup.th_lo[p->arg] = (uint8_t)v; bus_setup_taken(&bus_setup, (uint8_t)p->arg); }
 BUS_SETTER(bus_thlo)
 
 int32_t bus_thhi_get(const prop_desc_t *p) { return bus_setup.th_hi[p->arg]; }
-void    bus_thhi_store(const prop_desc_t *p, int32_t v) { bus_setup.th_hi[p->arg] = (uint8_t)v; }
+void    bus_thhi_store(const prop_desc_t *p, int32_t v) { bus_setup.th_hi[p->arg] = (uint8_t)v; bus_setup_taken(&bus_setup, (uint8_t)p->arg); }
 BUS_SETTER(bus_thhi)
 
 int32_t bus_run_get(const prop_desc_t *p) { (void)p; return bus_setup.run ? 1 : 0; }

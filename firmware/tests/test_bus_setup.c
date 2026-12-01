@@ -130,6 +130,23 @@ int main(void)
     CHECK(bus_setup_front(BUS_LINE_KLINE, 1u, nom, SCOPE_CAL_RANGE_COUNT).range == 7u);    /* 16 V: 2 V/div */
     CHECK(bus_setup_front(BUS_LINE_CANL, 10u, nom, SCOPE_CAL_RANGE_COUNT).range == 4u);    /* x10: 200 mV/div at the BNC */
 
+    /* stale: thresholds and levels taken on another front end than the one Bus holds */
+    on(BUS_LINE_CANL, BUS_LINE_CANH);
+    CHECK(bus_setup_stale(&s) == 0u);                       /* Bus holds none, none taken */
+    bus_setup_taken(&s, 0);
+    CHECK(s.meas_front[0].range == BUS_FE_RANGE_NONE);      /* nothing held: nothing taken */
+    const bus_front_t held = { 6u, -63 }, other = { 4u, -31 };
+    s.front[0] = s.front[1] = held;
+    CHECK(bus_setup_stale(&s) == 3u);                       /* first entry: both to measure */
+    bus_setup_taken(&s, 0);                                 /* CH1 measured; CH2's measurement failed (no traffic) */
+    CHECK(bus_setup_stale(&s) == 2u);
+    bus_setup_taken(&s, 1);                                 /* ... then the user set CH2's pair by hand: kept */
+    CHECK(bus_setup_stale(&s) == 0u);
+    s.front[0] = other;                                     /* CH1 to x10: its range moved */
+    CHECK(bus_setup_stale(&s) == 1u);                       /* stale until a measurement (or the user) takes it */
+    s.front[0] = held;                                      /* back to x1: the pair is the one taken there */
+    CHECK(bus_setup_stale(&s) == 0u);
+
     printf("test_bus_setup: %u checks, %u failures\n", checks, fails);
     return fails ? 1 : 0;
 }

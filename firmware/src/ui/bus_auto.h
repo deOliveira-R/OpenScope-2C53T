@@ -20,6 +20,8 @@
  * (scope_frontend.h); same_scale follows. A probe whose levels and thresholds were not taken on the front end in force
  * (bus_setup meas_front: recorded only by a measurement that set them) has them forgotten and is marked unmeasured. */
 void bus_front_apply(void);
+/* The front end back to the scope (scope_frontend_release); Bus holds none (bus_setup front). */
+void bus_front_release(void);
 
 /* all: every probe (AUTO); else only what is missing (entry). What was done, in words, into msg (empty: nothing).
  * False: something could not be measured. */
