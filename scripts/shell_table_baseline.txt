@@ -38,7 +38,7 @@ fpga diag clear	cmd_fpga_diag_clear	0x01	fpga diag clear                 Clear F
 fpga interleave	cmd_fpga_interleave	0x00	fpga interleave [cal [piecewise]|tone]  Single-channel merge status (il.*); cal = B from a DC sweep (shorted CH1); tone = skew + B gain from a 5-50 MHz tone\r\nfpga interleave skew measure    B timing skew from a 5-50 MHz tone\r\n
 fpga meter reinit	cmd_fpga_meter_reinit	0x00	fpga meter reinit [submode]     Re-apply meter frontend + FPGA cfg\r\n
 fpga pollgap	cmd_fpga_pollgap	0x00	fpga pollgap [ms]               Poll cadence after the poll start (EXP-54; default 30)\r\n
-fpga reload	cmd_fpga_reload	0x00	fpga reload [builtin|core <n>|<family>]  Power-cycle the FPGA (PC6) and load a design, no unit power cycle\r\n
+fpga reload	cmd_fpga_reload	0x00	fpga reload [builtin|core <n>|<family> [auto|stored|builtin]]  Power-cycle the FPGA (PC6) and load a design, no unit\r\n                                power cycle (bus, can: the store's newest, else the built-in one)\r\n
 fpga roll	cmd_fpga_roll	0x00	fpga roll [code <hex>|code stock]  Roll (tb.roll, tb.rollstep) status: fifo, op03, newest point; code = entry byte\r\n
 fpga scope autoset	cmd_fpga_scope_autoset	0x01	fpga scope autoset              Autoset, as short AUTO (V/div, position, timebase, trigger)\r\n
 fpga scope basecal	cmd_fpga_scope_basecal	0x00	fpga scope basecal [banks]      Baseline correction, as long AUTO; input open (default banks 3)\r\n

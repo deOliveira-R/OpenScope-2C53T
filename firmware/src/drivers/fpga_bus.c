@@ -8,6 +8,8 @@
 #include "watchdog.h"
 #include "../dsp/bus_ident.h"
 #include "../util/fpga_cores.h"
+#include "fpga_builtin_cores.h"
+#include <stdio.h>                /* snprintf: the core's source */
 #include "scope_frontend.h"     /* fpga_scope_posture_gen: the capture core back is the scope's posture back */
 #include "../dsp/bus_setup.h"   /* bus_capture_t */
 #include "fpga_can_regs.h"      /* the CAN core: the differential front end, the deep capture */
@@ -820,20 +822,57 @@ uint8_t fpga_bus_loaded_family(void)
     return bus_ident_parse(r).family;
 }
 
-bool fpga_bus_enter(fcore_family_t fam, const char **why)
+/* Which core the last fpga_bus_load sent and the load it was (fboot.core_loads): a later load by another path
+ * (`fpga reload core N`, a boot core) is not named after it. */
+static char     src_text[FPGA_BUS_SOURCE_LEN];
+static uint32_t src_load;
+
+const char *fpga_bus_core_source(void)
+{
+    if (fpga_core_kind() != FPGA_CORE_BUS) return "none (no bus core in)";
+    if (src_load != fboot.core_loads || src_text[0] == '\0') return "loaded another way (fpga reload core / boot core)";
+    return src_text;
+}
+
+bool fpga_bus_load(fcore_family_t fam, fcore_pick_t pick, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
-    if (fpga_bus_loaded_family() == (uint8_t)fam) return true;
     fcore_info_t info;
-    if (fcore_find(fam, &info, slot_tick) != FCORE_OK) { *why = "no valid core of that family in the flash (scripts/fpga_put.py)"; return false; }
+    const bool stored = fcore_find(fam, &info, slot_tick) == FCORE_OK;
+    const fpga_builtin_core_t *const bi = fpga_builtin_core((uint8_t)fam);
+    fcore_src_t srcs[FCORE_SOURCES_MAX];
+    const uint8_t n = fcore_sources(pick, stored, bi != NULL, srcs);
+    if (n == 0u) {
+        *why = pick == FCORE_PICK_STORED ? "no valid core of that family in the store" :
+               pick == FCORE_PICK_BUILTIN ? "no core of that family built in" : "no core of that family, stored or built in";
+        return false;
+    }
     fpga_reload_report_t rep;
-    const fpga_reload_status_t rs = fpga_reload(slot_payload, &info, info.len, &rep);
-    /* the core's own identity must name the family its header claims (fpga_bus_service adopts it) */
-    if (rs == FPGA_RELOAD_OK && fpga_bus_loaded_family() == (uint8_t)fam) return true;
-    *why = rs != FPGA_RELOAD_OK ? "the stored core did not load" :
-           fpga_core_kind() != FPGA_CORE_BUS ? "the stored core is not a bus core" : "the stored core is of another family";
-    if (rs != FPGA_RELOAD_NOT_EMPTY) (void)fpga_reload(NULL, NULL, 0, &rep);   /* the capture core back */
+    fpga_reload_status_t rs = FPGA_RELOAD_OK;
+    for (uint8_t i = 0u; i < n; i++) {
+        const bool from_store = srcs[i] == FCORE_SRC_STORED;
+        rs = from_store ? fpga_reload(slot_payload, &info, info.len, &rep)
+                        : fpga_reload(fpga_builtin_payload, (void *)bi, bi->len, &rep);
+        /* the core's own identity must name the family asked for (fpga_bus_service adopts it) */
+        if (rs == FPGA_RELOAD_OK && fpga_bus_loaded_family() == (uint8_t)fam) {
+            if (from_store) snprintf(src_text, sizeof src_text, "stored, entry %u '%s'", (unsigned)info.entry, info.name);
+            else            snprintf(src_text, sizeof src_text, "built-in '%s'", bi->name);
+            src_load = fboot.core_loads;
+            return true;
+        }
+        *why = rs != FPGA_RELOAD_OK ? (from_store ? "the stored core did not load" : "the built-in core did not load") :
+               fpga_core_kind() != FPGA_CORE_BUS ? (from_store ? "the stored core is not a bus core" : "the built-in core is not a bus core") :
+               (from_store ? "the stored core is of another family" : "the built-in core is of another family");
+        if (rs == FPGA_RELOAD_NOT_EMPTY) return false;   /* the FPGA did not power down: the design in stays */
+    }
+    (void)fpga_reload(NULL, NULL, 0, &rep);           /* none would do: the capture core back */
     return false;
+}
+
+bool fpga_bus_enter(fcore_family_t fam, const char **why)
+{
+    if (fpga_bus_loaded_family() == (uint8_t)fam) return true;
+    return fpga_bus_load(fam, FCORE_PICK_AUTO, why);
 }
 
 bool fpga_bus_exit(const char **why)

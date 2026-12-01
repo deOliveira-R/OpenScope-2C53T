@@ -77,6 +77,25 @@ bool fcore_family_parse(const char *s, fcore_family_t *out)
     return true;
 }
 
+uint8_t fcore_sources(fcore_pick_t pick, bool stored, bool builtin, fcore_src_t out[FCORE_SOURCES_MAX])
+{
+    uint8_t n = 0u;
+    if (stored && pick != FCORE_PICK_BUILTIN) out[n++] = FCORE_SRC_STORED;
+    if (builtin && pick != FCORE_PICK_STORED) out[n++] = FCORE_SRC_BUILTIN;
+    return n;
+}
+
+bool fcore_pick_parse(const char *s, fcore_pick_t *out)
+{
+    static const struct { const char *name; fcore_pick_t pick; } picks[] = {
+        { "auto", FCORE_PICK_AUTO }, { "stored", FCORE_PICK_STORED }, { "builtin", FCORE_PICK_BUILTIN },
+    };
+    if (s == NULL || out == NULL) return false;
+    for (uint32_t i = 0; i < sizeof picks / sizeof picks[0]; i++)
+        if (strcmp(s, picks[i].name) == 0) { *out = picks[i].pick; return true; }
+    return false;
+}
+
 void fcore_write_header(uint8_t out[FCORE_HDR_LEN], const fcore_info_t *info)
 {
     memset(out, 0, FCORE_HDR_LEN);

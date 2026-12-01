@@ -238,7 +238,7 @@ void cmd_bus(const char *args)
                              scope_frontend_pos(ch), w ? "written" : "not written", vr, code,
                              (bus_setup.offscale >> (ch - 1u)) & 1u ? ", OFF-SCALE" : "");
         }
-        usb_debug_printf("bus: same scale %s\r\n", bus_setup.same_scale ? "yes" : "no");
+        usb_debug_printf("bus: same scale %s; core %s\r\n", bus_setup.same_scale ? "yes" : "no", fpga_bus_core_source());
         return;
     }
     if (!strcmp(c, "probe")) {                  /* which way round a CAN probe decodes (the AUTO key's wire test) */

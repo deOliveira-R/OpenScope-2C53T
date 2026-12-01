@@ -373,15 +373,6 @@ static fcore_family_t bus_family_wanted(void)
     return bus_setup_is_can(&bus_setup) ? FCORE_FAMILY_CAN : FCORE_FAMILY_BUS;
 }
 
-/* a header of that family in the store (no payload check: the load checks it) */
-static bool family_stored(fcore_family_t fam)
-{
-    fcore_info_t info;
-    for (uint8_t e = 0; e < FCORE_ENTRIES; e++)
-        if (fcore_info(e, &info) == FCORE_OK && info.state == FCORE_VALID && info.family == (uint8_t)fam) return true;
-    return false;
-}
-
 static bool bus_core_load(const char **why)
 {
     const fcore_family_t want = bus_family_wanted();
@@ -390,14 +381,13 @@ static bool bus_core_load(const char **why)
 }
 
 /* ui.h: the probes moved to another family's bus while in Bus: that family's core in place of the one in (the ring
- * and catalog dropped and attached again, the decoder applied); the one in stays when there is none. */
+ * and catalog dropped and attached again, the decoder applied); the one it had again when that one does not load. */
 bool input_bus_core_switch(void)
 {
     if (!fpga_bus_attached()) return false;
     const fcore_family_t want = bus_family_wanted();
     const uint8_t had = fpga_bus_loaded_family();
     if (had == (uint8_t)want) return true;
-    if (want == FCORE_FAMILY_CAN && !family_stored(FCORE_FAMILY_CAN)) return true;   /* the bus core in decodes CAN */
     bus_pool_t *const pool = (bus_pool_t *)shared_mem_get(SHMEM_OWNER_BUS);
     const char *why = "";
     if (pool == NULL || !fpga_bus_detach(&why)) return false;

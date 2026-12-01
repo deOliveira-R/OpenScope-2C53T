@@ -134,6 +134,18 @@ typedef bool (*fcore_read_fn)(void *ctx, uint32_t region_off, void *buf, uint32_
 const char *fcore_status_str(fcore_status_t st);
 /* A family this firmware knows (uploads take only these). */
 bool fcore_family_known(uint8_t family);
+/* Where a bus-family load takes its core from (fpga_bus_load): AUTO tries the store's newest valid core of the family
+ * first (a development core put there wins), then the one built into the image (the release,
+ * drivers/fpga_builtin_cores.h), so a stored core that does not load or does not identify falls through to the
+ * release instead of shadowing it; STORED or BUILTIN tries only that one (`fpga reload <family> stored|builtin`). */
+typedef enum { FCORE_PICK_AUTO = 0, FCORE_PICK_STORED, FCORE_PICK_BUILTIN } fcore_pick_t;
+typedef enum { FCORE_SRC_STORED = 0, FCORE_SRC_BUILTIN } fcore_src_t;
+#define FCORE_SOURCES_MAX 2u
+/* The sources to try, in order, into out; stored / builtin: whether the family has one there. Returns how many. */
+uint8_t fcore_sources(fcore_pick_t pick, bool stored, bool builtin, fcore_src_t out[FCORE_SOURCES_MAX]);
+/* "auto", "stored", "builtin"; false if none. */
+bool fcore_pick_parse(const char *s, fcore_pick_t *out);
+
 /* "bus", "can", "capture", or NULL for a family this firmware does not know. */
 const char *fcore_family_name(uint8_t family);
 /* A known family by name or decimal number; false if neither. */

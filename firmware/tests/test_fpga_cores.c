@@ -4,7 +4,7 @@
  * refusal, the newest valid core of a family (bus, can, capture; a newer
  * firmware's family listed only), where AUTO uploads go, a full
  * store, the boot flag on one entry, the claim (no write without it, reads
- * without it), every status string. Real region layer over a NOR model; an
+ * without it), every status string, where a bus-family load takes its core from. Real region layer over a NOR model; an
  * upload must not change one byte outside its entry.
  * The payloads here are synthetic bytes, not FPGA designs.
  */
@@ -561,6 +561,26 @@ static void test_dropped_program(void)
     drop_programs = false;
 }
 
+/* Where a bus-family load takes its core from: AUTO the store first, then the built-in one; a pick only that one. */
+static void test_sources(void)
+{
+    fcore_src_t s[FCORE_SOURCES_MAX];
+    CHECK(fcore_sources(FCORE_PICK_AUTO, true, true, s) == 2u && s[0] == FCORE_SRC_STORED && s[1] == FCORE_SRC_BUILTIN,
+          "auto: stored then built-in");
+    CHECK(fcore_sources(FCORE_PICK_AUTO, false, true, s) == 1u && s[0] == FCORE_SRC_BUILTIN, "auto, none stored");
+    CHECK(fcore_sources(FCORE_PICK_AUTO, true, false, s) == 1u && s[0] == FCORE_SRC_STORED, "auto, none built in");
+    CHECK(fcore_sources(FCORE_PICK_AUTO, false, false, s) == 0u, "auto, nowhere");
+    CHECK(fcore_sources(FCORE_PICK_BUILTIN, true, true, s) == 1u && s[0] == FCORE_SRC_BUILTIN, "builtin only");
+    CHECK(fcore_sources(FCORE_PICK_BUILTIN, true, false, s) == 0u, "builtin asked, none built in");
+    CHECK(fcore_sources(FCORE_PICK_STORED, true, true, s) == 1u && s[0] == FCORE_SRC_STORED, "stored only");
+    CHECK(fcore_sources(FCORE_PICK_STORED, false, true, s) == 0u, "stored asked, none stored");
+    fcore_pick_t p;
+    CHECK(fcore_pick_parse("auto", &p) && p == FCORE_PICK_AUTO, "parse auto");
+    CHECK(fcore_pick_parse("stored", &p) && p == FCORE_PICK_STORED, "parse stored");
+    CHECK(fcore_pick_parse("builtin", &p) && p == FCORE_PICK_BUILTIN, "parse builtin");
+    CHECK(!fcore_pick_parse("store", &p) && !fcore_pick_parse("", &p) && !fcore_pick_parse(NULL, &p), "parse refuses");
+}
+
 int main(void)
 {
     printf("=== FPGA core store tests ===\n");
@@ -580,6 +600,7 @@ int main(void)
     run("boot find", test_boot_find);
     run("unclaimed region", test_unclaimed);
     run("dropped program", test_dropped_program);
+    run("sources of a load", test_sources);
     printf("%d tests, %d failed\n", tests_run, tests_failed);
     free(mem);
     return tests_failed ? 1 : 0;

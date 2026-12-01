@@ -64,6 +64,7 @@
 #include "scope_selfcal_run.h"
 #include "../util/calpage.h"
 #include "fpga.h"
+#include "fpga_bus.h"            /* fpga reload <bus family>: Bus's loader; fpga cores: the bus core's source */
 #include "lcd.h"
 #include "meter_auto.h"
 #include "meter_autoselect.h"
@@ -1362,7 +1363,8 @@ void cmd_fpga_diag_clear(void)
  *   fpga cores pos | end
  *   fpga cores boot <n> on|off                the entry loads at power-on (one entry at most)
  *   fpga cores clear <n>
- *   fpga reload [builtin | core <n> | <family>]   PC6 power cycle of the FPGA, then upload
+ *   fpga reload [builtin | core <n> | <family> [auto|stored|builtin]]   PC6 power cycle of the FPGA, then upload
+ *     (a bus family: Bus's own loader, fpga_bus_load: the store's newest, then the built-in one, or the one named)
  * (`fpga core`, without the s, is the running capture core's status: shell_scope.c.)
  * <family> is a name (bus, can, capture) or its number. scripts/fpga_put.py drives this;
  * every reply starts "fpga cores:" / "fpga reload:" and a failure says "err".
@@ -1461,6 +1463,7 @@ static void fcore_list(void)
         else           snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "builtin (boot%s)", live ? ", after removing a running design" : "");
     }
     usb_debug_printf("fpga cores: FPGA was sent: %s\r\n", s_fpga_loaded);
+    if (fpga_bus_active()) usb_debug_printf("fpga cores: bus core in: %s\r\n", fpga_bus_core_source());
 }
 
 void cmd_fpga_cores(const char *args)
@@ -1555,7 +1558,7 @@ static bool fcore_payload(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
 
 void cmd_fpga_reload(const char *args)
 {
-    static const char usage[] = "Usage: fpga reload [builtin | core <n> | <family>]\r\n";
+    static const char usage[] = "Usage: fpga reload [builtin | core <n> | <family> [auto|stored|builtin]]\r\n";
     char w[FCORE_NAME_LEN + 2];
     const char *p = args;
     bool stored = false;
@@ -1569,7 +1572,23 @@ void cmd_fpga_reload(const char *args)
         if (strcmp(w, "core") == 0) {
             if (!fcore_word(&p, w, sizeof w) || !fcore_entry_arg(w, &entry) || *p != '\0') { usb_send_str(usage); return; }
             st = fcore_verify(entry, &info, fcore_tick);
-        } else if (fcore_family_parse(w, &fam) && *p == '\0') {
+        } else if (fcore_family_parse(w, &fam)) {
+            fcore_pick_t pick = FCORE_PICK_AUTO;
+            if (fcore_word(&p, w, sizeof w) && !fcore_pick_parse(w, &pick)) { usb_send_str(usage); return; }
+            if (*p != '\0') { usb_send_str(usage); return; }
+            if (fam != FCORE_FAMILY_CAPTURE) {       /* a bus family: Bus's own loader (the store, then built in) */
+                const char *why = "";
+                if (fpga_bus_load(fam, pick, &why)) {
+                    snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "%s", fpga_bus_core_source());
+                    usb_debug_printf("fpga reload: ok %s\r\n", s_fpga_loaded);
+                } else {
+                    snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "%s",
+                             fpga_core_kind() == FPGA_CORE_CAPTURE ? "builtin (a bus core did not load)" : "unknown");
+                    usb_debug_printf("fpga reload: err %s\r\n", why);
+                }
+                return;
+            }
+            if (pick == FCORE_PICK_BUILTIN) { usb_send_str(usage); return; }   /* the capture core built in: `builtin` */
             st = fcore_find(fam, &info, fcore_tick);
         } else {
             usb_send_str(usage);

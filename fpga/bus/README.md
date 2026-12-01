@@ -199,7 +199,13 @@ end, addressed reads and its identity. The contract is `rtl/can_pkg.sv` (generat
 
 ## On the unit
 
-    python3 scripts/fpga_put.py fpga/bus/build/top.fs --family bus --name bus   # into the core store (boot off)
+The released builds are compiled into the firmware (firmware/src/drivers/fpga_builtin_cores.h: bus_b3_s26 and
+can_c1_s9, regenerated from build/top.fs and build/can.fs with scripts/fs2header.py, as that header says): Bus works
+with nothing uploaded. A core put in the store wins over the built-in one of its family (development); one that does
+not load or does not identify falls through to the built-in one. `bus stat` and `fpga cores` name the core that is in;
+`fpga reload bus|can [stored|builtin]` picks one.
+
+    python3 scripts/fpga_put.py fpga/bus/build/top.fs --family bus --name bus   # a development build into the store
     python3 scripts/fpga_put.py fpga/bus/build/can.fs --family can --name can   # the CAN core, the same way
     # then in the firmware's shell (the Bus instrument, bus.* properties; describe bus.*):
     #   set bus.ch1 canl; set bus.rate 500000; set sys.instrument bus; bus level 1; bus read 50; bus stat

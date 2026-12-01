@@ -3,9 +3,9 @@
  *
  * The Bus instrument loads OpenScope's bus analyser core (fpga/bus) into the FPGA in place of the capture core,
  * configures a decoder, and empties the core's record FIFO every FPGA_BUS_POLL_MS into a ring the consumers take
- * records from. The core is loaded from the flash core store (util/fpga_cores.h, scripts/fpga_put.py): the newest
- * valid core of the family asked for, accepted only when its answer to
- * E2 says it is the bus core (fpga_core_kind() == FPGA_CORE_BUS); leaving loads the compiled-in capture core again.
+ * records from. The core of the family asked for comes from the flash core store (util/fpga_cores.h,
+ * scripts/fpga_put.py: development) when it holds a valid one, else from the image (fpga_builtin_cores.h: the
+ * release), accepted only when its answer to E2 names that family; leaving loads the compiled-in capture core again.
  *
  * The ring is the Bus instrument's part of the shared pool (dsp/bus_pool.h): attached when the Bus posture takes
  * the pool, detached before it gives it back (tasks/input_handler.c). The CAN catalog sits next to it and is fed
@@ -73,10 +73,16 @@ typedef struct {
     bool     running;            /* a decoder configured and on */
 } fpga_bus_stats_t;
 
-/* Load the newest valid core of family fam from the flash core store (nothing when a core of that family is in);
- * accepted only when its own identity (E2) names that family. False (and the capture core back, if the FPGA was
- * touched) with *why. A ring attached to the core it replaces is dropped with it (fpga_bus_attach again). */
+/* Load a core of family fam from the sources pick allows, in fcore_sources' order (AUTO: the store's newest valid
+ * core, then the built-in one), each accepted only when its own identity (E2) names that family; one that does not
+ * load or identify gives way to the next. False (and the capture core back, if the FPGA was touched) with *why. A
+ * ring attached to the core it replaces is dropped with it (fpga_bus_attach again). */
+bool fpga_bus_load(fcore_family_t fam, fcore_pick_t pick, const char **why);
+/* fpga_bus_load(fam, AUTO) unless a core of that family is in already. */
 bool fpga_bus_enter(fcore_family_t fam, const char **why);
+/* Which core is in, in words: "built-in 'NAME'", "stored, entry N 'NAME'", or how it came otherwise. */
+#define FPGA_BUS_SOURCE_LEN 56u   /* "stored, entry 7 '" + a store name (FCORE_NAME_LEN) + "'" and the NUL */
+const char *fpga_bus_core_source(void);
 /* The loaded bus-kind core's family (its E2: FPGA_CAN_ID_FAM_*), FPGA_BUS_FAMILY_NONE with none in. */
 #define FPGA_BUS_FAMILY_NONE 0xFFu
 uint8_t fpga_bus_loaded_family(void);

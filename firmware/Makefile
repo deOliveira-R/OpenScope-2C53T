@@ -106,6 +106,7 @@ C_SOURCES += src/ui/bus_trig_screen.c
 C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
 C_SOURCES += src/drivers/fpga_bitstream_core.c
+C_SOURCES += src/drivers/fpga_builtin_cores.c
 C_SOURCES += src/drivers/fpga_meter_plan.c
 C_SOURCES += src/drivers/dac.c
 C_SOURCES += src/drivers/dac_output.c
@@ -1344,11 +1345,14 @@ test-math-channel: $(BUILD_DIR)/test_math_channel
 	$<
 .PHONY: test-math-channel test-persistence
 
-# The built-in FPGA design is a complete Gowin stream for this chip. See
-# tests/test_fpga_bitstream.c.
+# The built-in FPGA designs (the capture core, the released bus cores) are
+# complete Gowin streams for this chip. See tests/test_fpga_bitstream.c.
 $(BUILD_DIR)/test_fpga_bitstream: tests/test_fpga_bitstream.c src/drivers/fpga_bitstream_core.c \
-                                  src/drivers/fpga_bitstream_core.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O1 -Wall -Wextra -Werror -Isrc/drivers $< src/drivers/fpga_bitstream_core.c -o $@
+                                  src/drivers/fpga_bitstream_core.h src/drivers/fpga_builtin_cores.c \
+                                  src/drivers/fpga_builtin_cores.h src/drivers/fpga_bitstream_bus.h \
+                                  src/drivers/fpga_bitstream_can.h src/util/fpga_cores.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O1 -Wall -Wextra -Werror -Isrc/drivers -Isrc/util $< src/drivers/fpga_bitstream_core.c \
+		src/drivers/fpga_builtin_cores.c -o $@
 
 .PHONY: test-fpga-bitstream
 test-fpga-bitstream: $(BUILD_DIR)/test_fpga_bitstream

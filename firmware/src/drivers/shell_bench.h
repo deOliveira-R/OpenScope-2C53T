@@ -129,7 +129,7 @@ void cmd_spi3_seq(const char *args);
           "bus level 1|2 | read [n]|stop | mark | stat | cat [clear]  Bus analyser: thresholds | records | event mark | counters | CAN IDs\r\n" \
           "                                (enter: set sys.instrument bus; settings: set bus.*)\r\n"), \
     CMD_A("fpga reload", cmd_fpga_reload, 0, \
-          "fpga reload [builtin|core <n>|<family>]  Power-cycle the FPGA (PC6) and load a design, no unit power cycle\r\n"), \
+          "fpga reload [builtin|core <n>|<family> [auto|stored|builtin]]  Power-cycle the FPGA (PC6) and load a design, no unit\r\n" "                                power cycle (bus, can: the store's newest, else the built-in one)\r\n"), \
     CMD_V("fpga configbb", cmd_fpga_configbb, SC_EXACT, \
           "fpga configbb                   Run GPIO bit-bang SSPI config on demand (H7 step 1)\r\n"), \
     CMD_V("fpga scope cal", cmd_fpga_scope_cal, SC_EXACT, \
