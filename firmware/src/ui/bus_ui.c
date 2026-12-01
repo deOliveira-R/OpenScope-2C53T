@@ -538,15 +538,15 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
         snprintf(v + k, sizeof v - (size_t)k, "V");                                /* the pairs' unit */
     }
     const bool fits = ph->ok[w->dec_ch];
-    if (!fits) snprintf(v, sizeof v, "the line does not fit this frame (bus.rate? levels: AUTO)");
+    if (!fits) snprintf(v, sizeof v, "line does not fit the frame: bus.rate? AUTO?");
     bool warn = !fits;
     const bool x0 = bus_setup_wire_conflict(s, 0), x1 = bus_setup_wire_conflict(s, 1);
     if (x0 && x1) {                                       /* both set the other way round */
-        snprintf(v, sizeof v, "CH1 and CH2 are on the other wires: probes swapped? (or set them to can)");
+        snprintf(v, sizeof v, "probes swapped? swap them, or set both to can");
         warn = true;
     } else if (x0 || x1) {                                /* one probe set to one wire and found on the other */
         const unsigned c = x0 ? 0u : 1u;
-        snprintf(v, sizeof v, "CH%u is set %s but is on %s: probe on the wrong wire?", c + 1u,
+        snprintf(v, sizeof v, "CH%u set %s, found on %s: wrong wire?", c + 1u,
                  s->line[c] == BUS_LINE_CANL ? "CAN-L" : "CAN-H", s->found[c] == BUS_WIRE_CANH ? "CAN-H" : "CAN-L");
         warn = true;
     }
