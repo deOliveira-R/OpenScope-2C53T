@@ -25,6 +25,7 @@ static const screen_t S_SCOPE    = ENV_BASE("scope",    SCR_SCOPE,    MODE_OSCIL
 static const screen_t S_METER    = ENV_BASE("meter",    SCR_METER,    MODE_MULTIMETER,   1);
 static const screen_t S_SIGGEN   = ENV_BASE("siggen",   SCR_SIGGEN,   MODE_SIGNAL_GEN,   2);
 static const screen_t S_SETTINGS = ENV_BASE("settings", SCR_SETTINGS, MODE_SETTINGS,     SCR_INSTRUMENT_NONE);
+static const screen_t S_BUS      = ENV_BASE("bus",      SCR_BUS,      MODE_BUS,          MODE_BUS);
 
 static int g_after; static scr_res_t g_after_res;
 static void h_after(scr_res_t r) { g_after++; g_after_res = r; }
@@ -36,7 +37,7 @@ static void boot(device_mode_t mode)
     env_fresh(mode);
     screen_reset();
     screen_register(&S_SCOPE); screen_register(&S_METER); screen_register(&S_SIGGEN);
-    screen_register(&S_SETTINGS); screen_register(&home_screen);
+    screen_register(&S_SETTINGS); screen_register(&S_BUS); screen_register(&home_screen);
     screen_set_hooks(&HOOKS);
     screen_init(screen_base_for_mode(mode));
     g_after = 0;
@@ -92,7 +93,8 @@ static void test_table(void)
                   home_tile((home_item_t)j)->mode != t->mode;
     }
     CHECK("every row: token, label, icon, a mode that is not Home, all distinct", ok);
-    CHECK("an instrument row carries the model's sys.instrument value of its mode", ok && inst == 3);
+    CHECK("an instrument row carries the model's sys.instrument value of its mode; every instrument has its row",
+          ok && inst == model_instrument_count());
     CHECK("out of range: no row", home_tile(HOME_ITEM_COUNT) == NULL);
     CHECK("tokens are the names `ui screen` gave before (meter scope siggen settings)",
           strcmp(home_tile(HOME_ITEM_METER)->token, "meter") == 0 &&
@@ -137,7 +139,7 @@ static void test_left_right(void)
     CHECK("LEFT from Oscilloscope: Multimeter; again: wraps to the last entry",
           home_screen_selected() == HOME_ITEM_METER && env_key(BTN_LEFT) == SCR_DRAW &&
           home_screen_selected() == HOME_ITEM_COUNT - 1);
-    CHECK("`ui screen` follows the selection", strcmp(described(), "home=settings") == 0);
+    CHECK("`ui screen` follows the selection", strcmp(described(), "home=bus") == 0);
     const env_epochs_t e1 = env_epochs();
     CHECK("no owner call, no mode change, no settings note, no property epoch moved",
           env_log_is("") && current_mode == MODE_HOME && screen_base() == SCR_HOME &&

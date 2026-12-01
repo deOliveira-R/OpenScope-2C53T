@@ -40,6 +40,7 @@ typedef enum {
     HOME_ICON_SCOPE,
     HOME_ICON_SIGGEN,
     HOME_ICON_GEAR,
+    HOME_ICON_BUS,
     HOME_ICON_COUNT
 } home_icon_t;
 
@@ -47,7 +48,7 @@ typedef enum {
 #define HOME_NO_INSTRUMENT  0xFFu
 
 /* X(id, token, label, icon, mode, instrument), in the order shown (stock's
- * ms[0xF69] values for the first four). `token` is the `ui screen` name
+ * ms[0xF69] values for the first four; ours after them). `token` is the `ui screen` name
  * ("home=meter"); `mode` is the device mode the entry's view is (what long
  * MENU preselects and BACK returns to); `instrument` is its sys.instrument
  * value, or HOME_NO_INSTRUMENT for a page that is no instrument. */
@@ -55,7 +56,8 @@ typedef enum {
     X(METER,    "meter",    "Multimeter",       HOME_ICON_METER,  MODE_MULTIMETER,   1) \
     X(SCOPE,    "scope",    "Oscilloscope",     HOME_ICON_SCOPE,  MODE_OSCILLOSCOPE, 0) \
     X(SIGGEN,   "siggen",   "Signal Generator", HOME_ICON_SIGGEN, MODE_SIGNAL_GEN,   2) \
-    X(SETTINGS, "settings", "Settings",         HOME_ICON_GEAR,   MODE_SETTINGS,     HOME_NO_INSTRUMENT)
+    X(SETTINGS, "settings", "Settings",         HOME_ICON_GEAR,   MODE_SETTINGS,     HOME_NO_INSTRUMENT) \
+    X(BUS,      "bus",      "Bus Analyser",     HOME_ICON_BUS,    MODE_BUS,          3)
 
 typedef enum {
 #define X(id, token, label, icon, mode, inst) HOME_ITEM_##id,

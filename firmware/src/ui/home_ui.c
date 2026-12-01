@@ -150,6 +150,12 @@ static void draw_icon(home_item_t it, int x, int y, int w, int h, uint16_t c, ui
         square(x + w / 8, w * 3 / 4, y + h / 3, h / 8, 2, a);
         sine(x + w / 8, w * 3 / 4, y + h * 2 / 3, h / 8, 2, c);
         break;
+    case HOME_ICON_BUS:
+        /* Two wires of a bus, each with its bits: CAN-H over CAN-L. */
+        rect_outline(x, y, w, h, c);
+        square(x + w / 8, w * 3 / 4, y + h / 3, h / 8, 3, a);
+        square(x + w / 8, w * 3 / 4, y + h * 2 / 3, h / 8, 3, c);
+        break;
     case HOME_ICON_GEAR:
     default: {
         /* A gear. */

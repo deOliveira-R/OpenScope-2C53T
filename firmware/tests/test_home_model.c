@@ -19,16 +19,20 @@ static int run, passed;
 static void test_order_and_labels(void)
 {
     printf("items (stock 0x0804C924 order)\n");
-    CHECK("0 Multimeter, 1 Oscilloscope, 2 Signal Generator, 3 Settings",
+    CHECK("0 Multimeter, 1 Oscilloscope, 2 Signal Generator, 3 Settings (stock's), then 4 Bus Analyser",
           strcmp(home_item_label(HOME_ITEM_METER), "Multimeter") == 0 &&
           strcmp(home_item_label(HOME_ITEM_SCOPE), "Oscilloscope") == 0 &&
           strcmp(home_item_label(HOME_ITEM_SIGGEN), "Signal Generator") == 0 &&
           strcmp(home_item_label(HOME_ITEM_SETTINGS), "Settings") == 0 &&
-          HOME_ITEM_COUNT == 4);
+          strcmp(home_item_label(HOME_ITEM_BUS), "Bus Analyser") == 0 &&
+          home_tile(HOME_ITEM_BUS)->mode == MODE_BUS && home_tile(HOME_ITEM_BUS)->instrument == (uint8_t)MODE_BUS   /* sys.instrument bus */ &&
+          HOME_ITEM_COUNT == 5);
+    CHECK("a power-off in Bus records no last screen: the next boot is Home (the bus core is never in at boot)",
+          startup_screen_of_mode(MODE_BUS) == STARTUP_SCREEN_NONE);
     int ok = 1;
     for (int i = 0; i < (int)HOME_ITEM_COUNT; i++)
         ok &= home_item_for_mode(home_item_mode((home_item_t)i)) == (home_item_t)i;
-    CHECK("item -> mode -> item round-trips for all four", ok);
+    CHECK("item -> mode -> item round-trips for all of them", ok);
     CHECK("MODE_HOME is not an item", home_item_for_mode(MODE_HOME) == HOME_ITEM_COUNT);
     CHECK("labels fit stock's 170 px box at ~9 px/char (<= 18 chars)",
           strlen(home_item_label(HOME_ITEM_SIGGEN)) <= 18);
@@ -52,23 +56,26 @@ static void test_left_right_wrap(void)
     printf("LEFT/RIGHT (0x0800B226 / 0x0800B7FA)\n");
     home_t h = HOME_INIT;
     h.sel = HOME_ITEM_METER;
+    const home_item_t last = (home_item_t)(HOME_ITEM_COUNT - 1);   /* stock wraps its four; ours all of them */
     home_result_t r = home_key(&h, HOME_KEY_LEFT);
-    CHECK("LEFT from Multimeter wraps to Settings", r.act == HOME_MOVED && h.sel == HOME_ITEM_SETTINGS);
+    CHECK("LEFT from Multimeter wraps to the last item", r.act == HOME_MOVED && h.sel == last);
     r = home_key(&h, HOME_KEY_RIGHT);
-    CHECK("RIGHT from Settings wraps to Multimeter", r.act == HOME_MOVED && h.sel == HOME_ITEM_METER);
+    CHECK("RIGHT from the last item wraps to Multimeter", r.act == HOME_MOVED && h.sel == HOME_ITEM_METER);
     int ok = 1;
-    for (int i = 0; i < 4; i++) { home_key(&h, HOME_KEY_RIGHT); ok &= h.sel == (uint8_t)((i + 1) % 4); }
-    CHECK("four RIGHTs visit 1,2,3,0", ok);
+    for (int i = 0; i < (int)HOME_ITEM_COUNT; i++) {
+        home_key(&h, HOME_KEY_RIGHT);
+        ok &= h.sel == (uint8_t)((i + 1) % HOME_ITEM_COUNT);
+    }
+    CHECK("a RIGHT per item visits each in order and comes back to 0", ok);
     ok = 1;
-    for (int i = 0; i < 8; i++) home_key(&h, HOME_KEY_LEFT);
+    for (int i = 0; i < 2 * (int)HOME_ITEM_COUNT; i++) home_key(&h, HOME_KEY_LEFT);
     ok &= h.sel == HOME_ITEM_METER;
-    CHECK("eight LEFTs come back to the start", ok);
-    CHECK("neighbours of Multimeter: Settings left, Oscilloscope right",
-          home_neighbour(HOME_ITEM_METER, -1) == HOME_ITEM_SETTINGS &&
-          home_neighbour(HOME_ITEM_METER, +1) == HOME_ITEM_SCOPE);
-    CHECK("neighbours of Settings: Signal Generator left, Multimeter right",
+    CHECK("two rounds of LEFTs come back to the start", ok);
+    CHECK("neighbours of Multimeter: the last item left, Oscilloscope right",
+          home_neighbour(HOME_ITEM_METER, -1) == last && home_neighbour(HOME_ITEM_METER, +1) == HOME_ITEM_SCOPE);
+    CHECK("neighbours of Settings: Signal Generator left, Bus Analyser right",
           home_neighbour(HOME_ITEM_SETTINGS, -1) == HOME_ITEM_SIGGEN &&
-          home_neighbour(HOME_ITEM_SETTINGS, +1) == HOME_ITEM_METER);
+          home_neighbour(HOME_ITEM_SETTINGS, +1) == HOME_ITEM_BUS);
 }
 
 static void test_ok_enters(void)
