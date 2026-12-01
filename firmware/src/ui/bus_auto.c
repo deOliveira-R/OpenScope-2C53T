@@ -55,11 +55,14 @@ uint8_t bus_front_apply(void)
     const uint8_t moved = front_wanted(range, pos, px);
     /* the two probes' codes subtract (the differential front end) only on one range and probe factor */
     bus_setup.same_scale = range[0] == range[1] && px[0] == px[1];
-    if (moved) {
-        scope_frontend_hold(range, pos);
-        bus_setup.levels_known &= (uint8_t)~moved;
-        bus_setup.offscale &= (uint8_t)~moved;
-    }
+    if (moved) scope_frontend_hold(range, pos);
+    /* levels measured on another front end (or none) are stale: forgotten, and the probe measured again */
+    uint8_t stale = 0u;
+    for (uint8_t ch = 0; ch < BUS_PROBES; ch++)
+        if (bus_setup.meas_front[ch].range != range[ch] || bus_setup.meas_front[ch].pos != pos[ch]) stale |= (uint8_t)(1u << ch);
+    bus_setup.levels_known &= (uint8_t)~stale;
+    bus_setup.offscale &= (uint8_t)~stale;
+    bus_setup.unmeasured |= stale;
     return moved;
 }
 
@@ -68,7 +71,8 @@ bool bus_auto(bool all, char *msg, size_t n)
     int k = 0;
     bool ok = true, found_changed = false, levels_new = false;
     msg[0] = '\0';
-    const uint8_t unmeasured = bus_setup.unmeasured | bus_front_apply();   /* a front end that moved: measured again */
+    (void)bus_front_apply();                  /* a probe measured on another front end: unmeasured */
+    const uint8_t unmeasured = bus_setup.unmeasured;
     bus_setup.unmeasured = 0u;                /* tried now, whatever comes of it: no retry on every pass */
 #define SAY(...) do { if ((size_t)k < n) k += snprintf(msg + k, n - (size_t)k, __VA_ARGS__); } while (0)
     for (uint8_t ch = 0; ch < BUS_PROBES; ch++) {
@@ -82,6 +86,8 @@ bool bus_auto(bool all, char *msg, size_t n)
             const char *why = "";
             const bool lv_ok = fpga_bus_level(ch, &lv, &why);
             health_checkin_self();
+            bus_setup.meas_front[ch].range = scope_frontend_range((uint8_t)(ch + 1u));   /* measured on this one */
+            bus_setup.meas_front[ch].pos = (int8_t)scope_frontend_pos((uint8_t)(ch + 1u));
             if (bus_level_offscale(&lv)) bus_setup.offscale |= (uint8_t)(1u << ch);
             else                         bus_setup.offscale &= (uint8_t)~(1u << ch);
             if (bus_level_offscale(&lv)) SAY(" CH%u off-scale", ch + 1u);

@@ -17,7 +17,8 @@
 #include <stdint.h>
 
 /* Each probe's range and position from its line (dsp/bus_setup.h bus_setup_front), held while in Bus
- * (scope_frontend.h); same_scale follows. The probes whose front end moved (bits), their levels forgotten. */
+ * (scope_frontend.h); same_scale follows. A probe whose levels were measured on another front end (bus_setup
+ * meas_front) has them forgotten and is marked unmeasured. Returns the probes (bits) whose front end in force moved. */
 uint8_t bus_front_apply(void);
 
 /* all: every probe (AUTO); else only what is missing (entry). What was done, in words, into msg (empty: nothing).

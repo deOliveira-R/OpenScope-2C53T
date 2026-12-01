@@ -227,6 +227,14 @@ static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const cha
     line(i, v, th->text_secondary, th);
 }
 
+/* A probe's line went past the range Bus holds it on (bus_setup offscale): the warning, for every page; false: none */
+static bool offscale_text(const bus_setup_t *s, char *v, size_t n)
+{
+    if (!s->offscale) return false;
+    snprintf(v, n, "CH%u off-scale: line kind or x1/x10 wrong?", (s->offscale & 1u) ? 1u : 2u);
+    return true;
+}
+
 static void status_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const char *decoder, const theme_t *th)
 {
     char a[24], b[24], v[64];
@@ -250,6 +258,8 @@ static void status_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const 
     row(i++, "Last", v, th);
     snprintf(v, sizeof v, "CH1 %u..%u   CH2 %u..%u", s->th_lo[0], s->th_hi[0], s->th_lo[1], s->th_hi[1]);
     row(i++, "Levels", v, th);
+    if (offscale_text(s, v, sizeof v)) line(i, v, th->warning, th);
+    else                               line(i, "", th->text_primary, th);
     i++;
     row(i, "", "AUTO: levels   MENU: Home   shell: set bus.*", th);
 }
@@ -547,9 +557,7 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
     if (x0 && x1) {                                       /* both set the other way round */
         snprintf(v, sizeof v, "probes swapped? swap them, or set both to can");
         warn = true;
-    } else if (s->offscale) {                             /* a line past the range Bus chose for its kind */
-        const unsigned c = (s->offscale & 1u) ? 0u : 1u;
-        snprintf(v, sizeof v, "CH%u off-scale: line kind or x1/x10 wrong?", c + 1u);
+    } else if (offscale_text(s, v, sizeof v)) {           /* a line past the range Bus chose for its kind */
         warn = true;
     } else if (x0 || x1) {                                /* one probe set to one wire and found on the other */
         const unsigned c = x0 ? 0u : 1u;
@@ -662,6 +670,8 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         lcd_fill_rect(0, TR_TOP, LCD_WIDTH, (uint16_t)(SOFTKEY_BAR_Y - TR_TOP), th->background);
         font_draw_string(TR_X0, TR_TOP, wi.on ? "waiting for the first waveform" : "no waveform (decoder off)",
                          th->text_secondary, th->background, &font_small);
+        char v[64];                                   /* a railed line makes no frame: why, where the line would be */
+        if (offscale_text(s, v, sizeof v)) line(TR_PHYS_ROW, v, th->warning, th);
         if (w) fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
         return;
     }
@@ -690,9 +700,11 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         can_phys_measure(w, &work->bits, &work->place, &ph);
         phys_lines(w, work->lv, s, &ph, th);
     } else {
-        line(TR_PHYS_ROW, w->forced ? "forced: the line as it is (nothing triggered)"
-                                                                         : "no CAN frame in this waveform",
-             th->text_secondary, th);
+        char v[64];
+        if (offscale_text(s, v, sizeof v)) line(TR_PHYS_ROW, v, th->warning, th);
+        else line(TR_PHYS_ROW, w->forced ? "forced: the line as it is (nothing triggered)"
+                                                                              : "no CAN frame in this waveform",
+                  th->text_secondary, th);
         row_text(TR_PHYS_ROW + 1u, "", th->text_primary, th->background);
     }
     frame_list(w, ci, w->trig_gen == wi.trig_gen, th);

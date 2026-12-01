@@ -14,6 +14,7 @@
     .run = true, .match = false, .mid = 0u, .merr = BUS_MERR_ANY, .capture = BUS_CAPTURE_RUN,                \
     .mmask = CAN_KEY_MAX, .md = { 0 },                                                                       \
     .view = BUS_VIEW_TRACE,                                                                                  \
+    .meas_front = { { BUS_FE_RANGE_NONE, 0 }, { BUS_FE_RANGE_NONE, 0 } },                                     \
 }
 
 bus_setup_t bus_setup = BUS_SETUP_INIT;

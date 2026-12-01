@@ -134,6 +134,7 @@ void scope_frontend_release(void)
     fe_hold.on = false;
     fpga_set_scope_frontend_ranges();   /* the scope's routing and ranges */
     scope_vpos_apply();                 /* ... and positions */
+    acq_reprime_req = true;             /* a record in flight was taken on the holder's front end */
 }
 
 /* Set the relays of one channel to a range index (ch 0 = CH1, 1 = CH2, any

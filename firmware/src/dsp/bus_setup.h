@@ -80,6 +80,13 @@ typedef enum {
     BUS_VIEW_COUNT
 } bus_view_kind_t;
 
+/* A probe's front end: its range and position (Bus holds one per probe: bus_setup_front below). */
+typedef struct {
+    uint8_t range;            /* the volts/div index (scope_state vdiv_idx's scale); BUS_FE_RANGE_NONE: none */
+    int8_t  pos;              /* the position (chN.pos's scale) */
+} bus_front_t;
+#define BUS_FE_RANGE_NONE  0xFFu
+
 typedef struct {
     uint8_t  line[BUS_PROBES];          /* bus_line_t, per probe */
     uint32_t rate;                      /* bit/s: CAN, UART, K-line */
@@ -107,7 +114,9 @@ typedef struct {
     bool     same_scale;                /* state: both probes on the same range and probe factor, so their codes
                                            subtract (the differential front end); bus_auto writes it with the fronts */
     uint8_t  offscale;                  /* bit ch: probe ch's line went past the converter's range when last measured
-                                           (bus_level_offscale; state: bus_auto writes it) */
+                                           (bus_level_offscale; state: bus_auto writes it, a line change clears it) */
+    bus_front_t meas_front[BUS_PROBES]; /* the front end probe ch's levels (and the thresholds from them) were measured
+                                           on; another one in force makes them stale (state: bus_auto) */
 } bus_setup_t;
 
 /* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */
@@ -169,10 +178,6 @@ void bus_setup_match(const bus_setup_t *s, bus_match_t *m);
 #define BUS_FE_MARGIN_CODES     8      /* kept free at each end: a window edge never reads as off-scale */
 #define BUS_FE_CODE_MAX         255
 
-typedef struct {
-    uint8_t range;            /* the volts/div index (scope_state vdiv_idx's scale) */
-    int8_t  pos;              /* the position (chN.pos's scale) */
-} bus_front_t;
 
 /* The window of volts (at the probe's tip) a line of that kind can take (bus_line_t). */
 void bus_setup_window(uint8_t line, int32_t *min_mv, int32_t *max_mv);
