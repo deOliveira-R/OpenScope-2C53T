@@ -2,10 +2,14 @@
 """Bus core bench: generate the cases, run the RTL (Icarus, tb_bench.sv) and the firmware's C decoders (cbench.c) on
 each, compare (compare.py).
   run.py OUTDIR [--slow] [CASE...]   all cases but the slow ones (gen.SLOW) by default; --slow adds them.
-  The C decoders are this repository's (firmware/src/decode); JOBS=8; SIM=icarus (default) or verilator"""
+  The C decoders are this repository's (firmware/src/decode); JOBS=8; SIM=icarus (default) or verilator.
+  FAMILY=can: the cases on the CAN core (rtl/files_can.f): by default the CAN ones (gen.CAN_CASES, the bus
+  core's CAN, CAN match and CAN waveform cases, and the CAN core's own). A case of the CAN core's own (gen: family 'can')
+  runs on it whatever FAMILY says."""
 import json, os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 import gen
+from pkg import K
 
 HERE = os.path.dirname(os.path.abspath(__file__)); BUS = os.path.dirname(HERE)
 REPO = os.path.abspath(os.path.join(BUS, '..', '..'))                  # fpga/bus/bench -> the repository
@@ -16,33 +20,42 @@ VVP_TIMEOUT_S = 30 * 60      # one simulation, wall clock: the slowest case (kli
                              # longer is a hang (an error, not a result)
 
 SIM = os.environ.get('SIM', 'icarus')   # icarus (vvp) or verilator (~45x faster; the 5-baud init needs it)
+FAMILY = os.environ.get('FAMILY', 'bus')
+FILES = {'bus': 'rtl/files.f', 'can': 'rtl/files_can.f'}   # each family's sources (its own top)
+
+def family(meta): return meta.get('family') or FAMILY
 
 def sh(cmd, **kw): return subprocess.run(cmd, shell=True, check=True, **kw)
 
-def build(out, fifo_blocks, bus=BUS):
-    """the testbench for FIFO_BLOCKS = fifo_blocks, in the simulator SIM, of the RTL in bus (rtl/, sim/)"""
-    src = f'-f rtl/files.f {HERE}/tb_bench.sv {CELLS}'
+def build(out, fifo_blocks, bus=BUS, fam='bus'):
+    """the testbench for FIFO_BLOCKS = fifo_blocks and the family fam, in the simulator SIM, of the RTL in bus (rtl/, sim/)"""
+    src = f'-f {FILES[fam]} {HERE}/tb_bench.sv {CELLS}'
+    tag = f'{fifo_blocks}{fam}'
     if SIM == 'verilator':
-        sh(f'cd {bus} && verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style -GFIFO_BLOCKS={fifo_blocks} --top-module tb_bench '
-           f'-Mdir {out}/vl{fifo_blocks} {src} > {out}/verilator{fifo_blocks}.log 2>&1')
+        sh(f'cd {bus} && verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style -GFIFO_BLOCKS={fifo_blocks} '
+           f'--top-module tb_bench -Mdir {out}/vl{tag} {src} > {out}/verilator{tag}.log 2>&1')
     else:
-        sh(f'cd {bus} && iverilog -g2012 -s tb_bench -P tb_bench.FIFO_BLOCKS={fifo_blocks} -o {out}/tb{fifo_blocks}.vvp -c rtl/files.f '
-           f'{HERE}/tb_bench.sv {CELLS} > {out}/iverilog{fifo_blocks}.log 2>&1')
+        sh(f'cd {bus} && iverilog -g2012 -s tb_bench -P tb_bench.FIFO_BLOCKS={fifo_blocks} '
+           f'-o {out}/tb{tag}.vvp -c {FILES[fam]} {HERE}/tb_bench.sv {CELLS} > {out}/iverilog{tag}.log 2>&1')
 
-def sim_cmd(out, fifo_blocks):
-    return f'{out}/vl{fifo_blocks}/Vtb_bench' if SIM == 'verilator' else f'vvp -n {out}/tb{fifo_blocks}.vvp'
+def sim_cmd(out, fifo_blocks, fam='bus'):
+    tag = f'{fifo_blocks}{fam}'
+    return f'{out}/vl{tag}/Vtb_bench' if SIM == 'verilator' else f'vvp -n {out}/tb{tag}.vvp'
 
 def main():
     out = os.path.abspath(sys.argv[1]); os.makedirs(out, exist_ok=True)
     args = sys.argv[2:]
     slow = '--slow' in args; args = [a for a in args if a != '--slow']
-    names = args or [n for n in gen.CASES if (slow or n not in gen.SLOW) and (SIM == 'verilator' or n not in gen.VERILATOR_ONLY)]
-    for n in names: gen.write_case(out, gen.make(n))
+    pool = gen.CAN_CASES if FAMILY == 'can' else [n for n in gen.CASES if gen.make_family(n) != 'can']
+    names = args or [n for n in pool if (slow or n not in gen.SLOW) and (SIM == 'verilator' or n not in gen.VERILATOR_ONLY)]
+    for n in names:
+        c = gen.make(n); c.setdefault('family', FAMILY); gen.write_case(out, c)
     rev = subprocess.run(['git', '-C', REPO, 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout.strip()
     dirty = subprocess.run(['git', '-C', REPO, 'status', '--porcelain', '--', 'firmware/src/decode'], capture_output=True, text=True).stdout.strip()
     print('C decoders: firmware %s%s' % (rev, ' (firmware/src/decode modified)' if dirty else ''), flush=True)
-    blocks = [1] + ([2] if any(gen.make(n).get('fifo_blocks') == 2 for n in names) else [])   # 2: the 2048-word FIFO
-    for fb in blocks: build(out, fb)
+    builds = sorted({(json.load(open(f'{out}/{n}.json')).get('fifo_blocks', 1), json.load(open(f'{out}/{n}.json'))['family'])
+                     for n in names})                  # FIFO_BLOCKS 2: the 2048-word FIFO; the family
+    for fb, fam in builds: build(out, fb, fam=fam)
     srcs = ' '.join(os.path.join(DEC, f) for f in ['decode_uart.c', 'decode_can.c', 'decode_i2c.c', 'decode_spi.c', 'decode_kline.c'])
     sh(f'cc -std=gnu11 -O1 -Wall -Wextra -I{DEC} {HERE}/cbench.c {srcs} -lm -o {out}/cbench')
     def one(n):
@@ -55,7 +68,7 @@ def main():
                     'spi': lambda c: f"spi {c['mosi']} {c['clk']} {c['cpol']} {c['cpha']} {c['lsb']} {out}/{n}.cs"}[c['proto']](c)
             sh(f"{out}/cbench {out}/{n}.stim {meta['sample_hz']} {meta['c_threshold']} {args} > {out}/{n}.c{i}")
         extra = gen.tb_args(meta)
-        tb = sim_cmd(out, meta.get('fifo_blocks', 1))
+        tb = sim_cmd(out, meta.get('fifo_blocks', 1), meta['family'])
         if 'seeds' not in meta: sh(f'cd {out} && {tb} +stim={n}.stim +out={n}.rtl{extra} > {n}.vvp.log', timeout=VVP_TIMEOUT_S)
         for s in meta.get('seeds', []):                 # the reads' times and phases differ with the seed
             sh(f'cd {out} && {tb} +stim={n}.stim +out={n}.s{s}.rtl +seed={s}{extra} > {n}.s{s}.vvp.log', timeout=VVP_TIMEOUT_S)

@@ -1,6 +1,10 @@
 #!/bin/sh
 # Bus analyser core for the FNIRSI 2C53T: open flow (Yosys, nextpnr-himbaechel, Apicula) -> build/top.fs
 #   sh build.sh            build (the test bench is bench/, see bench/README.md)
+#   FAMILY=can sh build.sh the CAN core (rtl/can_pkg.sv) from the same sources -> build/can.fs (its files build/can_*)
+# CAN core (this flow, seeds 1..32, 2026-12-01; rtl/files_can.f): 19 of 32 seeds meet both clocks; the default 9 has
+# the largest clk margin (139.45 / 70.60 MHz: 11.6 %), then 7 (135.48 / 76.25: 8.4 %), 4 (133.90 / 80.20); seeds 1, 28,
+# 31 and 32 do not place (84 % LUT4, 80 % DFF).
 # Tools are taken from PATH unless YOSYS, NEXTPNR, GOWIN_PACK or IVERILOG say otherwise. FREQ = the target in MHz.
 # SEED = nextpnr's placement seed. Measured (this flow over seeds 1..32, FIFO_BLOCKS=1, 2026-11-30): build B3 (a CAN
 # record's last byte the error flag may hold: 1933 LUT4 of 2304) passes on 23 of 32; the default 26 has the largest
@@ -11,22 +15,29 @@
 # Tools: as ../core/README.md (nextpnr gw1n2-alusel 52c8e5fb, Apicula gw1n2-dff6 2bd7915, Yosys 0.71).
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
+# the family: the bus core (rtl/files.f) or the CAN core (rtl/files_can.f: its own top and command decoder), each with
+# its files, its outputs and its seed
+case "${FAMILY:-bus}" in
+  bus) N=top; J=build/top.json; P=build/pnr; L=build/; F=rtl/files.f; DSEED=26 ;;
+  can) N=can; J=build/can.json; P=build/can_pnr; L=build/can_; F=rtl/files_can.f; DSEED=9 ;;
+  *) echo "FAMILY is bus or can"; exit 1 ;;
+esac
 # nextpnr's constraint reader wants one statement per line and no comments
 python3 -c "import re; t=re.sub(r'//[^\n]*','',open('pins.cst').read()); print('\n'.join(x.strip()+';' for x in t.split(';') if x.strip()))" > build/pins_open.cst
 SYN="synth_gowin -nowidelut -top top"
 MAP_LUTS="sort; read_verilog -icells -lib -specify +/abc9_model.v; abc9 -maxlut 4 -W 500; clean"
-${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < rtl/files.f); chparam -set FIFO_BLOCKS ${FIFO_BLOCKS:-1} top; $SYN -run begin:map_luts; $MAP_LUTS; $SYN -run map_cells: -json build/top.json" > build/yosys.log 2>&1 \
-  || { echo "FAIL yosys"; tail -5 build/yosys.log; exit 1; }
+${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < $F); chparam -set FIFO_BLOCKS ${FIFO_BLOCKS:-1} top; $SYN -run begin:map_luts; $MAP_LUTS; $SYN -run map_cells: -json $J" > ${L}yosys.log 2>&1 \
+  || { echo "FAIL yosys"; tail -5 ${L}yosys.log; exit 1; }
 ${NEXTPNR:-nextpnr-himbaechel} --device GW1N-UV2QN48C7/I6 --vopt family=GW1N-2 --vopt cst=build/pins_open.cst --vopt ff_sel \
-  --freq ${FREQ:-125} --seed ${SEED:-26} --sdc clocks.sdc --json build/top.json --write build/pnr.json > build/pnr.log 2>&1 \
-  || { echo "FAIL nextpnr"; grep -iE 'error' build/pnr.log | head -5; exit 1; }
+  --freq ${FREQ:-125} --seed ${SEED:-$DSEED} --sdc clocks.sdc --json $J --write $P.json > $P.log 2>&1 \
+  || { echo "FAIL nextpnr"; grep -iE 'error' $P.log | head -5; exit 1; }
 # a constraint that names a net which no longer exists is silently dropped: refuse that
-if grep -q "matched no objects" build/pnr.log; then echo "FAIL clocks.sdc names a net that does not exist:"; grep "matched no objects" build/pnr.log; exit 1; fi
-${GOWIN_PACK:-gowin_pack} -d GW1N-2 --sspi_as_gpio --mspi_as_gpio --i2c_as_gpio -o build/top.fs build/pnr.json > build/pack.log 2>&1 \
-  || { echo "FAIL pack"; tail -5 build/pack.log; exit 1; }
-grep -E "Max frequency for clock" build/pnr.log | tail -2
+if grep -q "matched no objects" $P.log; then echo "FAIL clocks.sdc names a net that does not exist:"; grep "matched no objects" $P.log; exit 1; fi
+${GOWIN_PACK:-gowin_pack} -d GW1N-2 --sspi_as_gpio --mspi_as_gpio --i2c_as_gpio -o build/$N.fs $P.json > ${L}pack.log 2>&1 \
+  || { echo "FAIL pack"; tail -5 ${L}pack.log; exit 1; }
+grep -E "Max frequency for clock" $P.log | tail -2
 # both clocks must be met (nextpnr only warns)
-python3 - build/pnr.log <<'EOF' || { echo "FAIL timing"; exit 1; }
+python3 - $P.log <<'EOF' || { echo "FAIL timing"; exit 1; }
 import re, sys
 t = open(sys.argv[1]).read()
 got = {c: float(f) for c, f in re.findall(r"Max frequency for clock +'([^']+)': ([0-9.]+) MHz", t)}
@@ -34,5 +45,5 @@ got = {c: float(f) for c, f in re.findall(r"Max frequency for clock +'([^']+)': 
 ok = len(got) == 2 and got.get('clk', 0) >= 125.0 and all(v >= 62.5 for k, v in got.items() if k != 'clk')
 sys.exit(0 if ok else 1)
 EOF
-shasum -a 256 build/top.fs
-echo "ok: build/top.fs"
+shasum -a 256 build/$N.fs
+echo "ok: build/$N.fs"

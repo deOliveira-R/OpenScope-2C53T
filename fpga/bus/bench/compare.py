@@ -6,6 +6,19 @@ each decoder has, and the time (RTL: the record's timestamp against the truth's 
 sample against the truth's start). A difference listed in EXPECTED is reported as such, and fails if it is gone."""
 import json, math, os, sys
 from pkg import K
+import compare_can
+
+TB_IDLE_CODE = 0xC0                # tb_bench's inputs before any stimulus line
+
+def stim_of(out, name):
+    """the case's stimulus lines after its start (gen.py writes them; the CAN core's checks need the codes)"""
+    lines, on, idle = [], False, (3, 0, TB_IDLE_CODE, TB_IDLE_CODE)
+    for ln in open(os.path.join(out, name + '.stim')):
+        p = tuple(map(int, ln.split()))
+        if p[0] == 2: on = True
+        elif on: lines.append(p)
+        elif p[0] == 3: idle = (3, 0, p[2], p[3])      # the inputs' levels before the start
+    return [idle] + lines
 
 NS_PER_CLK = 1e9 / K['CLK_HZ']
 # time bounds, in bit times of the protocol: the RTL's record time is the stop bit's middle (uart_rx.sv) plus the
@@ -52,16 +65,30 @@ def rtl_records(path):
         i += n
     return recs, ended, dict(cut=cut, errors=errors, starts=starts + [len(words)], ident=ident, ts0=ts0)
 
+# the CAN core's capability bits (op E2 byte 6: bus_pkg CAP_*) and its tag; the bus core's are bus_pkg CAPS and top.sv's TAG
+CAPS_CAN = K['CAP_CAN'] | K['CAP_WAVE'] | K['CAP_CAN_MATCH'] | K['CAP_WAVE_PRE_NWHOLE']
+
 def ident(meta, rd):
-    """op E2: the bus core, its check byte, and the FIFO depth the case was built for"""
+    """op E2: the bus core, its check byte, and the FIFO depth the case was built for; the family's bytes (can_pkg
+    ID_I_*): the CAN core sends its family, its capability bits and their check, the bus core zeros (no extension)"""
     b = rd['ident']
     if not b: return False, 'no identity read'
     chk = 0
     for x in b[K['ID_I_MAGIC0']:K['ID_I_CHECK']]: chk ^= x
     want = FIFO_AW_1 + meta.get('fifo_blocks', 1) - 1
     ok = b[K['ID_I_MAGIC0']] == K['ID_MAGIC0'] and b[K['ID_I_MAGIC1']] == K['ID_MAGIC1'] and chk == b[K['ID_I_CHECK']] \
-         and b[K['ID_I_DEPTH']] == want
-    return ok, 'depth 2^%d words (built for 2^%d), check byte %s' % (b[K['ID_I_DEPTH']], want, 'right' if chk == b[K['ID_I_CHECK']] else 'WRONG')
+         and b[K['ID_I_DEPTH']] == want and b[K['ID_I_PROTO']] == K['PROTO_VER']
+    xchk = b[K['ID_I_FAMILY']] ^ b[K['ID_I_CAPS2']] ^ K['ID_XCHECK_SEED']
+    ext = len(b) >= K['ID_LEN'] and xchk == b[K['ID_I_XCHECK']]
+    if meta.get('family', 'bus') == 'can':
+        ok = ok and ext and b[K['ID_I_FAMILY']] == K['ID_FAM_CAN'] and b[K['ID_I_CAPS2']] == K['CAPS2_CAN'] \
+             and b[K['ID_I_TAG']] == K['CAN_TAG'] and b[K['ID_I_CAPS']] == CAPS_CAN
+        fam = 'CAN core (tag %02X, caps %02X, caps2 %02X)' % (b[K['ID_I_TAG']], b[K['ID_I_CAPS']], b[K['ID_I_CAPS2']])
+    else:
+        ok = ok and not ext and b[K['ID_I_CAPS']] == K['CAPS']
+        fam = 'bus core (tag %02X, no family bytes)' % b[K['ID_I_TAG']]
+    return ok, '%s, depth 2^%d words (built for 2^%d), check byte %s' % (fam, b[K['ID_I_DEPTH']], want,
+                                                                        'right' if chk == b[K['ID_I_CHECK']] else 'WRONG')
 
 def c_frames(path):
     n, fr = 0, []
@@ -209,10 +236,11 @@ def can(meta, recs, cfr):
     # bytes are the ones the line carried whole, broken frames included; the field it ended in, the DLC as received and
     # the record's length from it, and whether its last whole byte may hold error-flag bits (CAN_W2_LAST_UNSURE): all
     # from the line (gen.py can_case)
+    late += meta.get('t_late_clks', 0) * clk_ps        # analog edges (gen_can.py): the threshold is crossed later
     tr = [dict(t, t_late_ps=t['t_ps'] + late, nwhole=len(t['data_rx']), has_nwhole=1) for t in truth]
     out['rtl CAN'] = match_sets(tr, got, ['stuff', 'crc', 'form', 'nak', 'match', 'nwhole', 'data_rx', 'has_nwhole', 'field', 'dlc_rx',
                                           'nwords', 'unsure'], 't_late_ps', 't_ps',
-                                ((1 << meta['sh']) + 1) * clk_ps, clk_ps, 'clk')
+                                ((1 << meta['sh']) + 1 + meta.get('t_tol_clks', 0)) * clk_ps, clk_ps, 'clk')
     if cfr is None: return out
     ts_ps = 1e12 / meta['sample_hz']
     cg = [dict(ext=int(bool(f['flags'] & 0x20)), rtr=int(bool(f['flags'] & 0x40)), id=f['id'], data=f['data'],
@@ -538,6 +566,7 @@ def main():
                 r['rtl lost'] = (False, 'a REC_LOST record (%d dropped)' % sum(x['pay'][0] for x in recs if x.get('typ') == K['REC_LOST']))
             if 'reads' in meta: r['rtl reads'] = reads(meta, rd)
             if 'wave' in meta: r.update(wave(meta, recs, path, rd['ts0']))
+            if 'deep' in meta: r.update(compare_can.deep(meta, recs, path, stim_of(out, name)))
             r['rtl ident'] = ident(meta, rd)
             res.update({(k if s is None else 's%d %s' % (s, k)): v for k, v in r.items()})
         for leg, (ok, detail) in sorted(res.items()):

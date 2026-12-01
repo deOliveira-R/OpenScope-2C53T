@@ -36,6 +36,9 @@ module rec_wr #(
   input  wire  [AW:0]                          rp,   // read pointer, from the SCLK side (still while it is used)
   output logic [3:0]                           ram_ra, // RAM_SRC's record memory: address (its data one clock later)
   input  wire  [15:0]                          ram_rd,
+  output wire  [3:0]                           ram_idx, // the record word whose memory word ram_rd must hold now (the
+                                                        // address's word, a clock later: a record memory in registers
+                                                        // is read through a mux on it, top.sv)
   output logic                                 we,
   output wire  [AW-1:0]                        wa,
   output logic [15:0]                          wd,
@@ -71,6 +74,7 @@ module rec_wr #(
   logic [15:0] q_hdr = '0, q_lo = '0, q_hi = '0, q_pay = '0;   // stage 1
   logic [WI-1:0] idx_d = '0;
   logic        busy_d = 1'b0, from_ram = 1'b0;
+  assign ram_idx = idx_d;
   // record word -> RAM_SRC memory word: 1, 2 -> the timestamp; RAM_PAY_FIRST.. -> the data
   always_comb ram_ra = (idx < 4'(bus_pkg::REC_HDR_W)) ? 4'(idx - 1 + bus_pkg::CAN_RAM_TS)
                                                      : 4'(idx - RAM_PAY_FIRST + bus_pkg::CAN_RAM_DATA);

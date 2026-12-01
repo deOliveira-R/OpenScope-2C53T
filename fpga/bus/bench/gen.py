@@ -834,6 +834,8 @@ def tb_args(c):
     """tb_bench's options for case c (its reads; a waveform case: the timestamp on converter A)"""
     a = f" +drain_us={c['drain_us']}" if 'drain_us' in c else ''
     if 'wave' in c: a += f" +ts_on_a={c['wave']['sh']}"
+    if 'ts_on_a' in c: a += f" +ts_on_a={c['ts_on_a']}"   # (the CAN core's window cases, gen_can.py)
+    if 'start_phase_ps' in c: a += f" +start_phase_ps={c['start_phase_ps']}"
     rd = c.get('reads')
     if rd: a += f" +drain_us={rd['us']} +drain_jit_ns={rd['jit_ns']} +drain_max={rd['max']}"
     return a
@@ -1239,10 +1241,23 @@ CASES = {
 SLOW = {'kline_fast_init_kwp', 'kline_switch', 'kline_5baud', 'kline_5baud_2'}
 VERILATOR_ONLY = {'kline_5baud', 'kline_5baud_2'}              # 2.5 s of bus time: hours in Icarus, ~a minute in Verilator (run.py SIM)
 
+# ---------------------------------------------------------------- the CAN core (can_pkg): its own cases (gen_can.py)
+import gen_can
+CAN_OWN = gen_can.cases(sys.modules[__name__])
+CASES.update(CAN_OWN)
+# the cases the CAN core runs (run.py FAMILY=can): the bus core's CAN, CAN match and CAN waveform cases, and its own
+CAN_CASES = [n for n in CASES if n.startswith('can_') or n.startswith('wave_can_')] + list(CAN_OWN)
+
+def make_family(name):
+    """the family a case needs: 'can' for the CAN core's own cases, else None (either)"""
+    return 'can' if name in CAN_OWN else None
+
 def make(name):
     """the case, with the random data seeded by its name (the same bytes whichever cases run)"""
     R.seed(name)
-    return CASES[name]()
+    c = CASES[name]()
+    if make_family(name): c['family'] = make_family(name)
+    return c
 
 def write_case(outdir, c):
     with open(os.path.join(outdir, c['name'] + '.stim'), 'w') as f:

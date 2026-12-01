@@ -3,11 +3,15 @@
 // the FIFO over SPI (op 11) every DRAIN_US plus a random part, at a random phase against the core's clock, while the
 // signal runs. Writes every FIFO word to the output file.
 //   vvp tb.vvp (or Verilator's Vtb_bench) +stim=CASE.stim +out=CASE.rtl [+seed=N] [+drain_us=N] [+drain_jit_ns=N] [+drain_max=N]
-// Output lines: "id B0 .. B8" (op E2's reply, before the setup), "wv TS S1 S0" per op 13 read (TS: the core's
+// Either core's top: the bus core's (rtl/files.f) or the CAN core's (rtl/files_can.f), both module top.
+// Output lines: "id B0 .. B11" (op E2's reply, before the setup), "wv TS S1 S0" per op 13 read (TS: the core's
 // timestamp when its chip select fell; S1 S0: the seam bytes), after a "wt N" (op E0's time of the newest sample, read
 // just before), followed by "p HI LO" per pair (1024), "f TS" per op 14, "ts0 N" (the core's timestamp when the signal starts), "d N M" per FIFO read (the count, the words
 // read), "w HHHH" per FIFO word, "r TS REG VALUE" per
-// register write after the start (TS: the core's timestamp when its chip select rose), "end".
+// register write after the start (TS: the core's timestamp when its chip select rose), "end". The CAN core's ops:
+// "s3 TS B1 .. B8" per op E3 read, "ra OP ADDR N TS B1 B2 B3" per addressed read (ops 15-17) followed by "rw HHHH" per
+// word, "arm TS" per op 18. "tclk TSN T_PS POS_PS PER_PS" at the start: the core's whole timestamp (ts_now), the time
+// (ps), the last core clock edge before it and the clock's period, so a stimulus time names the clock edge that samples it.
 // Register writes before the start are made in line; after it they go to a queue that one process writes in order,
 // so a write (which may wait for a FIFO read to finish) never delays the signal.
 module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.FIFO_BLOCKS=2: the 2048-word FIFO
@@ -50,15 +54,21 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
     end
   endtask
   localparam integer WQ = 256;                         // register writes (and ops 13, 14) queued after the start
-  reg [7:0] wq_a [0:WQ-1], wq_v [0:WQ-1];
-  integer wq_k [0:WQ-1];                               // stimulus kind: 1 write, 5 op 13, 6 op 14
+  reg [7:0] wq_a [0:WQ-1];
+  integer wq_v [0:WQ-1];                               // a write's value, an addressed read's address
+  integer wq_k [0:WQ-1];                               // stimulus kind: 1 write, 5 op 13, 6 op 14, 7 op E3, 8 an
+                                                       // addressed read (a = op, v = address, n = words), 9 op 18
+  integer wq_n [0:WQ-1];
   integer wq_h = 0, wq_t = 0;
   always begin
     wait (wq_h != wq_t);
     if (wq_k[wq_h % WQ] == 5) wave_read;
     else if (wq_k[wq_h % WQ] == 6) wave_force;
+    else if (wq_k[wq_h % WQ] == 7) deep_status;
+    else if (wq_k[wq_h % WQ] == 8) addr_read(wq_a[wq_h % WQ], wq_v[wq_h % WQ], wq_n[wq_h % WQ]);
+    else if (wq_k[wq_h % WQ] == 9) deep_arm;
     else begin
-      wr(wq_a[wq_h % WQ], wq_v[wq_h % WQ]);
+      wr(wq_a[wq_h % WQ], 8'(wq_v[wq_h % WQ]));
       $fdisplay(fo, "r %0d %0d %0d", wr_ts, wq_a[wq_h % WQ], wq_v[wq_h % WQ]);
     end
     wq_h = wq_h + 1;
@@ -75,6 +85,36 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
       cs = 0; $fwrite(fo, "wv %0d", dut.ts); #20; xfer(8'h13, r); xfer(8'hFF, hi); xfer(8'hFF, lo); $fdisplay(fo, " %0d %0d", hi, lo);
       for (j = 0; j < WAVE_PAIRS; j = j + 1) begin xfer(8'hFF, hi); xfer(8'hFF, lo); $fdisplay(fo, "p %0d %0d", hi, lo); end
       $fflush(fo); #20; cs = 1; #200;
+      spi_busy = 0;
+    end
+  endtask
+  localparam integer ST3_LEN = 9;                      // can_pkg ST3_LEN
+  task automatic deep_status;                          // op E3
+    reg [7:0] r; integer j;
+    begin
+      wait (!spi_busy); spi_busy = 1;
+      cs = 0; $fwrite(fo, "s3 %0d", dut.ts); #20; xfer(8'hE3, r);
+      for (j = 1; j < ST3_LEN; j = j + 1) begin xfer(8'hFF, r); $fwrite(fo, " %0d", r); end
+      $fdisplay(fo, ""); $fflush(fo); #20; cs = 1; #200;
+      spi_busy = 0;
+    end
+  endtask
+  task automatic addr_read(input [7:0] op, input integer ad, input integer n);   // ops 15-17: from address ad, n words
+    reg [7:0] r, b1, b2, b3, hi, lo; integer j;
+    begin
+      wait (!spi_busy); spi_busy = 1;
+      cs = 0; $fwrite(fo, "ra %0d %0d %0d %0d", op, ad, n, dut.ts); #20; xfer(op, r);
+      xfer(8'(ad >> 8), b1); xfer(8'(ad), b2); xfer(8'hFF, b3); $fdisplay(fo, " %0d %0d %0d", b1, b2, b3);
+      for (j = 0; j < n; j = j + 1) begin xfer(8'hFF, hi); xfer(8'hFF, lo); $fdisplay(fo, "rw %02h%02h", hi, lo); end
+      $fflush(fo); #20; cs = 1; #200;
+      spi_busy = 0;
+    end
+  endtask
+  task automatic deep_arm;                             // op 18
+    reg [7:0] r;
+    begin
+      wait (!spi_busy); spi_busy = 1;
+      cs = 0; $fdisplay(fo, "arm %0d", dut.ts); #20; xfer(8'h18, r); #20; cs = 1; #200;
       spi_busy = 0;
     end
   endtask
@@ -118,14 +158,19 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
       spi_busy = 0;
     end
   endtask
+  localparam integer ID_LEN = 12;                      // op E2's reply (can_pkg ID_LEN; the bus core sends zeros past byte 8)
   task automatic ident;                               // op E2: identity, depth, check byte
     reg [7:0] r; integer j;
     begin
       cs = 0; #20; $fwrite(fo, "id");
-      for (j = 0; j < 9; j = j + 1) begin xfer(j == 0 ? 8'hE2 : 8'hFF, r); $fwrite(fo, " %0d", r); end
+      for (j = 0; j < ID_LEN; j = j + 1) begin xfer(j == 0 ? 8'hE2 : 8'hFF, r); $fwrite(fo, " %0d", r); end
       $fdisplay(fo, ""); #20; cs = 1; #200;
     end
   endtask
+  // the core's clock edges, for "tclk": the last one and the period
+  realtime t_pos = 0, t_per = 0;
+  always @(posedge dut.clk) begin if (t_pos > 0) t_per = $realtime - t_pos; t_pos = $realtime; end
+  integer start_phase_ps = -1;
   string stim, outf;
   integer fd, k, y, z, rc, running = 0, done = 0;
   longint x;                                           // a wait in ps: more than 32 bits from 2.1 ms on
@@ -137,6 +182,7 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
     void'($value$plusargs("drain_jit_ns=%d", drain_jit_ns));
     void'($value$plusargs("drain_max=%d", drain_max));
     void'($value$plusargs("ts_on_a=%d", ts_on_a));
+    void'($value$plusargs("start_phase_ps=%d", start_phase_ps));
     fd = $fopen(stim, "r"); fo = $fopen(outf, "w");
     #(LOCK_WAIT_NS);
     ident;
@@ -144,12 +190,18 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
       rc = $fscanf(fd, "%d %d %d %d\n", k, x, y, z);
       if (rc != 4) done = 1;
       else case (k)
-        1, 5, 6: if (!running && k == 1) wr(x[7:0], y[7:0]);
+        1, 5, 6, 7, 8, 9: if (!running && k == 1) wr(x[7:0], y[7:0]);
            else begin
              if (wq_t - wq_h >= WQ) begin $display("BENCH ERROR: register write queue full"); $fdisplay(fo, "error wq_full"); end
-             wq_a[wq_t % WQ] = x[7:0]; wq_v[wq_t % WQ] = y[7:0]; wq_k[wq_t % WQ] = k; wq_t = wq_t + 1;
+             wq_a[wq_t % WQ] = x[7:0]; wq_v[wq_t % WQ] = (k == 8) ? y : integer'(y[7:0]); wq_n[wq_t % WQ] = z; wq_k[wq_t % WQ] = k; wq_t = wq_t + 1;
            end
-        2: begin $fdisplay(fo, "ts0 %0d", dut.ts); running = 1; end
+        2: begin
+             // +start_phase_ps=N: the signal starts N ps after a core clock edge (a case that checks its edges to the
+             // clock keeps them off the clock edges this way)
+             if (start_phase_ps >= 0) begin @(posedge dut.clk); #(start_phase_ps / 1000.0); end
+             $fdisplay(fo, "ts0 %0d", dut.ts); running = 1;
+             $fdisplay(fo, "tclk %0d %0d %0d %0d", {dut.ts_hi + dut.ts_cy, dut.ts_lo}, longint'($realtime * 1000.0), longint'(t_pos * 1000.0), longint'(t_per * 1000.0));
+           end
         3: begin #(x / 1000.0); if (ts_on_a < 0) a = y[7:0]; b = z[7:0]; end
         4: begin #(x / 1000.0); if (running) done = 1; end   // before the start: a wait; after it: the end
       endcase

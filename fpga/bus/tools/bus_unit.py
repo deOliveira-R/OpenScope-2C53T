@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The bus core on the unit, by hand, through the shell's raw SPI commands (no driver): identity, a forced waveform
 of both converters, the UART decoder on a known square. The design must already be loaded (scripts/fpga_put.py
-build/top.fs --load); `fpga reload builtin` returns to the scope core.
+build/top.fs --family bus --load, or `fpga reload bus` with one in the core store); `fpga reload builtin` returns to
+the scope core.
   bus_unit.py ident
   bus_unit.py wave [SHIFT]          forced capture, REG_WAVE_SH = SHIFT (default 15: 3.8 kS/s, 1024 samples = 268 ms)
   bus_unit.py can CH RATE LO HI [inv] [RUN_S]   CAN on converter CH at RATE bit/s (the bench's timing: 25 tq a bit,

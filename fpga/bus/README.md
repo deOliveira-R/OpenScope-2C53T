@@ -9,7 +9,7 @@ Status: tested in simulation against the firmware's C decoders (`bench/`) and ch
 (`tools/bus_unit.py`). In the firmware: the generated protocol header, the record parser (`src/dsp/bus_rec.c`, host-tested on
 the bench's words), the register builder (`src/dsp/bus_cfg.c`, host-tested against the bench's case builders), the
 levels of a line (`src/dsp/bus_level.c`), and the driver (`src/drivers/fpga_bus.c`): the bench shell's `bus` command
-loads this core from the flash slot, measures a line's levels, configures a decoder, empties the FIFO every 1 ms and
+loads this core from the flash core store (the newest valid core of its family), measures a line's levels, configures a decoder, empties the FIFO every 1 ms and
 keeps the records in a ring (`bus read`, `bus stat`). No instrument or screen yet.
 
 ## What the core does
@@ -68,11 +68,20 @@ The protocol is specified in the header of `rtl/bus_cmd.sv`; every number is in 
 | `rtl/spi_slave.sv` | SPI slave, mode 3 (SCLK side). |
 | `rtl/bus_cmd.sv` | The commands (SCLK side); the protocol's specification is its header. |
 | `rtl/bus_sync.sv` | Everything that crosses between the SPI clock and the core clock. |
-| `rtl/top.sv` | Pins, the decoders, the record writer, the memories. |
+| `rtl/top.sv` | The bus core: pins, the decoders, the record writer, the memories. |
+| `rtl/top_can.sv` | The CAN core (module `top`, read through `rtl/files_can.f`): the CAN decoder, the differential front end, the deep capture, the memories. |
+| `rtl/can_cmd.sv` | The CAN core's commands: the bus core's ops and its own (15-18, E3, E2's family bytes). |
+| `rtl/files.f`, `rtl/files_can.f` | Each family's sources. |
+| `rtl/can_pkg.sv` | The CAN core's numbers: identity bytes, ops 15-18 and E3, its registers, the log's and the windows' formats. |
+| `rtl/can_regs.sv` | The CAN core's registers (125 MHz side). |
+| `rtl/lvl_log.sv` | The CAN core's level log: an entry per level change of two lines, to the clock. |
+| `rtl/edge_win.sv` | The CAN core's edge windows: both converters at every clock around chosen edges of a frame. |
+| `rtl/can_sync.sv` | The CAN core's crossings: op 18, op E3's state byte. |
 | `pins.cst`, `clocks.sdc` | The capture core's, unchanged (every input with `PCI_CLAMP=OFF`). |
-| `build.sh` | Synthesis, place and route, pack: `build/top.fs`. |
+| `build.sh` | Synthesis, place and route, pack: `build/top.fs`; `FAMILY=can`: `build/can.fs`. |
 | `bench/` | The test bench: the RTL and the firmware's C decoders against a truth (see `bench/README.md`). |
-| `tools/gen_c_header.py` | `firmware/src/drivers/fpga_bus_regs.h` from `rtl/bus_pkg.sv` (`make test-bus-regs-header` fails when they disagree). |
+| `tools/gen_c_header.py` | `firmware/src/drivers/fpga_bus_regs.h` from `rtl/bus_pkg.sv` (`make test-bus-regs-header` fails when they disagree); `--pkg can`: `fpga_can_regs.h` from `rtl/can_pkg.sv`. |
+| `bench/c_deep_fixture.py` | `firmware/tests/can_deep_fixture.h`: a CAN core capture's raw replies and its truth, for the firmware's deep readers. |
 | `bench/c_fixture.py` | `firmware/tests/bus_rec_fixture.h`: FIFO words and their records from a bench run, for the firmware's record parser (`make test-bus-rec`). |
 | `tools/io_same.py` | Compares the I/O of two placed designs: a design for this board must match the capture core's pins. |
 | `tools/bus_unit.py` | The core on the unit through the shell's raw SPI commands: identity, a forced waveform, a UART test. |
@@ -81,7 +90,15 @@ The simulation models of the vendor cells are the capture core's (`../core/sim/c
 
 ## Build
 
-    sh build.sh
+    sh build.sh                  # the bus core: build/top.fs
+    FAMILY=can sh build.sh       # the CAN core: build/can.fs
+
+Two families, each from its own file list so that neither netlist holds the other's logic: the bus core reads
+`rtl/files.f` (its top `top.sv`, its commands `bus_cmd.sv`), the CAN core `rtl/files_can.f` (its top
+`top_can.sv`, also module `top`, and its commands `can_cmd.sv`, plus the CAN-only modules); the rest is shared.
+Yosys maps a design differently for any change in what it reads (an unused port in a shared module, an extra file in
+the list, a widened shared module: each was measured), so the shared modules carry nothing of the CAN core but
+rec_wr's `ram_idx` port (measured: the bus build stays bit-identical with it), and the bus build is B3's, below.
 
 Tools as `../core/README.md` (nextpnr `deOliveira-R/nextpnr` `gw1n2-alusel` `52c8e5fb` with `--vopt ff_sel`, Apicula
 `deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B3 (a CAN record's last byte the error flag may hold): seed 26 (build.sh's default), the largest
@@ -95,13 +112,99 @@ at 141.42 / 81.05, 1923 LUT4, 514 ALU, 1518 DFF, 24 of 32 seeds, sha256
 build fails if either clock is missed. FIFO_BLOCKS=2 (measured before B3, not again since): 10 of seeds 1..16 pass, the best seed 7 (132.01 MHz). (B0,
 before the match: 1606 LUT4, 31 of 32 seeds, seed 29 at 144.36 MHz.)
 
+## The CAN core (build.sh FAMILY=can, rtl/files_can.f)
+
+The bus core's modules with the CAN decoder alone, under its own top and commands (`FAMILY=can sh build.sh` ->
+`build/can.fs`), for CAN probes: a
+superset of the bus core for CAN (records, match, plain waveform, ops 10-14, E0, E2 bytes 0..8 unchanged; a firmware
+that only knows the bus core runs it as a bus core with CAN), plus a deep capture of one frame, a differential front
+end, addressed reads and its identity. The contract is `rtl/can_pkg.sv` (generated for the firmware:
+`firmware/src/drivers/fpga_can_regs.h`, `gen_c_header.py --pkg can`). Every new part is off at reset.
+
+- **The capture.** One trigger and one re-arm for three parts of the same frame: the plain waveform (1024 pairs as
+  before, the trigger at `REG_WAVE_PRE`), the level log and the edge windows. The trigger is the waveform's
+  (`REG_WAVE_TRIG`, e.g. `WTRIG_CAN_MATCH`), taken when the waveform takes it; op 14 holds all three. All three
+  restart together (the waveform's settings, `REG_LOG_*`/`REG_WIN_*`, EN_WAVE on, op 13 of a held waveform, op 18).
+- **Level log** (4th block RAM, 1024 entries): `{line A, line B, DT}` per level change of either front end's level
+  (line A may be the CAN decoder's level, single-ended or differential: `LOG_A_IS_CAN`), DT the clocks since the
+  entry before (14 bits; a saturation entry each 16383 clocks of quiet, so times chain exactly); entry 0 at a restart
+  with DT 0. Kept `4 n` entries after the trigger (`REG_LOG_POST`, 32 at reset), or fewer if the bus goes quiet
+  (a saturation entry ends it: at most 131 us after the trigger). E3 gives the newest entry's time and the write
+  pointer. An entry's time is `LOG_LAG_CLKS` (7) after the clock that sampled the new level's first code (+ the
+  glitch filter's count; +1 for the decoder's level, +1 more differential). A worst-case extended 8-byte frame is
+  ~320 entries for both lines: 3 such frames in the ring.
+- **Edge windows** (the CAN record's former block): 16 slots of 64 words, each 61 sample pairs at 125 MS/s (488 ns)
+  + 3 info words (the edge's time, 32 bits; its number in the frame and the ring's seam). Each frame starts at slot 0
+  (filling between frames, so the SOF edge has its samples before it); edges are numbered from the frame's SOF edge;
+  an edge numbered `REG_WIN_FIRST` or more ends a window `REG_WIN_POST` samples later (40 at reset: ~12 samples
+  before the analog edge, ~48 after). The first 16 are kept, or with `WIN_WRAP` the newest (the last edges before
+  an error). E3's window byte says which slots hold the held frame's windows. Chosen 16 x 61 (the study's): at 500
+  kbit/s a bit is 250 clocks, a dominant edge with its ringing fits in 488 ns, and 16 cover SOF, the ACK slot and a
+  dozen more; 8 x 125 (slower bus, the recessive release) or 32 x 29 is a rebuild (`WIN_SW`): the size was a
+  register first, cut for area (below). The size is a design study's (16 x 61) for the same reasons.
+- **Differential front end** (`REG_DIFF_CFG`, `REG_DTH_HI/LO`): the CAN decoder takes `DCODE = 128 + (A - B) / 2`
+  through a threshold front end of its own (hysteresis, glitch filter); `DIFF_H_ON_B` says which converter has
+  CAN-H. A common-mode shift leaves DCODE where it was: the measured step of ~11 codes after the ACK slot (CAN-H alone
+  reads a dominant EOF: form errors, bench `deep_h_only_cm`) and a node unpowered (both recessive levels 185 -> 161,
+  dominants unchanged: CAN-L alone reads dominant for good) decode clean (`deep_diff_cm`, `deep_diff_low_rec`). The
+  converters sample half a clock apart; a common-mode step one sees a sample before the other is a one-clock spike of
+  DCODE, which the glitch filter (2 in the bench) takes out.
+- **Reads and status.** Ops 15/16/17 read the log, the windows, the plain waveform from an address (`15 ah al xx`,
+  words from byte 4, wrapping), in chunks of any size; no read re-arms (op 17's bytes 1-2 are op 13's seam bytes);
+  op 18 re-arms. E3: a state byte (snapshot: waveform held/forced, log state, windows held, log wrapped), the log's
+  write pointer and newest time, the windows' slot byte; the bytes after the state hold still from the moment their
+  part holds (the state byte says so; E0's waveform time likewise in this core).
+- **Identity.** E2 bytes 0..8 as the bus core (tag `0xC1`, CAPS = CAN | WAVE | CAN_MATCH | WAVE_PRE_NWHOLE: no UART,
+  K-line, SPI, I2C), then the family (`0x01`), its capability bits (`CAP2_DEEP | CAP2_DIFF`) and their check
+  (`FAMILY ^ CAPS2 ^ 0xA5`). Every bus core answers zeros there, which fail the check: no extension = the bus core.
+- **Area and timing.** A sketch of the log, the windows and the record in registers on build B1 measured 1793 LUT4;
+  the first full design here (variable window size, field mask, frame tags, a cleared valid bit, every E3 value
+  snapshotted) was 2326 LUT4 and 1988 DFF and did not place. Measured cut by cut (Yosys counts): the window machinery to slot-pointer
+  validity, fixed geometry, one-hot states with counts that reload outside their state (the windows' paths were the
+  failing ones), the record read through a mux on rec_wr's registered index, E3 and E0's time without snapshots, the
+  difference in offset binary (no saturation, the CAN-H side by inversion), a between-frames flag of its own (from
+  can_rx's SOF and frame-end events), a registered restart decode and the register write's strobe a clock late (on
+  failing paths; a register copy of the whole write, 15 DFF, cost more seeds than it saved: DFF placement is the
+  limit). Now 1958 LUT4 (84 %), 556 ALU, 1608 DFF (80 %), 4 of 4 block RAMs; 19 of seeds 1..32 meet both clocks
+  (1, 28, 31, 32 do not place); default seed 9: clk 139.45 MHz (11.6 %), SCLK 70.60 MHz (13 %); then 7 (135.48:
+  8.4 %), 4 (133.90); `build/can.fs` sha256 `9a2a1e7ae17abca8c95183eb362211e91dd0dd6bdf2549f9b224ec3c6f9f23a4`, a
+  rebuild is bit-identical. The failing seeds miss in logic the bus core has too (can_rx, can_match's commit,
+  wave_cap) and in the log's time enable. The parts' costs in context, measured midway
+  (Yosys LUT4, before the last cuts): the windows 255, the log ~60, E3 60, the record in registers 76 (and 112 DFF),
+  the differential 39, the addressed reads 19.
+- **Bench** (`bench/gen_can.py`, `bench/compare_can.py`, `FAMILY=can python3 run.py OUT`): the bus core's 43 CAN,
+  CAN match and CAN waveform cases on the CAN core, and its own 12 (see `bench/README.md`); 27 mutations of its own.
+  `bench/c_deep_fixture.py` makes `firmware/tests/can_deep_fixture.h` from case deep_fixture_diff: the raw replies
+  of E2, E3, ops 17, 15 and 16 for one differential capture, with the bench's truth (the frame's edges, the windows'
+  edges, the log's entries) to test the firmware's readers against.
+- **No edges for a long time.** The core has no counter of its own: the log shows it (saturation entries: one per
+  131 us of a quiet line, the levels in them say which level the line sits at), and the records stop (E0's FIFO
+  count). A line stuck dominant reads as entries with that level and no change.
+
+### What the firmware driver does
+
+- After a load: E2; a CAN core is `ID_I_XCHECK == FAMILY ^ CAPS2 ^ ID_XCHECK_SEED` with `FAMILY == ID_FAM_CAN`;
+  pick by CAP2 bits, never by tag. Without the extension it is a bus core (as today).
+- Setup: as the bus core's CAN (records, match, waveform with `REG_WAVE_TRIG`, `REG_WAVE_SH`, `REG_WAVE_PRE`),
+  then `REG_LOG_CFG` (lines on; `LOG_A_IS_CAN` to log the decoder's level), `REG_LOG_POST`, `REG_WIN_CFG`
+  (`WIN_ON`, `WIN_WRAP`), `REG_WIN_POST`, `REG_WIN_FIRST`; for both probes on CAN: `REG_DTH_HI/LO` from the
+  measured levels (DCODE = 128 + (H - L) / 2 at dominant and at recessive, thresholds between, with hysteresis),
+  `REG_DIFF_CFG` = DIFF_ON (| DIFF_H_ON_B) | glitch << 4. Then REG_EN with EN_CAN | EN_WAVE.
+- Each service turn: the FIFO poll first (as now), then E3: when the waveform, the log (LS_HELD) and the windows hold,
+  read in chunks of ~1 KB across turns: the log (entries 0..WP-1, or all from WP when wrapped), the windows (the
+  slots E3's window byte names), the plain waveform (op 17 from its seam); never op 13 (it re-arms). Then op 18.
+- Times: the log's entries back from E3's LOG_T by their DTs; a window's samples from its edge time (`can_pkg`:
+  sample k at THI:TLO - (61 - 1 - post) + k, codes from 2 clocks before, as the waveform's); records and waveform as
+  today. The two converters sample 4 ns apart: CAN-H/CAN-L skew from the windows subtracts that.
+
 ## On the unit
 
-    python3 scripts/fpga_put.py fpga/bus/build/top.fs --name bus           # into the flash slot (boot off)
+    python3 scripts/fpga_put.py fpga/bus/build/top.fs --family bus --name bus   # into the core store (boot off)
+    python3 scripts/fpga_put.py fpga/bus/build/can.fs --family can --name can   # the CAN core, the same way
     # then in the firmware's shell (the Bus instrument, bus.* properties; describe bus.*):
     #   set bus.ch1 canl; set bus.rate 500000; set sys.instrument bus; bus level 1; bus read 50; bus stat
     #   set sys.instrument scope           (the capture core back)
-    # or by hand, without the driver (fpga_put.py ... --load, then):
+    # or by hand, without the driver (fpga_put.py ... --load, or in the shell `fpga reload bus` / `fpga reload core N`, then):
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py ident
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py wave
     uv run --quiet --with pyserial python fpga/bus/tools/bus_unit.py uart A 2000 160 176 edge
@@ -109,7 +212,7 @@ before the match: 1606 LUT4, 31 of 32 seeds, seed 29 at 144.36 MHz.)
 After a load the firmware sends any design its arm sequence (the capture core's ops 01, 02, 06, 07, 08 and an op 03
 read), asks for its identity (E2) and puts the timebase back (op 01); none of those is one of this core's ops
 (10-14, E0, E2: the others change nothing here and read zeros). It acquires only from a capture core, so after that
-it sends this core nothing (checked: the acquisition and PC0 counters stand still with this core loaded). `fpga reload builtin` (or a power cycle, with the slot's boot flag off) returns to the
+it sends this core nothing (checked: the acquisition and PC0 counters stand still with this core loaded). `fpga reload builtin` (or a power cycle, with no stored core's boot flag on) returns to the
 capture core. Checked on 2026-11-30: E2 and E0 as specified, both converters in the waveform, and the UART decoder on
 a 1 kHz square at 2 bits a period (`edge`: a square never gives an idle frame): 204 and 203 bytes of 0x55, no flags;
 and the default start mode on a counting UART at 9600 baud with idle gaps (`uart A 9600 160 176 count 0.3`): 253
@@ -130,7 +233,7 @@ timestamp is 10 clocks after the line's edge on CANL at thresholds 166-170 (the 
 thresholds near the dominant level later than the mid level the measurement takes). Placing fields on the trace from
 the records is therefore good to a few clocks plus the edge's slope through the thresholds.
 The firmware driver (then `bus on; bus level A; bus can A 500000`, now the Bus instrument) on B1: 2546 records in 5 s, none lost, no bad
-words, no resyncs; also when the core was loaded outside the driver (`fpga reload slot`, which the driver did not
+words, no resyncs; also when the core was loaded outside the driver (then `fpga reload slot`, now `fpga reload core N`, which the driver did not
 take before: it now takes a bus core once per load, `fpga_boot`'s `core_loads`).
 
 ## Open
@@ -142,3 +245,10 @@ take before: it now takes a bus core once per load, `fpga_boot`'s `core_loads`).
   fits at a sample every 512 ns (4 a bit; bench wave_can_match_pre_sh6); a finer waveform still shows only the frame's
   end. A deeper waveform (a CAN family core) is the way to both.
 - Timing margin: 24 of 32 seeds pass for B2 (83 % of the LUTs); the shipped seed 29 has 13 %.
+- The CAN core: 19 of 32 seeds at 84 % of the LUTs and 80 % of the DFFs; one register more in a busy place costs
+  seeds (DFF placement). No room is left for more in it without taking something out.
+- The CAN core's bench does not cover yet: `LOG_A_IS_CAN` single-ended, `REG_GLITCH` above 0 on the single-ended
+  lags, `REG_WIN_POST` of 61 or more, bit rates other than 500 kbit/s, which converter leads by the 4 ns (the bench
+  puts B behind).
+- The CAN core on the unit: the firmware drives it (core store, family `can`; driver, deep capture, edges view),
+  checked on unit #2 with an earlier build (`can.fs` 7b60c71c; same contract); this build (`9a2a1e7a`) not yet.

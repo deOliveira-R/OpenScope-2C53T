@@ -1,6 +1,6 @@
-C decoders: firmware 26db846e
+C decoders: firmware 7025d310
 wave_rec_sh3                   rtl UB  PASS      5 events, time within 0.011 bit
-wave_rec_sh3                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_rec_sh3                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_rec_sh3                   wave 0  PASS      held, seam 559, A one tick apart all round
 wave_rec_sh3                   wave 0 B PASS      0 of 1024 samples differ from the line
 wave_rec_sh3                   wave 0 order PASS      converter A sent first (bus_pkg: A first)
@@ -18,77 +18,77 @@ wave_rec_sh3                   wave 3 order PASS      converter A sent first (bu
 wave_rec_sh3                   wave 3 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_rec_sh3                   wave 3 trigger PASS      sample 512 is 7 clocks after the rec reference (bound 3..10)
 wave_rec_sh0                   rtl UB  PASS      2 events, time within 0.005 bit
-wave_rec_sh0                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_rec_sh0                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_rec_sh0                   wave 0  PASS      held, seam 541, A one tick apart all round
 wave_rec_sh0                   wave 0 B PASS      0 of 1024 samples differ from the line
 wave_rec_sh0                   wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_rec_sh0                   wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_rec_sh0                   wave 0 trigger PASS      sample 512 is 3 clocks after the rec reference (bound 3..3)
 wave_err_sh0                   rtl UB  PASS      4 events, time within 0.005 bit
-wave_err_sh0                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_err_sh0                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_err_sh0                   wave 0  PASS      held, seam 553, A one tick apart all round
 wave_err_sh0                   wave 0 B PASS      0 of 1024 samples differ from the line
 wave_err_sh0                   wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_err_sh0                   wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_err_sh0                   wave 0 trigger PASS      sample 512 is -5 clocks after the err reference (bound -5..-5)
 wave_err_sh2                   rtl UB  PASS      4 events, time within 0.005 bit
-wave_err_sh2                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_err_sh2                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_err_sh2                   wave 0  PASS      held, seam 266, A one tick apart all round
 wave_err_sh2                   wave 0 B PASS      0 of 1024 samples differ from the line
 wave_err_sh2                   wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_err_sh2                   wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_err_sh2                   wave 0 trigger PASS      sample 512 is -5 clocks after the err reference (bound -5..-2)
 wave_can_sof_sh0               rtl CAN PASS      2 events, time within 0.000 clk
-wave_can_sof_sh0               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_can_sof_sh0               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_can_sof_sh0               wave 0  PASS      held, seam 243, A one tick apart all round
 wave_can_sof_sh0               wave 0 B PASS      0 of 1024 samples differ from the line
 wave_can_sof_sh0               wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_can_sof_sh0               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_can_sof_sh0               wave 0 trigger PASS      sample 512 is 161 clocks after the can_sof reference (bound 161..161)
 wave_can_sof_sh4               rtl CAN PASS      2 events, time within 0.000 clk
-wave_can_sof_sh4               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_can_sof_sh4               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_can_sof_sh4               wave 0  PASS      held, seam 47, A one tick apart all round
 wave_can_sof_sh4               wave 0 B PASS      0 of 1024 samples differ from the line
 wave_can_sof_sh4               wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_can_sof_sh4               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_can_sof_sh4               wave 0 trigger PASS      sample 512 is 161 clocks after the can_sof reference (bound 161..176)
 wave_can_err_sh0               rtl CAN PASS      3 events, time within 0.000 clk
-wave_can_err_sh0               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_can_err_sh0               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_can_err_sh0               wave 0  PASS      held, seam 841, A one tick apart all round
 wave_can_err_sh0               wave 0 B PASS      0 of 1024 samples differ from the line
 wave_can_err_sh0               wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_can_err_sh0               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_can_err_sh0               wave 0 trigger PASS      sample 512 is 180 clocks after the can_err reference (bound 180..180)
 wave_can_err_sh4               rtl CAN PASS      3 events, time within 0.000 clk
-wave_can_err_sh4               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_can_err_sh4               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_can_err_sh4               wave 0  PASS      held, seam 422, A one tick apart all round
 wave_can_err_sh4               wave 0 B PASS      0 of 1024 samples differ from the line
 wave_can_err_sh4               wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_can_err_sh4               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_can_err_sh4               wave 0 trigger PASS      sample 512 is 188 clocks after the can_err reference (bound 180..195)
 wave_can_match_id_sh0          rtl CAN PASS      3 events, time within 0.000 clk
-wave_can_match_id_sh0          rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_can_match_id_sh0          rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_can_match_id_sh0          wave 0  PASS      held, seam 973, A one tick apart all round
 wave_can_match_id_sh0          wave 0 B PASS      0 of 1024 samples differ from the line
 wave_can_match_id_sh0          wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_can_match_id_sh0          wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_can_match_id_sh0          wave 0 trigger PASS      sample 512 is 182 clocks after the can_match reference (bound 182..182)
 wave_can_match_err_sh4         rtl CAN PASS      3 events, time within 0.000 clk
-wave_can_match_err_sh4         rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_can_match_err_sh4         rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_can_match_err_sh4         wave 0  PASS      held, seam 469, A one tick apart all round
 wave_can_match_err_sh4         wave 0 B PASS      0 of 1024 samples differ from the line
 wave_can_match_err_sh4         wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_can_match_err_sh4         wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_can_match_err_sh4         wave 0 trigger PASS      sample 512 is 192 clocks after the can_match reference (bound 182..197)
 wave_can_match_data_sh2        rtl CAN PASS      3 events, time within 0.000 clk
-wave_can_match_data_sh2        rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_can_match_data_sh2        rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_can_match_data_sh2        wave 0  PASS      held, seam 344, A one tick apart all round
 wave_can_match_data_sh2        wave 0 B PASS      0 of 1024 samples differ from the line
 wave_can_match_data_sh2        wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_can_match_data_sh2        wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_can_match_data_sh2        wave 0 trigger PASS      sample 512 is 184 clocks after the can_match reference (bound 182..185)
 wave_can_match_data_sh0        rtl CAN PASS      3 events, time within 0.000 clk
-wave_can_match_data_sh0        rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_can_match_data_sh0        rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_can_match_data_sh0        wave 0  PASS      held, seam 863, A one tick apart all round
 wave_can_match_data_sh0        wave 0 B PASS      0 of 1024 samples differ from the line
 wave_can_match_data_sh0        wave 0 order PASS      converter A sent first (bus_pkg: A first)
@@ -96,25 +96,25 @@ wave_can_match_data_sh0        wave 0 time PASS      E0 time 2 clocks after the 
 wave_can_match_data_sh0        wave 0 trigger PASS      sample 512 is 182 clocks after the can_match reference (bound 182..182)
 can_match_id_std               c CAN   PASS      6 events, time within 0.000 bit
 can_match_id_std               rtl CAN PASS      6 events, time within 0.000 clk
-can_match_id_std               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_match_id_std               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_match_ext_mask             c CAN   PASS      6 events, time within 0.000 bit
 can_match_ext_mask             rtl CAN PASS      6 events, time within 0.000 clk
-can_match_ext_mask             rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_match_ext_mask             rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_match_data                 c CAN   PASS      9 events, time within 0.000 bit
 can_match_data                 rtl CAN PASS      9 events, time within 0.000 clk
-can_match_data                 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_match_data                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_match_errors               c CAN   PASS      6 events, time within 0.000 bit
 can_match_errors               rtl CAN PASS      6 events, time within 0.000 clk
-can_match_errors               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_match_errors               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_match_clean                c CAN   PASS      5 events, time within 0.000 bit
 can_match_clean                rtl CAN PASS      5 events, time within 0.000 clk
-can_match_clean                rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_match_clean                rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_match_commit               rtl CAN PASS      7 events, time within 0.000 clk
-can_match_commit               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_match_commit               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_match_supersede            rtl CAN PASS      6 events, time within 0.000 clk
-can_match_supersede            rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_match_supersede            rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_force                     rtl UB  PASS      1 events, time within 0.005 bit
-wave_force                     rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_force                     rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_force                     wave 0  PASS      held (forced), seam 60, A one tick apart all round
 wave_force                     wave 0 B PASS      0 of 1024 samples differ from the line
 wave_force                     wave 0 order PASS      converter A sent first (bus_pkg: A first)
@@ -125,35 +125,35 @@ wave_force                     wave 1 newer PASS      oldest sample 32823 clocks
 wave_force                     wave 1 order PASS      converter A sent first (bus_pkg: A first)
 wave_force                     wave 1 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_pre_0_sh3                 rtl UB  PASS      2 events, time within 0.005 bit
-wave_pre_0_sh3                 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_0_sh3                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_pre_0_sh3                 wave 0  PASS      held, seam 644, A one tick apart all round
 wave_pre_0_sh3                 wave 0 B PASS      0 of 1024 samples differ from the line
 wave_pre_0_sh3                 wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_pre_0_sh3                 wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_pre_0_sh3                 wave 0 trigger PASS      sample 0 is 9 clocks after the rec reference (bound 3..10)
 wave_pre_low_sh3               rtl UB  PASS      2 events, time within 0.005 bit
-wave_pre_low_sh3               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_low_sh3               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_pre_low_sh3               wave 0  PASS      held, seam 640, A one tick apart all round
 wave_pre_low_sh3               wave 0 B PASS      0 of 1024 samples differ from the line
 wave_pre_low_sh3               wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_pre_low_sh3               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_pre_low_sh3               wave 0 trigger PASS      sample 4 is 9 clocks after the rec reference (bound 3..10)
 wave_pre_high_sh0              rtl UB  PASS      2 events, time within 0.005 bit
-wave_pre_high_sh0              rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_high_sh0              rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_pre_high_sh0              wave 0  PASS      held, seam 33, A one tick apart all round
 wave_pre_high_sh0              wave 0 B PASS      0 of 1024 samples differ from the line
 wave_pre_high_sh0              wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_pre_high_sh0              wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_pre_high_sh0              wave 0 trigger PASS      sample 1020 is 3 clocks after the rec reference (bound 3..3)
 wave_can_match_pre_sh6         rtl CAN PASS      6 events, time within 0.000 clk
-wave_can_match_pre_sh6         rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-wave_can_match_pre_sh6         wave 0  PASS      held, seam 988, A one tick apart all round
+wave_can_match_pre_sh6         rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+wave_can_match_pre_sh6         wave 0  PASS      held, seam 987, A one tick apart all round
 wave_can_match_pre_sh6         wave 0 B PASS      0 of 1024 samples differ from the line
 wave_can_match_pre_sh6         wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_can_match_pre_sh6         wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
-wave_can_match_pre_sh6         wave 0 trigger PASS      sample 1008 is 240 clocks after the can_match reference (bound 182..245)
+wave_can_match_pre_sh6         wave 0 trigger PASS      sample 1008 is 192 clocks after the can_match reference (bound 182..245)
 wave_pre_write                 rtl UB  PASS      2 events, time within 0.010 bit
-wave_pre_write                 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_write                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_pre_write                 wave 0  PASS      not held, seam bytes 0 0
 wave_pre_write                 wave 1  PASS      held, seam 89, A one tick apart all round
 wave_pre_write                 wave 1 B PASS      0 of 1024 samples differ from the line
@@ -161,7 +161,7 @@ wave_pre_write                 wave 1 order PASS      converter A sent first (bu
 wave_pre_write                 wave 1 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_pre_write                 wave 1 trigger PASS      sample 64 is 3 clocks after the rec reference (bound 3..10)
 wave_pre_restart_sh3           rtl UB  PASS      2 events, time within 0.010 bit
-wave_pre_restart_sh3           rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_pre_restart_sh3           rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_pre_restart_sh3           wave 0  PASS      held, seam 495, A one tick apart all round
 wave_pre_restart_sh3           wave 0 B PASS      0 of 1024 samples differ from the line
 wave_pre_restart_sh3           wave 0 newer PASS      oldest sample 139822 clocks after the restart
@@ -169,7 +169,7 @@ wave_pre_restart_sh3           wave 0 order PASS      converter A sent first (bu
 wave_pre_restart_sh3           wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_pre_restart_sh3           wave 0 trigger PASS      sample 800 is 5 clocks after the rec reference (bound 3..10)
 wave_force_pre_low             rtl UB  PASS      1 events, time within 0.005 bit
-wave_force_pre_low             rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_force_pre_low             rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_force_pre_low             wave 0  PASS      held (forced), seam 60, A one tick apart all round
 wave_force_pre_low             wave 0 B PASS      0 of 1024 samples differ from the line
 wave_force_pre_low             wave 0 order PASS      converter A sent first (bus_pkg: A first)
@@ -180,14 +180,14 @@ wave_force_pre_low             wave 1 newer PASS      oldest sample 32825 clocks
 wave_force_pre_low             wave 1 order PASS      converter A sent first (bus_pkg: A first)
 wave_force_pre_low             wave 1 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_force_then_event          rtl UB  PASS      1 events, time within 0.010 bit
-wave_force_then_event          rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_force_then_event          rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_force_then_event          wave 0  PASS      held, seam 559, A one tick apart all round
 wave_force_then_event          wave 0 B PASS      0 of 1024 samples differ from the line
 wave_force_then_event          wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_force_then_event          wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_force_then_event          wave 0 trigger PASS      sample 512 is 6 clocks after the rec reference (bound 3..10)
 wave_write_discards            rtl UB  PASS      3 events, time within 0.010 bit
-wave_write_discards            rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_write_discards            rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_write_discards            wave 0  PASS      not held, seam bytes 0 0
 wave_write_discards            wave 1  PASS      not held, seam bytes 0 0
 wave_write_discards            wave 2  PASS      held, seam 740, A one tick apart all round
@@ -196,14 +196,14 @@ wave_write_discards            wave 2 order PASS      converter A sent first (bu
 wave_write_discards            wave 2 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_write_discards            wave 2 trigger PASS      sample 512 is 8 clocks after the rec reference (bound 3..10)
 wave_write_keeps               rtl UB  PASS      2 events, time within 0.010 bit
-wave_write_keeps               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+wave_write_keeps               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_write_keeps               wave 0  PASS      held, seam 559, A one tick apart all round
 wave_write_keeps               wave 0 B PASS      0 of 1024 samples differ from the line
 wave_write_keeps               wave 0 order PASS      converter A sent first (bus_pkg: A first)
 wave_write_keeps               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
 wave_write_keeps               wave 0 trigger PASS      sample 512 is 6 clocks after the rec reference (bound 3..10)
 switch_decoders                rtl before PASS      0 records before the first decoder came on
-switch_decoders                rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+switch_decoders                rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 switch_decoders                rtl writes PASS      15 REG_EN writes landed 0..0.42 us late
 switch_decoders                sw_can_250k count PASS      2 records, truth 2
 switch_decoders                sw_can_250k rtl CAN PASS      2 events, time within 0.722 clk
@@ -233,10 +233,10 @@ uart_start_modes               modes_short_gaps_edge count PASS      4 records, 
 uart_start_modes               modes_short_gaps_edge rtl UA PASS      4 events, time within 0.006 bit
 uart_start_modes               modes_short_gaps_wait count PASS      0 records, truth 0
 uart_start_modes               rtl before PASS      0 records before the first decoder came on
-uart_start_modes               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_start_modes               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_start_modes               rtl writes PASS      12 REG_EN writes landed 0..0.43 us late
 uart_widths                    rtl before PASS      0 records before the first decoder came on
-uart_widths                    rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_widths                    rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_widths                    rtl writes PASS      10 REG_EN writes landed 0..0.48 us late
 uart_widths                    width_0_A_8n1 count PASS      5 records, truth 5
 uart_widths                    width_0_A_8n1 rtl UA PASS      5 events, time within 0.006 bit
@@ -250,318 +250,641 @@ uart_widths                    width_4_B_8e1 count PASS      3 records, truth 3
 uart_widths                    width_4_B_8e1 rtl UB PASS      3 events, time within 0.005 bit
 uart_7n1                       c UA    PASS      14 events, time within 0.001 bit
 uart_7n1                       rtl UA  PASS      14 events, time within 0.012 bit
-uart_7n1                       rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_7n1                       rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_7e1                       c UA    PASS      12 events, time within 0.000 bit
 uart_7e1                       rtl UA  PASS      12 events, time within 0.006 bit
-uart_7e1                       rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_7e1                       rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_7o1_errors                c UA    PASS      10 events, time within 0.000 bit
 uart_7o1_errors                rtl UA  PASS      10 events, time within 0.004 bit
-uart_7o1_errors                rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_7o1_errors                rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_7n1_break                 c UA    EXPECTED  event 3: byte = 88, truth 21 (truth {'byte': 21, 'err': 0})  [C: the same break bug as uart_19200_break, at 7 data bits]
 uart_7n1_break                 rtl UA  PASS      4 events, time within 0.002 bit
-uart_7n1_break                 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_7n1_break                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_7e1_on_b                  c UB    PASS      8 events, time within 0.001 bit
 uart_7e1_on_b                  rtl UB  PASS      8 events, time within 0.011 bit
-uart_7e1_on_b                  rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_7e1_on_b                  rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_115200_8n1                c UA    PASS      11 events, time within 0.001 bit
 uart_115200_8n1                rtl UA  PASS      11 events, time within 0.012 bit
-uart_115200_8n1                rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_115200_8n1                rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_9600_8e1_sh3              c UA    PASS      12 events, time within 0.001 bit
 uart_9600_8e1_sh3              rtl UA  PASS      12 events, time within 0.005 bit
-uart_9600_8e1_sh3              rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_9600_8e1_sh3              rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_57600_8o1_perr            c UA    PASS      10 events, time within 0.000 bit
 uart_57600_8o1_perr            rtl UA  PASS      10 events, time within 0.006 bit
-uart_57600_8o1_perr            rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_57600_8o1_perr            rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_115200_ferr               c UA    PASS      8 events, time within 0.001 bit
 uart_115200_ferr               rtl UA  PASS      8 events, time within 0.012 bit
-uart_115200_ferr               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_115200_ferr               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_19200_break               c UA    EXPECTED  event 3: byte = 108, truth 51 (truth {'byte': 51, 'err': 0})  [C: after a break it starts the next frame at the break frame's end while the line is still low (decode_uart.c advances to end_sample and looks for any low sample, not for a falling edge), so it decodes a byte out of the break and loses the real next one]
 uart_19200_break               rtl UA  PASS      4 events, time within 0.002 bit
-uart_19200_break               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_19200_break               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_115200_fast_plus2pct      c UA    PASS      16 events, time within 0.001 bit
 uart_115200_fast_plus2pct      rtl UA  PASS      16 events, time within 0.198 bit
-uart_115200_fast_plus2pct      rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_115200_fast_plus2pct      rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_115200_slow_minus2pct     c UA    PASS      16 events, time within 0.001 bit
 uart_115200_slow_minus2pct     rtl UA  PASS      16 events, time within 0.183 bit
-uart_115200_slow_minus2pct     rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_115200_slow_minus2pct     rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_b2b_no_gap                c UA    PASS      20 events, time within 0.002 bit
 uart_b2b_no_gap                rtl UA  PASS      20 events, time within 0.033 bit
-uart_b2b_no_gap                rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_b2b_no_gap                rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_10400_sh4                 c UA    PASS      8 events, time within 0.001 bit
 uart_10400_sh4                 rtl UA  PASS      8 events, time within 0.001 bit
-uart_10400_sh4                 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_10400_sh4                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_a_and_b                   c UA    PASS      10 events, time within 0.001 bit
 uart_a_and_b                   c UB    PASS      6 events, time within 0.000 bit
 uart_a_and_b                   rtl UA  PASS      10 events, time within 0.012 bit
 uart_a_and_b                   rtl UB  PASS      6 events, time within 0.003 bit
-uart_a_and_b                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_a_and_b                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_fifo_overflow             rtl UA  PASS      253 records kept (1012 of 1024 words), 47 dropped and counted
-uart_fifo_overflow             rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_fifo_overflow             rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_on_b                      c UB    PASS      8 events, time within 0.001 bit
 uart_on_b                      rtl UB  PASS      8 events, time within 0.011 bit
-uart_on_b                      rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_on_b                      rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_ab                  s1 rtl UA PASS      200 events, time within 0.510 bit
 dense_uart_ab                  s1 rtl UA waits PASS      2 records waited for the writer (up to 4.7 clocks)
 dense_uart_ab                  s1 rtl UB PASS      200 events, time within 0.503 bit
 dense_uart_ab                  s1 rtl UB waits PASS      4 records waited for the writer (up to 6.8 clocks)
-dense_uart_ab                  s1 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_uart_ab                  s1 rtl reads PASS      76 reads, 1 ended inside a record
+dense_uart_ab                  s1 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_uart_ab                  s1 rtl reads PASS      78 reads, 1 ended inside a record
 dense_uart_ab                  s2 rtl UA PASS      200 events, time within 0.510 bit
 dense_uart_ab                  s2 rtl UA waits PASS      2 records waited for the writer (up to 4.7 clocks)
 dense_uart_ab                  s2 rtl UB PASS      200 events, time within 0.503 bit
 dense_uart_ab                  s2 rtl UB waits PASS      4 records waited for the writer (up to 6.8 clocks)
-dense_uart_ab                  s2 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_ab                  s2 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_ab                  s2 rtl reads PASS      78 reads, 0 ended inside a record
 dense_uart_ab                  s3 rtl UA PASS      200 events, time within 0.510 bit
 dense_uart_ab                  s3 rtl UA waits PASS      2 records waited for the writer (up to 4.7 clocks)
 dense_uart_ab                  s3 rtl UB PASS      200 events, time within 0.503 bit
 dense_uart_ab                  s3 rtl UB waits PASS      4 records waited for the writer (up to 6.8 clocks)
-dense_uart_ab                  s3 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_ab                  s3 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_ab                  s3 rtl reads PASS      73 reads, 0 ended inside a record
 dense_uart_ab                  s4 rtl UA PASS      200 events, time within 0.510 bit
 dense_uart_ab                  s4 rtl UA waits PASS      2 records waited for the writer (up to 4.7 clocks)
 dense_uart_ab                  s4 rtl UB PASS      200 events, time within 0.503 bit
 dense_uart_ab                  s4 rtl UB waits PASS      4 records waited for the writer (up to 6.8 clocks)
-dense_uart_ab                  s4 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_ab                  s4 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_ab                  s4 rtl reads PASS      73 reads, 0 ended inside a record
 dense_uart_ab                  s5 rtl UA PASS      200 events, time within 0.510 bit
 dense_uart_ab                  s5 rtl UA waits PASS      2 records waited for the writer (up to 4.7 clocks)
 dense_uart_ab                  s5 rtl UB PASS      200 events, time within 0.503 bit
 dense_uart_ab                  s5 rtl UB waits PASS      4 records waited for the writer (up to 6.8 clocks)
-dense_uart_ab                  s5 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_uart_ab                  s5 rtl reads PASS      74 reads, 0 ended inside a record
+dense_uart_ab                  s5 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_uart_ab                  s5 rtl reads PASS      74 reads, 2 ended inside a record
 dense_uart_ab                  s6 rtl UA PASS      200 events, time within 0.510 bit
 dense_uart_ab                  s6 rtl UA waits PASS      2 records waited for the writer (up to 4.7 clocks)
 dense_uart_ab                  s6 rtl UB PASS      200 events, time within 0.503 bit
 dense_uart_ab                  s6 rtl UB waits PASS      4 records waited for the writer (up to 6.8 clocks)
-dense_uart_ab                  s6 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_uart_ab                  s6 rtl reads PASS      76 reads, 0 ended inside a record
+dense_uart_ab                  s6 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_uart_ab                  s6 rtl reads PASS      76 reads, 2 ended inside a record
 dense_uart_ab                  s7 rtl UA PASS      200 events, time within 0.510 bit
 dense_uart_ab                  s7 rtl UA waits PASS      2 records waited for the writer (up to 4.7 clocks)
 dense_uart_ab                  s7 rtl UB PASS      200 events, time within 0.503 bit
 dense_uart_ab                  s7 rtl UB waits PASS      4 records waited for the writer (up to 6.8 clocks)
-dense_uart_ab                  s7 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_ab                  s7 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_ab                  s7 rtl reads PASS      72 reads, 1 ended inside a record
 dense_uart_ab                  s8 rtl UA PASS      200 events, time within 0.510 bit
 dense_uart_ab                  s8 rtl UA waits PASS      2 records waited for the writer (up to 4.7 clocks)
 dense_uart_ab                  s8 rtl UB PASS      200 events, time within 0.503 bit
 dense_uart_ab                  s8 rtl UB waits PASS      4 records waited for the writer (up to 6.8 clocks)
-dense_uart_ab                  s8 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_ab                  s8 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_ab                  s8 rtl reads PASS      76 reads, 1 ended inside a record
 dense_uart_partial             s1 rtl UA PASS      150 events, time within 0.108 bit
-dense_uart_partial             s1 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_partial             s1 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_partial             s1 rtl reads PASS      310 reads, 150 ended inside a record
 dense_uart_partial             s2 rtl UA PASS      150 events, time within 0.108 bit
-dense_uart_partial             s2 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_partial             s2 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_partial             s2 rtl reads PASS      307 reads, 150 ended inside a record
 dense_uart_partial             s3 rtl UA PASS      150 events, time within 0.108 bit
-dense_uart_partial             s3 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_partial             s3 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_partial             s3 rtl reads PASS      313 reads, 150 ended inside a record
 dense_uart_partial             s4 rtl UA PASS      150 events, time within 0.108 bit
-dense_uart_partial             s4 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_partial             s4 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_partial             s4 rtl reads PASS      310 reads, 150 ended inside a record
 dense_uart_partial             s5 rtl UA PASS      150 events, time within 0.108 bit
-dense_uart_partial             s5 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_partial             s5 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_partial             s5 rtl reads PASS      314 reads, 150 ended inside a record
 dense_uart_partial             s6 rtl UA PASS      150 events, time within 0.108 bit
-dense_uart_partial             s6 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_partial             s6 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_partial             s6 rtl reads PASS      311 reads, 150 ended inside a record
 dense_uart_partial             s7 rtl UA PASS      150 events, time within 0.108 bit
-dense_uart_partial             s7 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_uart_partial             s7 rtl reads PASS      314 reads, 150 ended inside a record
+dense_uart_partial             s7 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_uart_partial             s7 rtl reads PASS      301 reads, 150 ended inside a record
 dense_uart_partial             s8 rtl UA PASS      150 events, time within 0.108 bit
-dense_uart_partial             s8 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_uart_partial             s8 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_uart_partial             s8 rtl reads PASS      311 reads, 150 ended inside a record
 fifo2_overflow                 rtl UA  PASS      509 records kept (2036 of 2048 words), 91 dropped and counted
-fifo2_overflow                 rtl ident PASS      depth 2^11 words (built for 2^11), check byte right
+fifo2_overflow                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^11 words (built for 2^11), check byte right
 fifo2_dense_spi                s1 rtl SPI PASS      1939 events, time within 1.125 clk
-fifo2_dense_spi                s1 rtl ident PASS      depth 2^11 words (built for 2^11), check byte right
+fifo2_dense_spi                s1 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^11 words (built for 2^11), check byte right
 fifo2_dense_spi                s1 rtl reads PASS      706 reads, 3 ended inside a record; 2 crossed word 1024 (the second block), 3 the wrap; 4 records straddle a block boundary
 fifo2_dense_spi                s2 rtl SPI PASS      1939 events, time within 1.125 clk
-fifo2_dense_spi                s2 rtl ident PASS      depth 2^11 words (built for 2^11), check byte right
-fifo2_dense_spi                s2 rtl reads PASS      700 reads, 5 ended inside a record; 4 crossed word 1024 (the second block), 3 the wrap; 4 records straddle a block boundary
+fifo2_dense_spi                s2 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^11 words (built for 2^11), check byte right
+fifo2_dense_spi                s2 rtl reads PASS      700 reads, 6 ended inside a record; 4 crossed word 1024 (the second block), 3 the wrap; 4 records straddle a block boundary
 fifo2_dense_spi                s3 rtl SPI PASS      1939 events, time within 1.125 clk
-fifo2_dense_spi                s3 rtl ident PASS      depth 2^11 words (built for 2^11), check byte right
-fifo2_dense_spi                s3 rtl reads PASS      701 reads, 5 ended inside a record; 4 crossed word 1024 (the second block), 3 the wrap; 4 records straddle a block boundary
+fifo2_dense_spi                s3 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^11 words (built for 2^11), check byte right
+fifo2_dense_spi                s3 rtl reads PASS      701 reads, 6 ended inside a record; 3 crossed word 1024 (the second block), 2 the wrap; 4 records straddle a block boundary
 fifo2_dense_spi                s4 rtl SPI PASS      1939 events, time within 1.125 clk
-fifo2_dense_spi                s4 rtl ident PASS      depth 2^11 words (built for 2^11), check byte right
-fifo2_dense_spi                s4 rtl reads PASS      699 reads, 5 ended inside a record; 4 crossed word 1024 (the second block), 2 the wrap; 4 records straddle a block boundary
+fifo2_dense_spi                s4 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^11 words (built for 2^11), check byte right
+fifo2_dense_spi                s4 rtl reads PASS      699 reads, 6 ended inside a record; 4 crossed word 1024 (the second block), 2 the wrap; 4 records straddle a block boundary
 uart_overrun_recover           s1 rtl UA PASS      1494 kept, 1546 lost in 5 episodes (5 REC_LOST records), each counted exactly; runs kept between gaps: [184, 181, 184]
-uart_overrun_recover           s1 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-uart_overrun_recover           s1 rtl reads PASS      3247 reads, 1500 ended inside a record
-uart_overrun_recover           s2 rtl UA PASS      1496 kept, 1544 lost in 4 episodes (4 REC_LOST records), each counted exactly; runs kept between gaps: [185, 185]
-uart_overrun_recover           s2 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-uart_overrun_recover           s2 rtl reads PASS      3210 reads, 1500 ended inside a record
-uart_overrun_recover           s3 rtl UA PASS      1506 kept, 1534 lost in 4 episodes (4 REC_LOST records), each counted exactly; runs kept between gaps: [180, 183]
-uart_overrun_recover           s3 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-uart_overrun_recover           s3 rtl reads PASS      3243 reads, 1510 ended inside a record
+uart_overrun_recover           s1 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+uart_overrun_recover           s1 rtl reads PASS      3247 reads, 1499 ended inside a record
+uart_overrun_recover           s2 rtl UA PASS      1487 kept, 1553 lost in 5 episodes (5 REC_LOST records), each counted exactly; runs kept between gaps: [185, 185, 181]
+uart_overrun_recover           s2 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+uart_overrun_recover           s2 rtl reads PASS      3212 reads, 1492 ended inside a record
+uart_overrun_recover           s3 rtl UA PASS      1497 kept, 1543 lost in 5 episodes (5 REC_LOST records), each counted exactly; runs kept between gaps: [180, 184, 183]
+uart_overrun_recover           s3 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+uart_overrun_recover           s3 rtl reads PASS      3245 reads, 1502 ended inside a record
 uart_overrun_recover           s4 rtl UA PASS      1495 kept, 1545 lost in 4 episodes (4 REC_LOST records), each counted exactly; runs kept between gaps: [184, 184]
-uart_overrun_recover           s4 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_overrun_recover           s4 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_overrun_recover           s4 rtl reads PASS      3210 reads, 1499 ended inside a record
-uart_poll_overflow             s1 rtl UA PASS      2022 kept, 978 lost in 8 episodes (8 REC_LOST records), each counted exactly; runs kept between gaps: [252, 252, 252, 252, 252, 252, 252]
-uart_poll_overflow             s1 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_poll_overflow             s1 rtl UA PASS      2023 kept, 977 lost in 8 episodes (8 REC_LOST records), each counted exactly; runs kept between gaps: [252, 252, 252, 252, 252, 252, 252]
+uart_poll_overflow             s1 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_poll_overflow             s1 rtl reads PASS      10 reads, 0 ended inside a record
 uart_poll_overflow             s2 rtl UA PASS      2024 kept, 976 lost in 8 episodes (8 REC_LOST records), each counted exactly; runs kept between gaps: [252, 252, 252, 252, 252, 252, 252]
-uart_poll_overflow             s2 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_poll_overflow             s2 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_poll_overflow             s2 rtl reads PASS      10 reads, 0 ended inside a record
 uart_poll_overflow             s3 rtl UA PASS      2021 kept, 979 lost in 8 episodes (8 REC_LOST records), each counted exactly; runs kept between gaps: [252, 252, 252, 252, 252, 252, 252]
-uart_poll_overflow             s3 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_poll_overflow             s3 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_poll_overflow             s3 rtl reads PASS      10 reads, 0 ended inside a record
 uart_poll_overflow             s4 rtl UA PASS      2023 kept, 977 lost in 8 episodes (8 REC_LOST records), each counted exactly; runs kept between gaps: [252, 252, 252, 252, 252, 252, 252]
-uart_poll_overflow             s4 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+uart_poll_overflow             s4 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_poll_overflow             s4 rtl reads PASS      10 reads, 0 ended inside a record
 dense_spi_4m                   s1 rtl SPI PASS      204 events, time within 1.125 clk
-dense_spi_4m                   s1 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_spi_4m                   s1 rtl reads PASS      79 reads, 0 ended inside a record
+dense_spi_4m                   s1 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_spi_4m                   s1 rtl reads PASS      79 reads, 1 ended inside a record
 dense_spi_4m                   s2 rtl SPI PASS      204 events, time within 1.125 clk
-dense_spi_4m                   s2 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_spi_4m                   s2 rtl reads PASS      79 reads, 0 ended inside a record
+dense_spi_4m                   s2 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_spi_4m                   s2 rtl reads PASS      79 reads, 1 ended inside a record
 dense_spi_4m                   s3 rtl SPI PASS      204 events, time within 1.125 clk
-dense_spi_4m                   s3 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+dense_spi_4m                   s3 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 dense_spi_4m                   s3 rtl reads PASS      78 reads, 0 ended inside a record
 dense_spi_4m                   s4 rtl SPI PASS      204 events, time within 1.125 clk
-dense_spi_4m                   s4 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_spi_4m                   s4 rtl reads PASS      76 reads, 0 ended inside a record
+dense_spi_4m                   s4 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_spi_4m                   s4 rtl reads PASS      76 reads, 1 ended inside a record
 dense_spi_4m                   s5 rtl SPI PASS      204 events, time within 1.125 clk
-dense_spi_4m                   s5 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_spi_4m                   s5 rtl reads PASS      79 reads, 0 ended inside a record
+dense_spi_4m                   s5 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_spi_4m                   s5 rtl reads PASS      79 reads, 1 ended inside a record
 dense_spi_4m                   s6 rtl SPI PASS      204 events, time within 1.125 clk
-dense_spi_4m                   s6 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_spi_4m                   s6 rtl reads PASS      77 reads, 0 ended inside a record
+dense_spi_4m                   s6 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_spi_4m                   s6 rtl reads PASS      77 reads, 2 ended inside a record
 dense_spi_4m                   s7 rtl SPI PASS      204 events, time within 1.125 clk
-dense_spi_4m                   s7 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_spi_4m                   s7 rtl reads PASS      81 reads, 1 ended inside a record
+dense_spi_4m                   s7 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_spi_4m                   s7 rtl reads PASS      74 reads, 1 ended inside a record
 dense_spi_4m                   s8 rtl SPI PASS      204 events, time within 1.125 clk
-dense_spi_4m                   s8 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
-dense_spi_4m                   s8 rtl reads PASS      78 reads, 1 ended inside a record
+dense_spi_4m                   s8 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+dense_spi_4m                   s8 rtl reads PASS      79 reads, 1 ended inside a record
 can_500k_std                   c CAN   PASS      9 events, time within 0.000 bit
 can_500k_std                   rtl CAN PASS      9 events, time within 0.000 clk
-can_500k_std                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_std                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_ext                   c CAN   PASS      8 events, time within 0.000 bit
 can_500k_ext                   rtl CAN PASS      8 events, time within 0.000 clk
-can_500k_ext                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_ext                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_rtr                   c CAN   PASS      4 events, time within 0.000 bit
 can_500k_rtr                   rtl CAN PASS      4 events, time within 0.000 clk
-can_500k_rtr                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_rtr                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_dlc_over_8            c CAN   PASS      3 events, time within 0.000 bit
 can_500k_dlc_over_8            rtl CAN PASS      3 events, time within 0.000 clk
-can_500k_dlc_over_8            rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_dlc_over_8            rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_nak                   c CAN   PASS      3 events, time within 0.000 bit
 can_500k_nak                   rtl CAN PASS      3 events, time within 0.000 clk
-can_500k_nak                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_nak                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_1m_plus1pct                c CAN   PASS      4 events, time within 0.008 bit
 can_1m_plus1pct                rtl CAN PASS      4 events, time within 0.634 clk
-can_1m_plus1pct                rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_1m_plus1pct                rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_1m_minus1pct               c CAN   PASS      4 events, time within 0.006 bit
 can_1m_minus1pct               rtl CAN PASS      4 events, time within 0.384 clk
-can_1m_minus1pct               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_1m_minus1pct               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1000k_minus1p2pct    c CAN   PASS      4 events, time within 0.007 bit
 can_drift_1000k_minus1p2pct    rtl CAN PASS      4 events, time within 0.474 clk
-can_drift_1000k_minus1p2pct    rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_minus1p2pct    rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1000k_minus0p8pct    c CAN   PASS      4 events, time within 0.007 bit
 can_drift_1000k_minus0p8pct    rtl CAN PASS      4 events, time within 0.210 clk
-can_drift_1000k_minus0p8pct    rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_minus0p8pct    rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1000k_minus0p4pct    c CAN   PASS      4 events, time within 0.008 bit
 can_drift_1000k_minus0p4pct    rtl CAN PASS      4 events, time within 0.229 clk
-can_drift_1000k_minus0p4pct    rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_minus0p4pct    rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1000k_plus0p4pct     c CAN   PASS      4 events, time within 0.008 bit
 can_drift_1000k_plus0p4pct     rtl CAN PASS      4 events, time within 0.534 clk
-can_drift_1000k_plus0p4pct     rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_plus0p4pct     rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1000k_plus0p8pct     c CAN   PASS      4 events, time within 0.008 bit
 can_drift_1000k_plus0p8pct     rtl CAN PASS      4 events, time within 0.159 clk
-can_drift_1000k_plus0p8pct     rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_plus0p8pct     rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1000k_plus1p2pct     c CAN   PASS      4 events, time within 0.005 bit
 can_drift_1000k_plus1p2pct     rtl CAN PASS      4 events, time within 0.356 clk
-can_drift_1000k_plus1p2pct     rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_plus1p2pct     rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1250k_minus1p2pct    c CAN   PASS      4 events, time within 0.009 bit
 can_drift_1250k_minus1p2pct    rtl CAN PASS      4 events, time within 0.538 clk
-can_drift_1250k_minus1p2pct    rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_minus1p2pct    rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1250k_minus0p8pct    c CAN   PASS      4 events, time within 0.009 bit
 can_drift_1250k_minus0p8pct    rtl CAN PASS      4 events, time within 0.323 clk
-can_drift_1250k_minus0p8pct    rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_minus0p8pct    rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1250k_minus0p4pct    c CAN   PASS      4 events, time within 0.010 bit
 can_drift_1250k_minus0p4pct    rtl CAN PASS      4 events, time within 0.610 clk
-can_drift_1250k_minus0p4pct    rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_minus0p4pct    rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1250k_plus0p4pct     c CAN   PASS      4 events, time within 0.010 bit
 can_drift_1250k_plus0p4pct     rtl CAN PASS      4 events, time within 0.191 clk
-can_drift_1250k_plus0p4pct     rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_plus0p4pct     rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1250k_plus0p8pct     c CAN   PASS      4 events, time within 0.010 bit
 can_drift_1250k_plus0p8pct     rtl CAN PASS      4 events, time within 0.651 clk
-can_drift_1250k_plus0p8pct     rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_plus0p8pct     rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_drift_1250k_plus1p2pct     c CAN   PASS      4 events, time within 0.007 bit
 can_drift_1250k_plus1p2pct     rtl CAN PASS      4 events, time within 0.735 clk
-can_drift_1250k_plus1p2pct     rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_plus1p2pct     rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_125k_sh2                   c CAN   PASS      3 events, time within 0.002 bit
 can_125k_sh2                   rtl CAN PASS      3 events, time within 5.000 clk
-can_125k_sh2                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_125k_sh2                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_back_to_back          c CAN   PASS      6 events, time within 0.000 bit
 can_500k_back_to_back          rtl CAN PASS      6 events, time within 0.000 clk
-can_500k_back_to_back          rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_back_to_back          rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_stuff_error           c CAN   PASS      3 events, time within 0.000 bit
 can_500k_stuff_error           rtl CAN PASS      3 events, time within 0.000 clk
-can_500k_stuff_error           rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_stuff_error           rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_crc_error             c CAN   PASS      2 events, time within 0.000 bit
 can_500k_crc_error             rtl CAN PASS      2 events, time within 0.000 clk
-can_500k_crc_error             rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_crc_error             rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_form_error            c CAN   PASS      2 events, time within 0.000 bit
 can_500k_form_error            rtl CAN PASS      2 events, time within 0.000 clk
-can_500k_form_error            rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_form_error            rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_stuff_bytes           c CAN   PASS      25 events, time within 0.000 bit
 can_500k_stuff_bytes           rtl CAN PASS      25 events, time within 0.000 clk
-can_500k_stuff_bytes           rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_stuff_bytes           rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_500k_eof_overload          c CAN   PASS      2 events, time within 0.000 bit
 can_500k_eof_overload          rtl CAN PASS      2 events, time within 0.000 clk
-can_500k_eof_overload          rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_500k_eof_overload          rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 i2c_100k_write                 c I2C   PASS      7 events, time within 0.500 sample
 i2c_100k_write                 rtl I2C PASS      8 events, time within 1.000 clk
-i2c_100k_write                 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+i2c_100k_write                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 i2c_400k_read_rstart           c I2C   PASS      13 events, time within 0.875 sample
 i2c_400k_read_rstart           rtl I2C PASS      14 events, time within 1.125 clk
-i2c_400k_read_rstart           rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+i2c_400k_read_rstart           rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 i2c_1m_nack_addr               c I2C   PASS      5 events, time within 0.250 sample
 i2c_1m_nack_addr               rtl I2C PASS      7 events, time within 0.750 clk
-i2c_1m_nack_addr               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+i2c_1m_nack_addr               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 i2c_400k_stretch               c I2C   PASS      8 events, time within 0.897 sample
 i2c_400k_stretch               rtl I2C PASS      8 events, time within 1.182 clk
-i2c_400k_stretch               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+i2c_400k_stretch               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 i2c_100k_sh3                   c I2C   PASS      5 events, time within 0.812 sample
 i2c_100k_sh3                   rtl I2C PASS      6 events, time within 6.500 clk
-i2c_100k_sh3                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+i2c_100k_sh3                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 i2c_400k_scl_on_b              c I2C   PASS      6 events, time within 0.875 sample
 i2c_400k_scl_on_b              rtl I2C PASS      6 events, time within 1.125 clk
-i2c_400k_scl_on_b              rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+i2c_400k_scl_on_b              rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 i2c_400k_spikes                c I2C   PASS      6 events, time within 0.625 sample
 i2c_400k_spikes                rtl I2C PASS      7 events, time within 0.875 clk
-i2c_400k_spikes                rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+i2c_400k_spikes                rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 spi_1m_mode0                   c SPI   PASS      12 events, time within 0.500 sample
 spi_1m_mode0                   rtl SPI PASS      15 events, time within 1.000 clk
-spi_1m_mode0                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+spi_1m_mode0                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 spi_4m_mode1                   c SPI   PASS      8 events, time within 0.750 sample
 spi_4m_mode1                   rtl SPI PASS      10 events, time within 1.000 clk
-spi_4m_mode1                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+spi_4m_mode1                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 spi_2m_mode2_lsb               c SPI   PASS      8 events, time within 0.750 sample
 spi_2m_mode2_lsb               rtl SPI PASS      10 events, time within 1.000 clk
-spi_2m_mode2_lsb               rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+spi_2m_mode2_lsb               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 spi_10m_mode3                  c SPI   PASS      16 events, time within 0.750 sample
 spi_10m_mode3                  rtl SPI PASS      18 events, time within 1.000 clk
-spi_10m_mode3                  rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+spi_10m_mode3                  rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 spi_1m_partial                 c SPI   PASS      3 events, time within 0.500 sample
 spi_1m_partial                 rtl SPI PASS      6 events, time within 1.000 clk
-spi_1m_partial                 rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+spi_1m_partial                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 spi_1m_sck_on_b_sh2            c SPI   PASS      6 events, time within 0.875 sample
 spi_1m_sck_on_b_sh2            rtl SPI PASS      8 events, time within 3.500 clk
-spi_1m_sck_on_b_sh2            rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+spi_1m_sck_on_b_sh2            rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 kline_fast_init_kwp            c KL    PASS      5 events
 kline_fast_init_kwp            rtl KL  PASS      28 events, wake low 24 high 24 ticks
-kline_fast_init_kwp            rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+kline_fast_init_kwp            rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 can_250k_on_b_inverted         c CAN   PASS      2 events, time within 0.000 bit
 can_250k_on_b_inverted         rtl CAN PASS      2 events, time within 0.000 clk
-can_250k_on_b_inverted         rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+can_250k_on_b_inverted         rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 kline_switch                   rtl KL  PASS      1 events, wake low 24 high 23 ticks
-kline_switch                   rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+kline_switch                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 kline_5baud                    c KL    PASS      1 events
 kline_5baud                    rtl KL  PASS      9 events, 5-baud start bit 191 ticks, address 0x33
-kline_5baud                    rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+kline_5baud                    rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 kline_5baud_2                  rtl KL  PASS      12 events, 5-baud start bit 199 ticks, address 0xC5 (stop bit low)
-kline_5baud_2                  rtl ident PASS      depth 2^10 words (built for 2^10), check byte right
+kline_5baud_2                  rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+BENCH PASS (0 failing)
+# FAMILY=can (the CAN core, rtl/files_can.f; SIM=verilator), the same source tree:
+wave_can_sof_sh0               rtl CAN PASS      2 events, time within 0.000 clk
+wave_can_sof_sh0               rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_sof_sh0               wave 0  PASS      held, seam 242, A one tick apart all round
+wave_can_sof_sh0               wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_sof_sh0               wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_sof_sh0               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_sof_sh0               wave 0 trigger PASS      sample 512 is 161 clocks after the can_sof reference (bound 161..161)
+wave_can_sof_sh4               rtl CAN PASS      2 events, time within 0.000 clk
+wave_can_sof_sh4               rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_sof_sh4               wave 0  PASS      held, seam 47, A one tick apart all round
+wave_can_sof_sh4               wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_sof_sh4               wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_sof_sh4               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_sof_sh4               wave 0 trigger PASS      sample 512 is 161 clocks after the can_sof reference (bound 161..176)
+wave_can_err_sh0               rtl CAN PASS      3 events, time within 0.000 clk
+wave_can_err_sh0               rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_err_sh0               wave 0  PASS      held, seam 840, A one tick apart all round
+wave_can_err_sh0               wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_err_sh0               wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_err_sh0               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_err_sh0               wave 0 trigger PASS      sample 512 is 180 clocks after the can_err reference (bound 180..180)
+wave_can_err_sh4               rtl CAN PASS      3 events, time within 0.000 clk
+wave_can_err_sh4               rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_err_sh4               wave 0  PASS      held, seam 422, A one tick apart all round
+wave_can_err_sh4               wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_err_sh4               wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_err_sh4               wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_err_sh4               wave 0 trigger PASS      sample 512 is 188 clocks after the can_err reference (bound 180..195)
+wave_can_match_id_sh0          rtl CAN PASS      3 events, time within 0.000 clk
+wave_can_match_id_sh0          rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_match_id_sh0          wave 0  PASS      held, seam 972, A one tick apart all round
+wave_can_match_id_sh0          wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_match_id_sh0          wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_match_id_sh0          wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_match_id_sh0          wave 0 trigger PASS      sample 512 is 182 clocks after the can_match reference (bound 182..182)
+wave_can_match_err_sh4         rtl CAN PASS      3 events, time within 0.000 clk
+wave_can_match_err_sh4         rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_match_err_sh4         wave 0  PASS      held, seam 469, A one tick apart all round
+wave_can_match_err_sh4         wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_match_err_sh4         wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_match_err_sh4         wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_match_err_sh4         wave 0 trigger PASS      sample 512 is 192 clocks after the can_match reference (bound 182..197)
+wave_can_match_data_sh2        rtl CAN PASS      3 events, time within 0.000 clk
+wave_can_match_data_sh2        rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_match_data_sh2        wave 0  PASS      held, seam 344, A one tick apart all round
+wave_can_match_data_sh2        wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_match_data_sh2        wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_match_data_sh2        wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_match_data_sh2        wave 0 trigger PASS      sample 512 is 184 clocks after the can_match reference (bound 182..185)
+wave_can_match_data_sh0        rtl CAN PASS      3 events, time within 0.000 clk
+wave_can_match_data_sh0        rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_match_data_sh0        wave 0  PASS      held, seam 862, A one tick apart all round
+wave_can_match_data_sh0        wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_match_data_sh0        wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_match_data_sh0        wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_match_data_sh0        wave 0 trigger PASS      sample 512 is 182 clocks after the can_match reference (bound 182..182)
+can_match_id_std               c CAN   PASS      6 events, time within 0.000 bit
+can_match_id_std               rtl CAN PASS      6 events, time within 0.000 clk
+can_match_id_std               rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_match_ext_mask             c CAN   PASS      6 events, time within 0.000 bit
+can_match_ext_mask             rtl CAN PASS      6 events, time within 0.000 clk
+can_match_ext_mask             rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_match_data                 c CAN   PASS      9 events, time within 0.000 bit
+can_match_data                 rtl CAN PASS      9 events, time within 0.000 clk
+can_match_data                 rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_match_errors               c CAN   PASS      6 events, time within 0.000 bit
+can_match_errors               rtl CAN PASS      6 events, time within 0.000 clk
+can_match_errors               rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_match_clean                c CAN   PASS      5 events, time within 0.000 bit
+can_match_clean                rtl CAN PASS      5 events, time within 0.000 clk
+can_match_clean                rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_match_commit               rtl CAN PASS      7 events, time within 0.000 clk
+can_match_commit               rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_match_supersede            rtl CAN PASS      6 events, time within 0.000 clk
+can_match_supersede            rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_match_pre_sh6         rtl CAN PASS      6 events, time within 0.000 clk
+wave_can_match_pre_sh6         rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+wave_can_match_pre_sh6         wave 0  PASS      held, seam 987, A one tick apart all round
+wave_can_match_pre_sh6         wave 0 B PASS      0 of 1024 samples differ from the line
+wave_can_match_pre_sh6         wave 0 order PASS      converter A sent first (bus_pkg: A first)
+wave_can_match_pre_sh6         wave 0 time PASS      E0 time 2 clocks after the newest sample's (exactly 2)
+wave_can_match_pre_sh6         wave 0 trigger PASS      sample 1008 is 192 clocks after the can_match reference (bound 182..245)
+can_500k_std                   c CAN   PASS      9 events, time within 0.000 bit
+can_500k_std                   rtl CAN PASS      9 events, time within 0.000 clk
+can_500k_std                   rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_ext                   c CAN   PASS      8 events, time within 0.000 bit
+can_500k_ext                   rtl CAN PASS      8 events, time within 0.000 clk
+can_500k_ext                   rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_rtr                   c CAN   PASS      4 events, time within 0.000 bit
+can_500k_rtr                   rtl CAN PASS      4 events, time within 0.000 clk
+can_500k_rtr                   rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_dlc_over_8            c CAN   PASS      3 events, time within 0.000 bit
+can_500k_dlc_over_8            rtl CAN PASS      3 events, time within 0.000 clk
+can_500k_dlc_over_8            rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_nak                   c CAN   PASS      3 events, time within 0.000 bit
+can_500k_nak                   rtl CAN PASS      3 events, time within 0.000 clk
+can_500k_nak                   rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_1m_plus1pct                c CAN   PASS      4 events, time within 0.008 bit
+can_1m_plus1pct                rtl CAN PASS      4 events, time within 0.634 clk
+can_1m_plus1pct                rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_1m_minus1pct               c CAN   PASS      4 events, time within 0.006 bit
+can_1m_minus1pct               rtl CAN PASS      4 events, time within 0.384 clk
+can_1m_minus1pct               rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_minus1p2pct    c CAN   PASS      4 events, time within 0.007 bit
+can_drift_1000k_minus1p2pct    rtl CAN PASS      4 events, time within 0.474 clk
+can_drift_1000k_minus1p2pct    rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_minus0p8pct    c CAN   PASS      4 events, time within 0.007 bit
+can_drift_1000k_minus0p8pct    rtl CAN PASS      4 events, time within 0.210 clk
+can_drift_1000k_minus0p8pct    rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_minus0p4pct    c CAN   PASS      4 events, time within 0.008 bit
+can_drift_1000k_minus0p4pct    rtl CAN PASS      4 events, time within 0.229 clk
+can_drift_1000k_minus0p4pct    rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_plus0p4pct     c CAN   PASS      4 events, time within 0.008 bit
+can_drift_1000k_plus0p4pct     rtl CAN PASS      4 events, time within 0.534 clk
+can_drift_1000k_plus0p4pct     rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_plus0p8pct     c CAN   PASS      4 events, time within 0.008 bit
+can_drift_1000k_plus0p8pct     rtl CAN PASS      4 events, time within 0.159 clk
+can_drift_1000k_plus0p8pct     rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1000k_plus1p2pct     c CAN   PASS      4 events, time within 0.005 bit
+can_drift_1000k_plus1p2pct     rtl CAN PASS      4 events, time within 0.356 clk
+can_drift_1000k_plus1p2pct     rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_minus1p2pct    c CAN   PASS      4 events, time within 0.009 bit
+can_drift_1250k_minus1p2pct    rtl CAN PASS      4 events, time within 0.538 clk
+can_drift_1250k_minus1p2pct    rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_minus0p8pct    c CAN   PASS      4 events, time within 0.009 bit
+can_drift_1250k_minus0p8pct    rtl CAN PASS      4 events, time within 0.323 clk
+can_drift_1250k_minus0p8pct    rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_minus0p4pct    c CAN   PASS      4 events, time within 0.010 bit
+can_drift_1250k_minus0p4pct    rtl CAN PASS      4 events, time within 0.610 clk
+can_drift_1250k_minus0p4pct    rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_plus0p4pct     c CAN   PASS      4 events, time within 0.010 bit
+can_drift_1250k_plus0p4pct     rtl CAN PASS      4 events, time within 0.191 clk
+can_drift_1250k_plus0p4pct     rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_plus0p8pct     c CAN   PASS      4 events, time within 0.010 bit
+can_drift_1250k_plus0p8pct     rtl CAN PASS      4 events, time within 0.651 clk
+can_drift_1250k_plus0p8pct     rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_drift_1250k_plus1p2pct     c CAN   PASS      4 events, time within 0.007 bit
+can_drift_1250k_plus1p2pct     rtl CAN PASS      4 events, time within 0.735 clk
+can_drift_1250k_plus1p2pct     rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_125k_sh2                   c CAN   PASS      3 events, time within 0.002 bit
+can_125k_sh2                   rtl CAN PASS      3 events, time within 5.000 clk
+can_125k_sh2                   rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_back_to_back          c CAN   PASS      6 events, time within 0.000 bit
+can_500k_back_to_back          rtl CAN PASS      6 events, time within 0.000 clk
+can_500k_back_to_back          rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_stuff_error           c CAN   PASS      3 events, time within 0.000 bit
+can_500k_stuff_error           rtl CAN PASS      3 events, time within 0.000 clk
+can_500k_stuff_error           rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_crc_error             c CAN   PASS      2 events, time within 0.000 bit
+can_500k_crc_error             rtl CAN PASS      2 events, time within 0.000 clk
+can_500k_crc_error             rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_form_error            c CAN   PASS      2 events, time within 0.000 bit
+can_500k_form_error            rtl CAN PASS      2 events, time within 0.000 clk
+can_500k_form_error            rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_stuff_bytes           c CAN   PASS      25 events, time within 0.000 bit
+can_500k_stuff_bytes           rtl CAN PASS      25 events, time within 0.000 clk
+can_500k_stuff_bytes           rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_500k_eof_overload          c CAN   PASS      2 events, time within 0.000 bit
+can_500k_eof_overload          rtl CAN PASS      2 events, time within 0.000 clk
+can_500k_eof_overload          rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+can_250k_on_b_inverted         c CAN   PASS      2 events, time within 0.000 bit
+can_250k_on_b_inverted         rtl CAN PASS      2 events, time within 0.000 clk
+can_250k_on_b_inverted         rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_log_match                 c CAN   PASS      6 events, time within 0.000 bit
+deep_log_match                 e3 still PASS      op E3 before the reads [80, 1, 84, 0, 2, 37, 35, 0], after [80, 1, 84, 0, 2, 37, 35, 0]
+deep_log_match                 log entries PASS      339 entries, 339 changes and 0 saturation entries as the lines (to the clock)
+deep_log_match                 log post PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_log_match                 log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_log_match                 log start PASS      entry 0: DT 0, levels (1, 1) at 5548 (the lines: (1, 1)); no other DT 0
+deep_log_match                 rtl CAN PASS      6 events, time within 0.000 clk
+deep_log_match                 rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_log_idle                  c CAN   PASS      4 events, time within 0.000 bit
+deep_log_idle                  e3 still PASS      op E3 before the reads [80, 0, 210, 0, 2, 45, 120, 0], after [80, 0, 210, 0, 2, 45, 120, 0]
+deep_log_idle                  log entries PASS      209 entries, 208 changes and 1 saturation entries as the lines (to the clock)
+deep_log_idle                  log post PASS      1 entries after the trigger (REG_LOG_POST: 32, ended by a saturation entry)
+deep_log_idle                  log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_log_idle                  log start PASS      entry 0: DT 0, levels (0, 1) at 5548 (the lines: (0, 1)); no other DT 0
+deep_log_idle                  rtl CAN PASS      4 events, time within 0.000 clk
+deep_log_idle                  rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_log_line_off              c CAN   PASS      4 events, time within 0.000 bit
+deep_log_line_off              e3 still PASS      op E3 before the reads [80, 0, 143, 0, 1, 97, 211, 0], after [80, 0, 143, 0, 1, 97, 211, 0]
+deep_log_line_off              log entries PASS      142 entries, 142 changes and 0 saturation entries as the lines (to the clock)
+deep_log_line_off              log post PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_log_line_off              log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_log_line_off              log start PASS      entry 0: DT 0, levels (0, 1) at 5548 (the lines: (0, 1)); no other DT 0
+deep_log_line_off              rtl CAN PASS      4 events, time within 0.000 clk
+deep_log_line_off              rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_win_first                 c CAN   PASS      6 events, time within 0.008 bit
+deep_win_first                 e3 still PASS      op E3 before the reads [84, 1, 27, 0, 2, 172, 210, 143], after [84, 1, 27, 0, 2, 172, 210, 143]
+deep_win_first                 log entries PASS      282 entries, 282 changes and 0 saturation entries as the lines (to the clock)
+deep_win_first                 log post PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_win_first                 log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_win_first                 log start PASS      entry 0: DT 0, levels (0, 1) at 5782 (the lines: (0, 1)); no other DT 0
+deep_win_first                 rtl CAN PASS      6 events, time within 2.000 clk
+deep_win_first                 rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_win_first                 wave by address PASS      held True, seam 350, A one tick apart round the ring
+deep_win_first                 win edges PASS      16 edges at their time
+deep_win_first                 win reads PASS      1024 words read, 0 differently by two reads
+deep_win_first                 win samples PASS      16 windows of 61 samples: 0 samples off (A: the clock, B: the line)
+deep_win_first                 win which PASS      edges [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], the frame has 56 (want [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+deep_win_first_n               c CAN   PASS      6 events, time within 0.008 bit
+deep_win_first_n               e3 still PASS      op E3 before the reads [84, 1, 27, 0, 2, 172, 210, 143], after [84, 1, 27, 0, 2, 172, 210, 143]
+deep_win_first_n               log entries PASS      282 entries, 282 changes and 0 saturation entries as the lines (to the clock)
+deep_win_first_n               log post PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_win_first_n               log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_win_first_n               log start PASS      entry 0: DT 0, levels (0, 1) at 5782 (the lines: (0, 1)); no other DT 0
+deep_win_first_n               rtl CAN PASS      6 events, time within 2.000 clk
+deep_win_first_n               rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_win_first_n               wave by address PASS      held True, seam 350, A one tick apart round the ring
+deep_win_first_n               win edges PASS      16 edges at their time
+deep_win_first_n               win reads PASS      1024 words read, 0 differently by two reads
+deep_win_first_n               win samples PASS      16 windows of 61 samples: 0 samples off (A: the clock, B: the line)
+deep_win_first_n               win which PASS      edges [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45], the frame has 56 (want [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45])
+deep_win_wrap_err              c CAN   PASS      6 events, time within 0.008 bit
+deep_win_wrap_err              e3 still PASS      op E3 before the reads [84, 1, 30, 0, 2, 137, 171, 135], after [84, 1, 30, 0, 2, 137, 171, 135]
+deep_win_wrap_err              log entries PASS      285 entries, 285 changes and 0 saturation entries as the lines (to the clock)
+deep_win_wrap_err              log post PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_win_wrap_err              log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_win_wrap_err              log start PASS      entry 0: DT 0, levels (0, 1) at 5782 (the lines: (0, 1)); no other DT 0
+deep_win_wrap_err              rtl CAN PASS      6 events, time within 2.000 clk
+deep_win_wrap_err              rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_win_wrap_err              wave by address PASS      held True, seam 209, A one tick apart round the ring
+deep_win_wrap_err              win edges PASS      15 edges at their time
+deep_win_wrap_err              win reads PASS      1024 words read, 0 differently by two reads
+deep_win_wrap_err              win samples PASS      15 windows of 61 samples: 0 samples off (A: the clock, B: the line)
+deep_win_wrap_err              win which PASS      edges [24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38], the frame has 39 (want [24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38])
+deep_diff_cm                   diff spikes PASS      270 crossings of the difference without the glitch filter, 268 with it (2)
+deep_diff_cm                   e3 still PASS      op E3 before the reads [112, 2, 25, 0, 2, 84, 121, 0], after [112, 2, 25, 0, 2, 84, 121, 0]
+deep_diff_cm                   log entries PASS      536 entries, 536 changes and 0 saturation entries as the lines (to the clock)
+deep_diff_cm                   log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_diff_cm                   log start PASS      entry 0: DT 0, levels (1, 1) at 3910 (the lines: (1, 1)); no other DT 0
+deep_diff_cm                   rtl CAN PASS      5 events, time within 3.000 clk
+deep_diff_cm                   rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_h_only_cm                 rtl CAN PASS      5 events, time within 1.000 clk
+deep_h_only_cm                 rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_diff_low_rec              diff spikes PASS      276 crossings of the difference without the glitch filter, 274 with it (2)
+deep_diff_low_rec              e3 still PASS      op E3 before the reads [112, 1, 29, 0, 2, 98, 31, 0], after [112, 1, 29, 0, 2, 98, 31, 0]
+deep_diff_low_rec              log entries PASS      284 entries, 284 changes and 0 saturation entries as the lines (to the clock)
+deep_diff_low_rec              log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_diff_low_rec              log start PASS      entry 0: DT 0, levels (1, 0) at 3910 (the lines: (1, 0)); no other DT 0
+deep_diff_low_rec              rtl CAN PASS      5 events, time within 2.000 clk
+deep_diff_low_rec              rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_chunks                    s1 e3 still PASS      op E3 before the reads [84, 1, 105, 0, 3, 23, 67, 143], after [84, 1, 105, 0, 3, 23, 67, 143]
+deep_chunks                    s1 e3 still 1 PASS      op E3 before the reads [84, 2, 25, 0, 12, 183, 33, 143], after [84, 2, 25, 0, 12, 183, 33, 143]
+deep_chunks                    s1 log entries PASS      360 entries, 360 changes and 0 saturation entries as the lines (to the clock)
+deep_chunks                    s1 log entries 1 PASS      536 entries, 536 changes and 0 saturation entries as the lines (to the clock)
+deep_chunks                    s1 log post PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_chunks                    s1 log post 1 PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_chunks                    s1 log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_chunks                    s1 log reads 1 PASS      1024 words read, 0 addresses read differently by two reads
+deep_chunks                    s1 log start PASS      entry 0: DT 0, levels (1, 1) at 5782 (the lines: (1, 1)); no other DT 0
+deep_chunks                    s1 log start 1 PASS      entry 0: DT 0, levels (1, 1) at 553899 (the lines: (1, 1)); no other DT 0
+deep_chunks                    s1 rearm PASS      after op 18: log state 0, windows held 0, wave held 0
+deep_chunks                    s1 rtl CAN PASS      30 events, time within 0.000 clk
+deep_chunks                    s1 rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_chunks                    s1 rtl reads PASS      1438 reads, 0 ended inside a record
+deep_chunks                    s1 win edges PASS      16 edges at their time
+deep_chunks                    s1 win reads PASS      1024 words read, 0 differently by two reads
+deep_chunks                    s1 win samples PASS      16 windows of 61 samples: 0 samples off (A: the clock, B: the line)
+deep_chunks                    s1 win which PASS      edges [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], the frame has 54 (want [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+deep_chunks                    s2 e3 still PASS      op E3 before the reads [84, 1, 105, 0, 3, 23, 67, 143], after [84, 1, 105, 0, 3, 23, 67, 143]
+deep_chunks                    s2 e3 still 1 PASS      op E3 before the reads [84, 2, 25, 0, 12, 183, 33, 143], after [84, 2, 25, 0, 12, 183, 33, 143]
+deep_chunks                    s2 log entries PASS      360 entries, 360 changes and 0 saturation entries as the lines (to the clock)
+deep_chunks                    s2 log entries 1 PASS      536 entries, 536 changes and 0 saturation entries as the lines (to the clock)
+deep_chunks                    s2 log post PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_chunks                    s2 log post 1 PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_chunks                    s2 log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_chunks                    s2 log reads 1 PASS      1024 words read, 0 addresses read differently by two reads
+deep_chunks                    s2 log start PASS      entry 0: DT 0, levels (1, 1) at 5782 (the lines: (1, 1)); no other DT 0
+deep_chunks                    s2 log start 1 PASS      entry 0: DT 0, levels (1, 1) at 553899 (the lines: (1, 1)); no other DT 0
+deep_chunks                    s2 rearm PASS      after op 18: log state 0, windows held 0, wave held 0
+deep_chunks                    s2 rtl CAN PASS      30 events, time within 0.000 clk
+deep_chunks                    s2 rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_chunks                    s2 rtl reads PASS      1438 reads, 1 ended inside a record
+deep_chunks                    s2 win edges PASS      16 edges at their time
+deep_chunks                    s2 win reads PASS      1024 words read, 0 differently by two reads
+deep_chunks                    s2 win samples PASS      16 windows of 61 samples: 0 samples off (A: the clock, B: the line)
+deep_chunks                    s2 win which PASS      edges [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], the frame has 54 (want [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+deep_rearm_writes              c CAN   PASS      30 events, time within 0.000 bit
+deep_rearm_writes              e3 still PASS      op E3 before the reads [84, 0, 245, 0, 2, 55, 161, 143], after [84, 0, 245, 0, 2, 55, 161, 143]
+deep_rearm_writes              e3 still 1 PASS      op E3 before the reads [84, 0, 246, 0, 7, 127, 49, 143], after [84, 0, 246, 0, 7, 127, 49, 143]
+deep_rearm_writes              e3 still 2 PASS      op E3 before the reads [84, 0, 232, 0, 12, 190, 241, 143], after [84, 0, 232, 0, 12, 190, 241, 143]
+deep_rearm_writes              log entries PASS      244 entries, 244 changes and 0 saturation entries as the lines (to the clock)
+deep_rearm_writes              log entries 1 PASS      245 entries, 245 changes and 0 saturation entries as the lines (to the clock)
+deep_rearm_writes              log entries 2 PASS      231 entries, 231 changes and 0 saturation entries as the lines (to the clock)
+deep_rearm_writes              log post PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_rearm_writes              log post 1 PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_rearm_writes              log post 2 PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_rearm_writes              log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_rearm_writes              log reads 1 PASS      1024 words read, 0 addresses read differently by two reads
+deep_rearm_writes              log reads 2 PASS      1024 words read, 0 addresses read differently by two reads
+deep_rearm_writes              log start PASS      entry 0: DT 0, levels (1, 1) at 5782 (the lines: (1, 1)); no other DT 0
+deep_rearm_writes              log start 1 PASS      entry 0: DT 0, levels (1, 0) at 362209 (the lines: (1, 0)); no other DT 0
+deep_rearm_writes              log start 2 PASS      entry 0: DT 0, levels (1, 0) at 710209 (the lines: (1, 0)); no other DT 0
+deep_rearm_writes              rearm   PASS      after op 18: log state 0, windows held 0, wave held 0
+deep_rearm_writes              rtl CAN PASS      30 events, time within 0.000 clk
+deep_rearm_writes              rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_rearm_writes              win edges PASS      16 edges at their time
+deep_rearm_writes              win edges 1 PASS      16 edges at their time
+deep_rearm_writes              win edges 2 PASS      16 edges at their time
+deep_rearm_writes              win reads PASS      1024 words read, 0 differently by two reads
+deep_rearm_writes              win reads 1 PASS      1024 words read, 0 differently by two reads
+deep_rearm_writes              win reads 2 PASS      1024 words read, 0 differently by two reads
+deep_rearm_writes              win samples PASS      16 windows of 61 samples: 0 samples off (A: the clock, B: the line)
+deep_rearm_writes              win samples 1 PASS      16 windows of 61 samples: 0 samples off (A: the clock, B: the line)
+deep_rearm_writes              win samples 2 PASS      16 windows of 61 samples: 0 samples off (A: the clock, B: the line)
+deep_rearm_writes              win which PASS      edges [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], the frame has 56 (want [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+deep_rearm_writes              win which 1 PASS      edges [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], the frame has 56 (want [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+deep_rearm_writes              win which 2 PASS      edges [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], the frame has 54 (want [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+deep_fixture_diff              e3 still PASS      op E3 before the reads [84, 1, 229, 0, 2, 27, 225, 143], after [84, 1, 229, 0, 2, 27, 225, 143]
+deep_fixture_diff              log entries PASS      484 entries, 484 changes and 0 saturation entries as the lines (to the clock)
+deep_fixture_diff              log post PASS      32 entries after the trigger (REG_LOG_POST: 32)
+deep_fixture_diff              log reads PASS      1024 words read, 0 addresses read differently by two reads
+deep_fixture_diff              log start PASS      entry 0: DT 0, levels (1, 1) at 6172 (the lines: (1, 1)); no other DT 0
+deep_fixture_diff              rtl CAN PASS      6 events, time within 3.000 clk
+deep_fixture_diff              rtl ident PASS      CAN core (tag C1, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
+deep_fixture_diff              wave by address PASS      held True, seam 905, 1024 pairs
+deep_fixture_diff              win edges PASS      16 edges at their time
+deep_fixture_diff              win reads PASS      1024 words read, 0 differently by two reads
+deep_fixture_diff              win samples PASS      16 windows of 61 samples: 0 samples off (A: the clock, B: the line)
+deep_fixture_diff              win which PASS      edges [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], the frame has 62 (want [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
 BENCH PASS (0 failing)
