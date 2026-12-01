@@ -98,6 +98,7 @@ _ezw_pixel = .;
     */fpga_bus.o(.text .text*)
     */bus_rec.o(.text .text*)
     */bus_wave.o(.text.bus_wave_index .text.bus_wave_trigger_frame)
+    */can_deep.o(.text.can_deep_status_parse .text.can_deep_all_held .text.can_deep_log_span)
     */can_catalog.o(.text.can_frame_from_rec .text.can_catalog_feed .text.file_frame .text.entry_for
                     .text.can_catalog_find .text.can_catalog_gap .text.can_catalog_clear)
     */bus_level.o(.text .text*)
@@ -115,6 +116,7 @@ _ezw_pixel = .;
     */scope_frontend.o(.text.scope_frontend_channel_mask)
     */button_scan.o(.rodata.bit_to_button)
     */scope_roll.o(.rodata.roll_arr)
+    */fpga_bus.o(.rodata.deep_regs)
 _ezw_record = .;
 
 /* Per frame: every display frame (20 a second) and the measurement strip's
