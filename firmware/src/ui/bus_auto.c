@@ -85,6 +85,7 @@ bool bus_auto(bool all, char *msg, size_t n)
 void bus_auto_service(void)
 {
     if (bus_setup.unmeasured == 0u || !fpga_bus_attached()) return;
+    (void)input_bus_core_switch();            /* a probe on another family's bus: its core first */
     char msg[96];
     (void)bus_auto(false, msg, sizeof msg);
     if (!msg[0]) return;

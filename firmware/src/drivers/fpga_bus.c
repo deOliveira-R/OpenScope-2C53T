@@ -812,16 +812,26 @@ static void slot_tick(void)
     vTaskDelay(1);
 }
 
+uint8_t fpga_bus_loaded_family(void)
+{
+    if (fpga_core_kind() != FPGA_CORE_BUS) return FPGA_BUS_FAMILY_NONE;
+    uint8_t r[FPGA_IDENT_READ_LEN];
+    for (unsigned i = 0; i < FPGA_IDENT_READ_LEN; i++) r[i] = fboot.core_ident[i];
+    return bus_ident_parse(r).family;
+}
+
 bool fpga_bus_enter(fcore_family_t fam, const char **why)
 {
     const char *dummy; if (!why) why = &dummy;
-    if (fpga_core_kind() == FPGA_CORE_BUS) return true;
+    if (fpga_bus_loaded_family() == (uint8_t)fam) return true;
     fcore_info_t info;
     if (fcore_find(fam, &info, slot_tick) != FCORE_OK) { *why = "no valid core of that family in the flash (scripts/fpga_put.py)"; return false; }
     fpga_reload_report_t rep;
     const fpga_reload_status_t rs = fpga_reload(slot_payload, &info, info.len, &rep);
-    if (rs == FPGA_RELOAD_OK && fpga_core_kind() == FPGA_CORE_BUS) return true;   /* fpga_bus_service adopts it */
-    *why = (rs != FPGA_RELOAD_OK) ? "the stored core did not load" : "the stored core is not the bus core";
+    /* the core's own identity must name the family its header claims (fpga_bus_service adopts it) */
+    if (rs == FPGA_RELOAD_OK && fpga_bus_loaded_family() == (uint8_t)fam) return true;
+    *why = rs != FPGA_RELOAD_OK ? "the stored core did not load" :
+           fpga_core_kind() != FPGA_CORE_BUS ? "the stored core is not a bus core" : "the stored core is of another family";
     if (rs != FPGA_RELOAD_NOT_EMPTY) (void)fpga_reload(NULL, NULL, 0, &rep);   /* the capture core back */
     return false;
 }

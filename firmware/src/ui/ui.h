@@ -107,6 +107,9 @@ extern volatile device_mode_t current_mode;
  * repaint; nothing if it is already the mode). Input task only. false: not a
  * mode, or before the router is up. The sys.mode / sys.instrument op. */
 bool input_mode_switch(device_mode_t m);
+/* In Bus, the probes on another family's bus: that family's core loaded in place of the one in (input_handler.c);
+ * false when the posture is not in or nothing could be loaded (the one in then stays, if it could). */
+bool input_bus_core_switch(void);
 /* The screen router (ui/ui_router.h), started by the input task before its
  * first key; display_queue is its QueueHandle_t. */
 void input_router_init(void *display_queue);

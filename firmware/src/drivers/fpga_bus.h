@@ -73,9 +73,13 @@ typedef struct {
     bool     running;            /* a decoder configured and on */
 } fpga_bus_stats_t;
 
-/* Load the newest valid core of family fam from the flash core store. False (and the capture core back, if the FPGA
- * was touched) with *why. */
+/* Load the newest valid core of family fam from the flash core store (nothing when a core of that family is in);
+ * accepted only when its own identity (E2) names that family. False (and the capture core back, if the FPGA was
+ * touched) with *why. A ring attached to the core it replaces is dropped with it (fpga_bus_attach again). */
 bool fpga_bus_enter(fcore_family_t fam, const char **why);
+/* The loaded bus-kind core's family (its E2: FPGA_CAN_ID_FAM_*), FPGA_BUS_FAMILY_NONE with none in. */
+#define FPGA_BUS_FAMILY_NONE 0xFFu
+uint8_t fpga_bus_loaded_family(void);
 /* Load the compiled-in capture core again. */
 bool fpga_bus_exit(const char **why);
 bool fpga_bus_active(void);

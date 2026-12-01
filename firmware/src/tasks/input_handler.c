@@ -364,6 +364,49 @@ static bool bus_posture_held(void)
     return shared_mem_get(SHMEM_OWNER_BUS) != NULL || fpga_bus_active();
 }
 
+/* The core for the probes: the CAN core (its deep capture, the differential front end) when they are on CAN, else
+ * the bus core (every decoder); without a CAN core stored, the bus core decodes CAN too. */
+static fcore_family_t bus_family_wanted(void)
+{
+    return bus_setup_is_can(&bus_setup) ? FCORE_FAMILY_CAN : FCORE_FAMILY_BUS;
+}
+
+/* a header of that family in the store (no payload check: the load checks it) */
+static bool family_stored(fcore_family_t fam)
+{
+    fcore_info_t info;
+    for (uint8_t e = 0; e < FCORE_ENTRIES; e++)
+        if (fcore_info(e, &info) == FCORE_OK && info.state == FCORE_VALID && info.family == (uint8_t)fam) return true;
+    return false;
+}
+
+static bool bus_core_load(const char **why)
+{
+    const fcore_family_t want = bus_family_wanted();
+    if (fpga_bus_enter(want, why)) return true;
+    return want != FCORE_FAMILY_BUS && fpga_bus_enter(FCORE_FAMILY_BUS, why);
+}
+
+/* ui.h: the probes moved to another family's bus while in Bus: that family's core in place of the one in (the ring
+ * and catalog dropped and attached again, the decoder applied); the one in stays when there is none. */
+bool input_bus_core_switch(void)
+{
+    if (!fpga_bus_attached()) return false;
+    const fcore_family_t want = bus_family_wanted();
+    const uint8_t had = fpga_bus_loaded_family();
+    if (had == (uint8_t)want) return true;
+    if (want == FCORE_FAMILY_CAN && !family_stored(FCORE_FAMILY_CAN)) return true;   /* the bus core in decodes CAN */
+    bus_pool_t *const pool = (bus_pool_t *)shared_mem_get(SHMEM_OWNER_BUS);
+    const char *why = "";
+    if (pool == NULL || !fpga_bus_detach(&why)) return false;
+    scope_show_popup("Loading the bus core");
+    bool ok = bus_core_load(&why) || fpga_bus_enter((fcore_family_t)had, &why);   /* else the one it had */
+    ok = ok && fpga_bus_attach(pool, &why);
+    if (ok) { fpga_set_channel_mask(FE_ROUTE_BOTH); (void)model_bus_apply(); }
+    else    scope_show_popup("Bus: core NOT loaded");
+    return ok;
+}
+
 static bool bus_posture_enter(void)
 {
     const char *why = "";
@@ -371,7 +414,7 @@ static bool bus_posture_enter(void)
     scope_show_popup("Loading the bus core");
     scope_apply_pool_lend();
     bus_pool_t *const pool = (bus_pool_t *)shared_mem_acquire(SHMEM_OWNER_BUS);
-    if (fpga_bus_enter(FCORE_FAMILY_BUS, &why) && fpga_bus_attach(pool, &why)) {
+    if (bus_core_load(&why) && fpga_bus_attach(pool, &why)) {
         fpga_set_channel_mask(FE_ROUTE_BOTH);
         /* the wires found last time may not be the probes' now: forgotten; then what is missing, from the lines */
         for (unsigned ch = 0; ch < BUS_PROBES; ch++) bus_setup.found[ch] = BUS_WIRE_UNKNOWN;
