@@ -14,6 +14,7 @@
 #include "status_bar.h"      /* SB_H */
 #include "bus_setup.h"
 #include "fpga_bus.h"
+#include "scope_frontend.h"  /* the range and position Bus holds each probe on */
 #include "can_catalog.h"
 #include "can_bits.h"
 #include "can_edge.h"         /* the edges view: one edge measured */
@@ -481,14 +482,15 @@ static void err_mark(can_err_mark_t em, uint32_t k0, uint32_t span, const theme_
     font_draw_string_box(xl, TR_BAND_Y, tw, t, th->background, th->warning, &font_small, FONT_ALIGN_CENTER);
 }
 
-/* volts of a code (x CAN_PHYS_CODE_Q) on probe c: the scope's calibration for the range it is on, 0 V where the
- * offset puts it (the bus core gives raw converter codes: the record's plus ADC_REC_OFFSET); false: no volts */
+/* volts of a code (x CAN_PHYS_CODE_Q) on probe c: the scope's calibration for the range Bus holds it on, 0 V where
+ * the position in force puts it (the bus core gives raw converter codes: the record's plus ADC_REC_OFFSET); false:
+ * no volts */
 static bool volts_mv(unsigned c, int32_t code_q, int32_t *mv)
 {
-    const uint8_t range = (uint8_t)prop_get(c ? P(CH2_VDIV) : P(CH1_VDIV));
+    const uint8_t range = scope_frontend_range((uint8_t)(c + 1u));
     const float vpc = scope_cal_volts_per_count((uint8_t)(c + 1u), range);
     if (vpc <= 0.0f) return false;
-    const int zero = scope_measure_zero_for(scope_vpos_active(), (int)prop_get(c ? P(CH2_POS) : P(CH1_POS))).v + ADC_REC_OFFSET;
+    const int zero = scope_measure_zero_for(scope_vpos_active(), scope_frontend_pos((uint8_t)(c + 1u))).v + ADC_REC_OFFSET;
     *mv = (int32_t)(((float)code_q / CAN_PHYS_CODE_Q - (float)zero) * vpc * MV_PER_V);
     return true;
 }
@@ -544,6 +546,10 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
     const bool x0 = bus_setup_wire_conflict(s, 0), x1 = bus_setup_wire_conflict(s, 1);
     if (x0 && x1) {                                       /* both set the other way round */
         snprintf(v, sizeof v, "probes swapped? swap them, or set both to can");
+        warn = true;
+    } else if (s->offscale) {                             /* a line past the range Bus chose for its kind */
+        const unsigned c = (s->offscale & 1u) ? 0u : 1u;
+        snprintf(v, sizeof v, "CH%u off-scale: line kind or x1/x10 wrong?", c + 1u);
         warn = true;
     } else if (x0 || x1) {                                /* one probe set to one wire and found on the other */
         const unsigned c = x0 ? 0u : 1u;
@@ -735,10 +741,10 @@ static int ns_text(char *t, size_t n, int32_t ps)
     return snprintf(t, n, "%s%ld.%ld", ps < 0 ? "-" : "", (long)(a / (int32_t)PS_PER_NS), (long)((a % (int32_t)PS_PER_NS) / 100));
 }
 
-/* overshoot in mV on probe c (its range's calibration); false: no volts */
+/* overshoot in mV on probe c (the calibration of the range Bus holds it on); false: no volts */
 static bool over_mv(unsigned c, int32_t over_q, int32_t *mv)
 {
-    const uint8_t range = (uint8_t)prop_get(c ? P(CH2_VDIV) : P(CH1_VDIV));
+    const uint8_t range = scope_frontend_range((uint8_t)(c + 1u));
     const float vpc = scope_cal_volts_per_count((uint8_t)(c + 1u), range);
     if (vpc <= 0.0f) return false;
     *mv = (int32_t)((float)over_q / CAN_EDGE_Q * vpc * MV_PER_V);

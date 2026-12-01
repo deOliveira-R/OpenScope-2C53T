@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "bus_setup.h"
+#include "scope_cal.h"           /* stock's nominal mV per code: the table the firmware hands bus_setup_front */
 
 static unsigned checks, fails;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -100,6 +101,34 @@ int main(void)
     CHECK(ok());
     const unsigned na = bus_cfg_regs(&c, a, &w), nb = bus_cfg_regs(&manual, b, &w);
     CHECK(na > 0u && na == nb && memcmp(a, b, na * sizeof a[0]) == 0);
+
+    /* The front end Bus holds (stock's nominal mV per code, ui/scope_cal.c). CAN: 1 V/div, -2..+7 V inside the codes;
+     * both wires one range; a x10 probe a finer range for the same volts at the tip. */
+    const float *nom = scope_cal_nominal_table();
+    bus_front_t f = bus_setup_front(BUS_LINE_CANL, 1u, nom, SCOPE_CAL_RANGE_COUNT);
+    CHECK(f.range == 6u && f.pos == -63);
+    bus_front_t g = bus_setup_front(BUS_LINE_CANH, 1u, nom, SCOPE_CAL_RANGE_COUNT);
+    CHECK(g.range == f.range && g.pos == f.pos);
+    g = bus_setup_front(BUS_LINE_CAN, 1u, nom, SCOPE_CAL_RANGE_COUNT);
+    CHECK(g.range == f.range && g.pos == f.pos);
+    for (unsigned l = 0; l < BUS_LINE_COUNT; l++) {           /* every window inside the codes, margins kept */
+        int32_t lo, hi;
+        bus_setup_window((uint8_t)l, &lo, &hi);
+        for (uint32_t px = 1u; px <= 10u; px += 9u) {
+            const bus_front_t h = bus_setup_front((uint8_t)l, px, nom, SCOPE_CAL_RANGE_COUNT);
+            const float mv = nom[h.range] * (float)px;
+            CHECK(h.range >= BUS_FE_RANGE_MIN && h.pos >= -BUS_FE_POS_MAX && h.pos <= BUS_FE_POS_MAX);
+            CHECK(BUS_FE_ZERO_CODE + h.pos + (float)lo / mv >= BUS_FE_MARGIN_CODES);
+            CHECK(BUS_FE_ZERO_CODE + h.pos + (float)hi / mv <= BUS_FE_CODE_MAX - BUS_FE_MARGIN_CODES);
+            /* and the next finer range would not hold it */
+            if (h.range > BUS_FE_RANGE_MIN) CHECK((float)(hi - lo) / (nom[h.range - 1u] * (float)px) >
+                                                  BUS_FE_CODE_MAX - 2 * BUS_FE_MARGIN_CODES ||
+                                                  (float)(lo + hi) / 2.0f / (nom[h.range - 1u] * (float)px) > BUS_FE_POS_MAX + 1);
+        }
+    }
+    CHECK(bus_setup_front(BUS_LINE_UART, 1u, nom, SCOPE_CAL_RANGE_COUNT).range == 6u);     /* 5 V logic: 1 V/div */
+    CHECK(bus_setup_front(BUS_LINE_KLINE, 1u, nom, SCOPE_CAL_RANGE_COUNT).range == 7u);    /* 16 V: 2 V/div */
+    CHECK(bus_setup_front(BUS_LINE_CANL, 10u, nom, SCOPE_CAL_RANGE_COUNT).range == 4u);    /* x10: 200 mV/div at the BNC */
 
     printf("test_bus_setup: %u checks, %u failures\n", checks, fails);
     return fails ? 1 : 0;

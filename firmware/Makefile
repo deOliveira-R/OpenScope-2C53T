@@ -1756,8 +1756,8 @@ test-bus-wave: $(BUILD_DIR)/test_bus_wave
 	$(BUILD_DIR)/test_bus_wave
 
 # What each probe is on -> the bus decoder (dsp/bus_setup.c: the Bus instrument's bus.* values).
-$(BUILD_DIR)/test_bus_setup: tests/test_bus_setup.c src/dsp/bus_setup.c src/dsp/bus_setup.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+$(BUILD_DIR)/test_bus_setup: tests/test_bus_setup.c src/dsp/bus_setup.c src/dsp/bus_setup.h src/dsp/bus_cfg.c src/dsp/bus_cfg.h src/drivers/fpga_bus_regs.h src/ui/scope_cal.c src/ui/scope_cal.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Isrc/ui $< src/dsp/bus_setup.c src/dsp/bus_cfg.c src/dsp/can_deep.c src/dsp/bus_level.c src/ui/scope_cal.c -lm -o $@
 
 .PHONY: test-bus-setup
 test-bus-setup: $(BUILD_DIR)/test_bus_setup

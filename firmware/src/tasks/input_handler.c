@@ -351,14 +351,16 @@ static void send_cmd(QueueHandle_t q, uint8_t cmd)
  * records go on); given back on entering another instrument: the ring
  * detached first (no record is written into a pool changing hands), the
  * capture core loaded (the scope's stored registers follow it: fpga_bus_exit
- * moves the posture generation), the scope's converter routing put back,
+ * moves the posture generation), the scope's front end put back (routing,
+ * ranges, positions: scope_frontend_release),
  * then the scope's views take their memory again (scope_apply.h). A detach
  * the acquisition task did not answer keeps the pool the bus's (the views
  * keep storing) until the next leave. Each reload is ~2.3 s on this task.
  *
- * The routing is the posture's: the bus reads each probe on its own
- * converter (CH1 -> A, CH2 -> B) whatever chN.enabled says; those store
- * while the bus core is in (model_hw_fw.c). */
+ * The front end is the posture's: the bus reads each probe on its own
+ * converter (CH1 -> A, CH2 -> B) whatever chN.enabled says, on the range and
+ * position its line needs (bus_front_apply, dsp/bus_setup.h) whatever chN.vdiv
+ * and chN.pos say; those store while Bus holds it (model_hw_fw.c). */
 static bool bus_posture_held(void)
 {
     return shared_mem_get(SHMEM_OWNER_BUS) != NULL || fpga_bus_active();
@@ -402,7 +404,7 @@ bool input_bus_core_switch(void)
     scope_show_popup("Loading the bus core");
     bool ok = bus_core_load(&why) || fpga_bus_enter((fcore_family_t)had, &why);   /* else the one it had */
     ok = ok && fpga_bus_attach(pool, &why);
-    if (ok) { fpga_set_channel_mask(FE_ROUTE_BOTH); (void)model_bus_apply(); }
+    if (ok) (void)model_bus_apply();                 /* the front end stays Bus's (held: scope_frontend.h) */
     else    scope_show_popup("Bus: core NOT loaded");
     return ok;
 }
@@ -412,10 +414,10 @@ static bool bus_posture_enter(void)
     const char *why = "";
     if (fpga_bus_attached()) return true;
     scope_show_popup("Loading the bus core");
+    (void)bus_front_apply();                         /* Bus's ranges and routing, before anything measures */
     scope_apply_pool_lend();
     bus_pool_t *const pool = (bus_pool_t *)shared_mem_acquire(SHMEM_OWNER_BUS);
     if (bus_core_load(&why) && fpga_bus_attach(pool, &why)) {
-        fpga_set_channel_mask(FE_ROUTE_BOTH);
         /* the wires found last time may not be the probes' now: forgotten; then what is missing, from the lines */
         for (unsigned ch = 0; ch < BUS_PROBES; ch++) bus_setup.found[ch] = BUS_WIRE_UNKNOWN;
         (void)model_bus_apply();
@@ -432,6 +434,7 @@ static bool bus_posture_enter(void)
     (void)fpga_bus_exit(&exit_why);
     shared_mem_release();
     scope_apply_pool_restore();
+    scope_frontend_release();
     scope_show_popup("Bus: core NOT loaded");
     return false;
 }
@@ -442,7 +445,7 @@ static void bus_posture_leave(void)
     if (!bus_posture_held()) return;
     const bool detached = fpga_bus_detach(&why);
     if (!fpga_bus_exit(&why)) scope_show_popup("Capture core NOT back");
-    (void)fpga_apply_channel_enables();              /* the scope's routing, from its settings */
+    scope_frontend_release();                        /* the scope's routing, ranges and positions, from its settings */
     if (!detached)                              scope_show_popup("Bus: memory kept (busy)");
     else if (shared_mem_get(SHMEM_OWNER_BUS))   shared_mem_release();
     scope_apply_pool_restore();

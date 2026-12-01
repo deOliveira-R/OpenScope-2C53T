@@ -81,8 +81,10 @@ bool input_inject_button(button_id_t b);   /* main.c (the `btn` shell command's 
  * another instrument: input_handler.c) adds: the SPI3 registers are
  * DEFERRED (scope_regs_live; the capture core's return moves the posture
  * generation and they are re-sent), the views' and persistence's pool too
- * (stored; the pool given back brings them: scope_apply.h). The relays and
- * DAC1 stay live: the bus reads the lines through them.
+ * (stored; the pool given back brings them: scope_apply.h). The ranges and
+ * positions too: Bus holds the front end on its own (scope_frontend.h:
+ * chN.vdiv stores, a chN.pos set re-applies Bus's), the scope's put back when
+ * Bus is left.
  *   meter_func (meter SoC function, USART2)  DEFERRED  live    DEFERRED
  *   state-only properties (probe, bw, meas, edge, x, soft, math, cursor, ...): no hardware
  *
@@ -150,8 +152,7 @@ static bool scope_fe_live(void)
 /* The scope's SPI3 registers (timebase, roll, trigger source and level) go
  * to the capture core: live when the front end is and the bus core is not in
  * the FPGA (the Bus posture, fpga_bus.h). The relays and the offset outputs
- * are GPIO and DAC, live under the bus core too: its thresholds are codes in
- * the range chN.vdiv sets. */
+ * are GPIO and DAC; under the bus core they are Bus's (scope_frontend.h). */
 static bool scope_regs_live(void)
 {
     return scope_fe_live() && fpga_core_kind() != FPGA_CORE_BUS;
@@ -199,6 +200,12 @@ static void scope_regs_service(void)
 static bool op_vdiv(uint8_t ch, uint8_t idx)
 {
     CTX();
+    /* Bus holds the front end on its own ranges: the scope's is stored, put back when Bus is left (scope_frontend.h) */
+    if (scope_frontend_held()) {
+        if (idx >= VDIV_COUNT) return false;
+        model_hw_deferred("stored: Bus holds it");
+        return true;
+    }
     if (scope_fe_live()) return fpga_apply_vdiv((uint8_t)(ch + 1u), idx);
     /* The relays wait for the scope posture; the offset reference (DAC1 /
      * TMR13, outside the meter's pins) follows the new range now, because
@@ -456,8 +463,6 @@ static bool op_bus_apply(void)
     if (!fpga_bus_attached()) { model_hw_deferred("stored: Bus not in"); return true; }
     const char *why = "";
     if (!bus_setup.run) return fpga_bus_stop(&why);
-    /* the two probes' codes subtract (the differential front end) only on the same range and probe factor */
-    bus_setup.same_scale = prop_get(P(CH1_VDIV)) == prop_get(P(CH2_VDIV)) && prop_get(P(CH1_PROBE)) == prop_get(P(CH2_PROBE));
     bus_cfg_t c;
     if (!bus_setup_cfg(&bus_setup, &c, &why)) return fpga_bus_stop(&why);   /* the setter's note says why */
     return fpga_bus_configure(&c, bus_setup.th_lo, bus_setup.th_hi, &why);

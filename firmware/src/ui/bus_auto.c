@@ -8,6 +8,8 @@
 #include "bus_setup.h"
 #include "ui.h"           /* scope_show_popup */
 #include "watchdog.h"     /* health_checkin_self: each measurement waits on the acquisition task */
+#include "fpga.h"         /* scope_frontend_hold: Bus's ranges */
+#include "scope_cal.h"    /* stock's nominal mV per code, the probe factor */
 
 /* The pair as bus.loN / bus.hiN, in the order that never has lo >= hi on the way (each set re-applies the decoder). */
 static bool set_thresholds(unsigned ch, uint8_t lo, uint8_t hi)
@@ -28,12 +30,45 @@ static const char *wire_name(uint8_t w)
     return w == BUS_WIRE_CANH ? "CAN-H" : w == BUS_WIRE_CANL ? "CAN-L" : "no CAN wire found";
 }
 
+/* bus_auto.h: each probe's range and position from its line (bus_setup_front), held; a probe whose front end moved
+ * has lost its levels (they were codes on the old one). */
+/* The front end the lines and the probe factors ask for; the probes (bits) whose front end in force differs. */
+static uint8_t front_wanted(uint8_t range[BUS_PROBES], int8_t pos[BUS_PROBES], uint32_t px[BUS_PROBES])
+{
+    uint8_t moved = 0u;
+    for (uint8_t ch = 0; ch < BUS_PROBES; ch++) {
+        px[ch] = (uint32_t)(scope_cal_probe_factor((uint8_t)(ch + 1u)) + 0.5f);
+        const bus_front_t f = bus_setup_front(bus_setup.line[ch], px[ch], scope_cal_nominal_table(), SCOPE_CAL_RANGE_COUNT);
+        range[ch] = f.range; pos[ch] = f.pos;
+        if (!scope_frontend_held() || scope_frontend_range((uint8_t)(ch + 1u)) != f.range ||
+            scope_frontend_pos((uint8_t)(ch + 1u)) != f.pos)
+            moved |= (uint8_t)(1u << ch);
+    }
+    return moved;
+}
+
+uint8_t bus_front_apply(void)
+{
+    uint8_t range[BUS_PROBES];
+    int8_t pos[BUS_PROBES];
+    uint32_t px[BUS_PROBES];
+    const uint8_t moved = front_wanted(range, pos, px);
+    /* the two probes' codes subtract (the differential front end) only on one range and probe factor */
+    bus_setup.same_scale = range[0] == range[1] && px[0] == px[1];
+    if (moved) {
+        scope_frontend_hold(range, pos);
+        bus_setup.levels_known &= (uint8_t)~moved;
+        bus_setup.offscale &= (uint8_t)~moved;
+    }
+    return moved;
+}
+
 bool bus_auto(bool all, char *msg, size_t n)
 {
     int k = 0;
     bool ok = true, found_changed = false, levels_new = false;
     msg[0] = '\0';
-    const uint8_t unmeasured = bus_setup.unmeasured;
+    const uint8_t unmeasured = bus_setup.unmeasured | bus_front_apply();   /* a front end that moved: measured again */
     bus_setup.unmeasured = 0u;                /* tried now, whatever comes of it: no retry on every pass */
 #define SAY(...) do { if ((size_t)k < n) k += snprintf(msg + k, n - (size_t)k, __VA_ARGS__); } while (0)
     for (uint8_t ch = 0; ch < BUS_PROBES; ch++) {
@@ -47,12 +82,18 @@ bool bus_auto(bool all, char *msg, size_t n)
             const char *why = "";
             const bool lv_ok = fpga_bus_level(ch, &lv, &why);
             health_checkin_self();
+            if (bus_level_offscale(&lv)) bus_setup.offscale |= (uint8_t)(1u << ch);
+            else                         bus_setup.offscale &= (uint8_t)~(1u << ch);
+            if (bus_level_offscale(&lv)) SAY(" CH%u off-scale", ch + 1u);
             if (lv_ok) {                           /* the levels first: the thresholds' apply builds on them (differential) */
                 bus_setup.level_idle[ch] = lv.idle; bus_setup.level_other[ch] = lv.other;
                 bus_setup.levels_known |= (uint8_t)(1u << ch);
                 if (!set_th) levels_new = true;    /* no threshold set to apply them: applied below */
             }
-            if (!lv_ok) { SAY(" CH%u levels NOT measured", ch + 1u); ok = false; continue; }
+            if (!lv_ok) {                          /* off-scale said so above */
+                if (!bus_level_offscale(&lv)) SAY(" CH%u levels NOT measured", ch + 1u);
+                ok = false; continue;
+            }
             if (set_th) {
                 if (set_thresholds(ch, lv.th_lo, lv.th_hi)) SAY(" CH%u %u..%u", ch + 1u, lv.th_lo, lv.th_hi);
                 else { SAY(" CH%u thresholds NOT set", ch + 1u); ok = false; continue; }
@@ -84,7 +125,11 @@ bool bus_auto(bool all, char *msg, size_t n)
 
 void bus_auto_service(void)
 {
-    if (bus_setup.unmeasured == 0u || !fpga_bus_attached()) return;
+    if (!fpga_bus_attached()) return;
+    if (bus_setup.unmeasured == 0u) {             /* nor a probe factor changed under Bus (its range follows) */
+        uint8_t range[BUS_PROBES]; int8_t pos[BUS_PROBES]; uint32_t px[BUS_PROBES];
+        if (front_wanted(range, pos, px) == 0u) return;
+    }
     (void)input_bus_core_switch();            /* a probe on another family's bus: its core first */
     char msg[96];
     (void)bus_auto(false, msg, sizeof msg);

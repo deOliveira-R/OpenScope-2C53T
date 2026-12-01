@@ -53,6 +53,16 @@ int main(void)
     memset(buf, 100, N); for (unsigned i = 0; i < 300; i++) buf[i * 3] = 100 + BUS_LEVEL_MIN_SWING;
     r = bus_level_find(buf, N, 1); CHECK(r.ok && r.th_lo >= 100 && r.th_hi <= 100 + BUS_LEVEL_MIN_SWING);
     CHECK(!bus_level_find(buf, N, 0).ok);
+    CHECK(!bus_level_offscale(&r));                              /* the lines above sit inside the range */
+    /* off-scale (unit #2, CAN-H at 500 mV/div: idle 240, dominant 255): levels found, and the rail counted */
+    line(buf, 1, 240, 240, 0);
+    for (unsigned k = 0; k < 100; k++) buf[(k * 7u) % N] = BUS_LEVEL_RAIL_HI;   /* clipped flat, no +/- 1 past 255 */
+    r = bus_level_find(buf, N, 1); CHECK(r.ok && r.other == BUS_LEVEL_RAIL_HI && bus_level_offscale(&r));
+    /* all of it past the range (200 mV/div: "no second level"): no levels, but off-scale */
+    memset(buf, BUS_LEVEL_RAIL_HI, N); r = bus_level_find(buf, N, 1); CHECK(!r.ok && r.rail == N && bus_level_offscale(&r));
+    memset(buf, BUS_LEVEL_RAIL_LO, N); r = bus_level_find(buf, N, 1); CHECK(!r.ok && bus_level_offscale(&r));
+    /* one sample at the end (a spike): not off-scale */
+    line(buf, 1, 185, 150, 300); buf[5] = BUS_LEVEL_RAIL_HI; r = bus_level_find(buf, N, 1); CHECK(r.ok && !bus_level_offscale(&r));
 
     /* identity: what the bus core sent on the unit (2026-11-30) */
     const uint8_t b0[BUS_IDENT_EXT_LEN] = { 0x80, 0x00, 0x4F, 0x42, 0x01, 0xB0, 0x3F, 0x0A, 0x89 };

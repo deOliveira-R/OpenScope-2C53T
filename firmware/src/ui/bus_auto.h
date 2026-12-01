@@ -14,13 +14,19 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
+/* Each probe's range and position from its line (dsp/bus_setup.h bus_setup_front), held while in Bus
+ * (scope_frontend.h); same_scale follows. The probes whose front end moved (bits), their levels forgotten. */
+uint8_t bus_front_apply(void);
 
 /* all: every probe (AUTO); else only what is missing (entry). What was done, in words, into msg (empty: nothing).
  * False: something could not be measured. */
 bool bus_auto(bool all, char *msg, size_t n);
 
-/* The input task's pass: probes marked unmeasured (bus_setup) measured while the bus core is in, the result in a
- * popup. Nothing to do: returns at once. */
+/* The input task's pass: probes marked unmeasured (bus_setup), or whose front end the lines and probe factors now
+ * want elsewhere (a x1/x10 change), measured while the bus core is in, the result in a popup. Nothing to do: returns
+ * at once (two bus_setup_front calls). */
 void bus_auto_service(void);
 
 #endif

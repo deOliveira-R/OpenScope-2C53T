@@ -39,7 +39,7 @@
 #include "model.h"
 #include "ui.h"
 
-#define SETTLE_MS           450u    /* >= 400 ms: S15, and the bench's ~350 ms */
+#define SETTLE_MS           FE_SETTLE_MS   /* scope_frontend.h: >= 400 ms (S15), the bench's ~350 ms */
 #define POPUP_EVERY_MS      1000u
 
 /* Autoset's timebase span: 0x04 is the fastest rate (0x00..0x03 share it and

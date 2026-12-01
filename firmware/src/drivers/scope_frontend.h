@@ -37,6 +37,23 @@ void    fpga_reconcile_frontend_after_arm(void);
 void fpga_scope_set_range_diag(uint8_t range_idx);
 void fpga_scope_set_range_diag_ch(uint8_t ch, uint8_t range_idx);
 
+/* ── An instrument holding the front end (Bus) ──
+ * While held, the ranges, positions (offset references) and routing in force are the holder's: both channels routed
+ * (converter A = CH1, B = CH2) and each channel on the range and position given. The scope's own settings stay in
+ * scope_state, untouched: a chN.vdiv set meanwhile is stored only (model_hw_fw.c), and the release puts the scope's
+ * back. Every writer of the relays and the offset references reads what is in force (scope_frontend_range / _pos),
+ * so a re-apply from anywhere (the meter link going off, the acquisition's recovery, a timebase's bank) keeps the
+ * holder's. The hold waits FE_SETTLE_MS when a range or a position moved. */
+/* The analog front end's settling after a relay, an offset code or the routing moves: stock reopens its servo gate
+ * after 39-40 ticks of ~10 ms (0x08040580), the bench measured ~350 ms (ADDENDUM_B S15); the self-calibration and
+ * Bus wait this. */
+#define FE_SETTLE_MS        450u
+void    scope_frontend_hold(const uint8_t range[2], const int8_t pos[2]);
+void    scope_frontend_release(void);
+bool    scope_frontend_held(void);
+uint8_t scope_frontend_range(uint8_t ch);    /* ch 1 or 2: the range in force */
+int     scope_frontend_pos(uint8_t ch);      /* ch 1 or 2: the position in force */
+
 /* Moves each time the scope's front-end settings are put back after the
  * meter held the front end (meter_link.h, fpga_meter_holds_fe). The model
  * watches it to re-send the scope registers stored meanwhile. Read only. */

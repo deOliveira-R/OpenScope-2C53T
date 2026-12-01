@@ -105,7 +105,9 @@ typedef struct {
     uint8_t  level_other[BUS_PROBES];   /* most common code and the other), state: bus_auto writes them */
     uint8_t  levels_known;              /* bit ch: level_idle / level_other of probe ch hold a measurement */
     bool     same_scale;                /* state: both probes on the same range and probe factor, so their codes
-                                           subtract (the differential front end); model_hw_fw.c writes it */
+                                           subtract (the differential front end); bus_auto writes it with the fronts */
+    uint8_t  offscale;                  /* bit ch: probe ch's line went past the converter's range when last measured
+                                           (bus_level_offscale; state: bus_auto writes it) */
 } bus_setup_t;
 
 /* The live values (the bus.* properties' owner). Written by the executor (the input task) only. */
@@ -146,5 +148,38 @@ bus_wire_t bus_wire_from_decode(uint32_t clean_as_is, uint32_t clean_inverted);
 #define BUS_MD_VALUE_MASK  0xFFu
 #define BUS_MD_MASK_SHIFT  8u
 void bus_setup_match(const bus_setup_t *s, bus_match_t *m);
+
+/* ── The front end Bus holds: a range and a position per probe ──────────────────────────────────────────────────────
+ * Bus sets its probes' ranges itself, from what each probe is on, not from the scope's V/div (the scope's stay as they
+ * were, put back on leaving: scope_frontend.h). Each kind of line has a window of volts it can take; the window goes
+ * into the converter's codes on the finest range that holds it with BUS_FE_MARGIN_CODES free at each end, centred by
+ * the position (0 V sits at BUS_FE_ZERO_CODE + position). Both CAN wires have one window, so one range: their codes
+ * subtract (the differential front end). A line beyond its window reads the converter's ends: off-scale (bus_level.h). */
+#define BUS_FE_CAN_MIN_MV     (-2000)  /* CAN: ISO 11898-2's common-mode range, -2..+7 V, which receivers must work in */
+#define BUS_FE_CAN_MAX_MV       7000
+#define BUS_FE_LOGIC_MIN_MV    (-500)  /* UART, SPI, I2C (and a probe on no line): logic up to 5 V, 0.5 V past either */
+#define BUS_FE_LOGIC_MAX_MV     5500   /* rail (a CMOS input's absolute maximum) */
+#define BUS_FE_KLINE_MIN_MV   (-1000)  /* K-line: pulled up to the battery, up to 16 V on a 12 V vehicle (ISO 14230-1), */
+#define BUS_FE_KLINE_MAX_MV    16000   /* down to 1 V below ground */
+#define BUS_FE_RANGE_MIN        4u     /* the finest range the converter can span: 0..3 rail (ui/scope_cal.c tiers) */
+#define BUS_FE_ZERO_CODE        128    /* raw code of 0 V at position 0 (stock's zero reference: drivers/scope_vpos.h) */
+#define BUS_FE_POS_MAX          100    /* the position's reach, either way (calpage_clamp_pos) */
+#define BUS_FE_CODES_PER_POS    1      /* one position step moves the line one code (unit #2, 1 V/div, 2026-12-01: CAN at
+                                          position 0 reads 185, at -38 reads 146) */
+#define BUS_FE_MARGIN_CODES     8      /* kept free at each end: a window edge never reads as off-scale */
+#define BUS_FE_CODE_MAX         255
+
+typedef struct {
+    uint8_t range;            /* the volts/div index (scope_state vdiv_idx's scale) */
+    int8_t  pos;              /* the position (chN.pos's scale) */
+} bus_front_t;
+
+/* The window of volts (at the probe's tip) a line of that kind can take (bus_line_t). */
+void bus_setup_window(uint8_t line, int32_t *min_mv, int32_t *max_mv);
+
+/* The front end for a line: probe_x the probe's factor (1, 10), nominal_mv the mV per code at the BNC per range
+ * (ui/scope_cal.c scope_cal_nominal_table: the same for both channels, so two probes on one window get one range),
+ * ranges its length. No range holds the window: the coarsest, its position clamped. */
+bus_front_t bus_setup_front(uint8_t line, uint32_t probe_x, const float *nominal_mv, unsigned ranges);
 
 #endif

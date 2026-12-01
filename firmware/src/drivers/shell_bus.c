@@ -29,6 +29,8 @@
 #include <string.h>
 #include "shell_parts.h"
 #include "fpga_bus.h"
+#include "fpga.h"            /* scope_frontend_*: the front end in force */
+#include "scope_vpos.h"
 #include "model_shell.h"
 #include "bus_setup.h"
 #include "can_catalog.h"
@@ -228,6 +230,15 @@ void cmd_bus(const char *args)
                          (unsigned long)s.max_words, (unsigned long)s.max_poll_us, (unsigned long)s.lost,
                          (unsigned long)s.ring_overflow, (unsigned long)s.no_ring, (unsigned long)s.bad_words,
                          (unsigned long)s.desyncs, (unsigned long)s.bad_counts);
+        for (uint8_t ch = 1u; ch <= 2u; ch++) {      /* the front end in force (Bus's while it holds it) */
+            uint8_t bank = 0u, vr = 0u; uint16_t code = 0u;
+            const bool w = scope_vpos_last(ch, &bank, &vr, &code);
+            usb_debug_printf("bus: CH%u front %s: range %u pos %d; offset DAC %s range %u code %u%s\r\n", ch,
+                             scope_frontend_held() ? "Bus's" : "the scope's", scope_frontend_range(ch),
+                             scope_frontend_pos(ch), w ? "written" : "not written", vr, code,
+                             (bus_setup.offscale >> (ch - 1u)) & 1u ? ", OFF-SCALE" : "");
+        }
+        usb_debug_printf("bus: same scale %s\r\n", bus_setup.same_scale ? "yes" : "no");
         return;
     }
     if (!strcmp(c, "probe")) {                  /* which way round a CAN probe decodes (the AUTO key's wire test) */
@@ -287,7 +298,9 @@ void cmd_bus(const char *args)
         if (!t || (strcmp(t, "1") && strcmp(t, "2"))) { usb_send_str("Usage: bus level 1|2\r\n"); return; }
         const unsigned ch = (unsigned)(t[0] - '1');
         bus_level_t lv;
-        if (!fpga_bus_level((uint8_t)ch, &lv, &why)) { usb_debug_printf("bus: err level: %s\r\n", why); return; }
+        const bool lv_ok = fpga_bus_level((uint8_t)ch, &lv, &why);
+        if (bus_level_offscale(&lv)) usb_debug_printf("bus: CH%u off-scale: %u samples at the converter's ends\r\n", ch + 1u, lv.rail);
+        if (!lv_ok) { usb_debug_printf("bus: err level: %s\r\n", why); return; }
         usb_debug_printf("bus: level CH%u: idle %u, other %u, thresholds %u..%u\r\n", ch + 1u, lv.idle, lv.other,
                          lv.th_lo, lv.th_hi);
         if (set_thresholds(ch, lv.th_lo, lv.th_hi)) usb_debug_printf("bus: ok bus.lo%u bus.hi%u set\r\n", ch + 1u, ch + 1u);

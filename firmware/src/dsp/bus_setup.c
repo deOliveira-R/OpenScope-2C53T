@@ -171,3 +171,34 @@ void bus_setup_match(const bus_setup_t *s, bus_match_t *m)
     default: m->err = 0u; break;                                    /* any */
     }
 }
+
+void bus_setup_window(uint8_t line, int32_t *min_mv, int32_t *max_mv)
+{
+    if (bus_setup_line_can(line))     { *min_mv = BUS_FE_CAN_MIN_MV;   *max_mv = BUS_FE_CAN_MAX_MV; }
+    else if (line == BUS_LINE_KLINE)  { *min_mv = BUS_FE_KLINE_MIN_MV; *max_mv = BUS_FE_KLINE_MAX_MV; }
+    else                              { *min_mv = BUS_FE_LOGIC_MIN_MV; *max_mv = BUS_FE_LOGIC_MAX_MV; }
+}
+
+static int round_i(float x) { return (int)(x >= 0.0f ? x + 0.5f : x - 0.5f); }
+
+bus_front_t bus_setup_front(uint8_t line, uint32_t probe_x, const float *nominal_mv, unsigned ranges)
+{
+    int32_t lo, hi;
+    bus_setup_window(line, &lo, &hi);
+    const float centre_mv = (float)(lo + hi) / 2.0f;
+    bus_front_t f = { (uint8_t)(ranges - 1u), 0 };
+    for (unsigned r = BUS_FE_RANGE_MIN; r < ranges; r++) {
+        const float mv = nominal_mv[r] * (float)(probe_x ? probe_x : 1u);       /* mV per code at the tip */
+        if (!(mv > 0.0f)) continue;
+        /* the window's centre on the converter's middle code: code(V) = ZERO + pos * CODES_PER_POS + V / mv */
+        const int pos = round_i(-(centre_mv / mv) / (float)BUS_FE_CODES_PER_POS);
+        const float c_lo = (float)(BUS_FE_ZERO_CODE + pos * BUS_FE_CODES_PER_POS) + (float)lo / mv;
+        const float c_hi = (float)(BUS_FE_ZERO_CODE + pos * BUS_FE_CODES_PER_POS) + (float)hi / mv;
+        const bool fits = c_lo >= (float)BUS_FE_MARGIN_CODES && c_hi <= (float)(BUS_FE_CODE_MAX - BUS_FE_MARGIN_CODES) &&
+                          pos >= -BUS_FE_POS_MAX && pos <= BUS_FE_POS_MAX;
+        f.range = (uint8_t)r;
+        f.pos = (int8_t)(pos < -BUS_FE_POS_MAX ? -BUS_FE_POS_MAX : pos > BUS_FE_POS_MAX ? BUS_FE_POS_MAX : pos);
+        if (fits) break;
+    }
+    return f;
+}

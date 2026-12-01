@@ -6,14 +6,16 @@ bus_level_t bus_level_find(const uint8_t *codes, uint32_t n, uint32_t stride)
 {
     uint16_t hist[256];
     memset(hist, 0, sizeof hist);
-    if (stride == 0u) { bus_level_t none = { false, 0u, 0u, 0u, 0u }; return none; }
+    if (stride == 0u) { bus_level_t none = { .ok = false }; return none; }
     for (uint32_t i = 0; i < n; i++) if (hist[codes[i * stride]] != UINT16_MAX) hist[codes[i * stride]]++;
     return bus_level_from_hist(hist);
 }
 
 bus_level_t bus_level_from_hist(const uint16_t hist[256])
 {
-    bus_level_t r = { false, 0u, 0u, 0u, 0u };
+    bus_level_t r = { .ok = false };
+    const uint32_t rail = (uint32_t)hist[BUS_LEVEL_RAIL_LO] + hist[BUS_LEVEL_RAIL_HI];
+    r.rail = rail > UINT16_MAX ? UINT16_MAX : (uint16_t)rail;
     unsigned a = 0;
     for (unsigned c = 1; c < 256u; c++) if (hist[c] > hist[a]) a = c;
     unsigned b = 256u;

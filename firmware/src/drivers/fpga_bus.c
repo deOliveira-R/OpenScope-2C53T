@@ -631,7 +631,7 @@ static bool level(uint8_t ch, bus_level_t *out)
     SPI3_CS_DEASSERT();
     reg_write(FPGA_BUS_REG_EN, 0);
     if (st.running) apply();
-    *out = held ? bus_level_from_hist(level_hist) : (bus_level_t){ false, 0u, 0u, 0u, 0u };
+    *out = held ? bus_level_from_hist(level_hist) : (bus_level_t){ .ok = false };
     return held && out->ok;
 }
 

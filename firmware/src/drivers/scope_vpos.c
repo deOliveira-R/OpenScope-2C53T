@@ -129,7 +129,7 @@ void scope_vpos_apply_ch(uint8_t ch, uint8_t range)
      * intent, because the bank describes how the converters are clocked. */
     const uint8_t bank = calpage_bank_select(fpga_acq_rate_idx_get(), scope_frontend_channel_mask());
     const unsigned i0 = ch - 1u;
-    const int pos = calpage_clamp_pos(chan(ch)->position);
+    const int pos = calpage_clamp_pos(scope_frontend_pos(ch));     /* in force: the scope's, or Bus's (scope_frontend.h) */
     uint16_t code;
     if (vp.ovr[i0]) {
         code = vp.ovr_code[i0];
@@ -159,9 +159,8 @@ void scope_vpos_apply_ch(uint8_t ch, uint8_t range)
 
 void scope_vpos_apply(void)
 {
-    const scope_state_t *ss = scope_state_get();
-    scope_vpos_apply_ch(1u, ss->ch1.vdiv_idx);
-    scope_vpos_apply_ch(2u, ss->ch2.vdiv_idx);
+    scope_vpos_apply_ch(1u, scope_frontend_range(1u));
+    scope_vpos_apply_ch(2u, scope_frontend_range(2u));
 }
 
 bool scope_vpos_set(uint8_t ch, int pos)
@@ -169,7 +168,7 @@ bool scope_vpos_set(uint8_t ch, int pos)
     if (ch != 1u && ch != 2u) return false;
     channel_state_t *c = chan(ch);
     c->position = (int16_t)calpage_clamp_pos(pos);
-    scope_vpos_apply_ch(ch, c->vdiv_idx);
+    scope_vpos_apply_ch(ch, scope_frontend_range(ch));
     return true;
 }
 
@@ -258,5 +257,5 @@ void scope_vpos_override(uint8_t ch, bool on, uint16_t code)
     const unsigned i = ch - 1u;
     vp.ovr[i] = on;
     vp.ovr_code[i] = (code > 4095u) ? 4095u : code;
-    scope_vpos_apply_ch(ch, chan(ch)->vdiv_idx);
+    scope_vpos_apply_ch(ch, scope_frontend_range(ch));
 }

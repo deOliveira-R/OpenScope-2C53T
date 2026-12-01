@@ -74,6 +74,7 @@ static void fpga_set_ch2_frontend_range(uint8_t range_idx)
  * CH1 is routed. */
 static uint8_t channel_mask_from_enables(const scope_state_t *ss)
 {
+    if (scope_frontend_held()) return FE_ROUTE_BOTH;    /* the holder reads each probe on its own converter */
     if (ss->ch1.enabled && ss->ch2.enabled) return FE_ROUTE_BOTH;
     return ss->ch2.enabled ? FE_ROUTE_CH2 : FE_ROUTE_CH1;
 }
@@ -86,8 +87,53 @@ void fpga_set_scope_frontend_ranges(void)
     const scope_state_t *ss = scope_state_get();
 
     fpga_set_channel_mask(channel_mask_from_enables(ss));
-    fpga_set_ch1_frontend_range(ss->ch1.vdiv_idx);
-    fpga_set_ch2_frontend_range(ss->ch2.vdiv_idx);
+    fpga_set_ch1_frontend_range(scope_frontend_range(1u));
+    fpga_set_ch2_frontend_range(scope_frontend_range(2u));
+}
+
+/* The holder's front end (scope_frontend.h); off: the scope's, from scope_state. */
+static struct {
+    bool    on;
+    uint8_t range[2];
+    int8_t  pos[2];
+} fe_hold;
+
+bool scope_frontend_held(void) { return fe_hold.on; }
+
+uint8_t scope_frontend_range(uint8_t ch)
+{
+    const scope_state_t *ss = scope_state_get();
+    if (fe_hold.on && (ch == 1u || ch == 2u)) return fe_hold.range[ch - 1u];
+    return ch == 2u ? ss->ch2.vdiv_idx : ss->ch1.vdiv_idx;
+}
+
+int scope_frontend_pos(uint8_t ch)
+{
+    const scope_state_t *ss = scope_state_get();
+    if (fe_hold.on && (ch == 1u || ch == 2u)) return fe_hold.pos[ch - 1u];
+    return ch == 2u ? ss->ch2.position : ss->ch1.position;
+}
+
+void scope_frontend_hold(const uint8_t range[2], const int8_t pos[2])
+{
+    const bool moved = !fe_hold.on || fe_hold.range[0] != range[0] || fe_hold.range[1] != range[1] ||
+                       fe_hold.pos[0] != pos[0] || fe_hold.pos[1] != pos[1];
+    for (unsigned i = 0; i < 2u; i++) {
+        fe_hold.range[i] = range[i] < VDIV_COUNT ? range[i] : (uint8_t)(VDIV_COUNT - 1u);
+        fe_hold.pos[i] = pos[i];
+    }
+    fe_hold.on = true;
+    fpga_set_scope_frontend_ranges();
+    scope_vpos_apply();
+    if (moved) vTaskDelay(pdMS_TO_TICKS(FE_SETTLE_MS));
+}
+
+void scope_frontend_release(void)
+{
+    if (!fe_hold.on) return;
+    fe_hold.on = false;
+    fpga_set_scope_frontend_ranges();   /* the scope's routing and ranges */
+    scope_vpos_apply();                 /* ... and positions */
 }
 
 /* Set the relays of one channel to a range index (ch 0 = CH1, 1 = CH2, any
