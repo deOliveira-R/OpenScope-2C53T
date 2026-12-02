@@ -95,12 +95,15 @@ _ezw_pixel = .;
              .text.vPortExitCritical .text.vPortValidateInterruptPriority)
     */acq_cfg.o(.text .text*)
     */fpga_boot.o(.text.fpga_core_kind)
+    /* fpga_bus.o: what fpga_bus_service reaches, and the ring's reader side (per record while the stream or
+     * `bus read` takes them; their callers are not roots of the check) */
     */fpga_bus.o(.text.fpga_bus_service .text.spi3_xfer .text.reg_write .text.op .text.cat_begin .text.cat_end
                  .text.ring_store .text.wave_on .text.wave_wanted .text.deep_drop .text.deep_regs_val
                  .text.rda_begin .text.wave_detach .text.wave_free .text.wave_arm .text.wave_publish .text.cat_gap
                  .text.deep_status .text.bus_ident_parse .text.write_match .text.est_now .text.wave_meta .text.synth
                  .text.ring_put .text.apply .text.poll .text.probe_one .text.sink .text.ring_reset
-                 .text.ring_reset.* .text.fill_add .text.fill_end .text.rec_reverse .text.rec_reverse.* .text.rec_swap)
+                 .text.ring_reset.* .text.fill_add .text.fill_end .text.rec_reverse .text.rec_reverse.* .text.rec_swap
+                 .text.fpga_bus_reader_enter .text.fpga_bus_reader_at .text.fpga_bus_reader_leave .text.fpga_bus_take)
     */bus_rec.o(.text .text*)
     */bus_wave.o(.text.bus_wave_index)
     */can_deep.o(.text.can_deep_status_parse .text.can_deep_all_held .text.can_deep_log_span)

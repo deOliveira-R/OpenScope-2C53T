@@ -1056,7 +1056,12 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         if (w->proto == BUS_PROTO_I2C) i2c_rise_line(w, &ip, th);
     } else {
         char v[64];
+        /* a unit chosen in the list but not in the samples (the records reach back a window before them) */
+        const int32_t k_un = un ? bus_wave_index(w, bus_unit_start(w, un)) : 0;
         if (offscale_text(s, v, sizeof v)) line(TR_PHYS_ROW, v, th->warning, th);
+        else if (un && (k_un < 0 || k_un >= (int32_t)BUS_WAVE_N))
+            line(TR_PHYS_ROW, k_un < 0 ? "this one is before the waveform's samples" : "this one is after the waveform's samples",
+                 th->text_secondary, th);
         else line(TR_PHYS_ROW, w->forced ? "forced: the line as it is (nothing triggered)" :
                                w->proto == BUS_PROTO_CAN ? "no CAN frame in this waveform" :
                                w->proto == BUS_PROTO_LIN ? "no LIN frame in this waveform" :
