@@ -17,16 +17,27 @@ void bus_wave_units(const bus_wave_t *w, bus_units_t *out)
     bool open = false;                                        /* SPI, I2C: the last unit takes more records */
     for (uint8_t i = 0; i < w->nrec && out->n < BUS_WAVE_RECS; i++) {
         const bus_rec_t *r = &w->rec[i];
+        if (r->type == FPGA_BUS_REC_LOST) {                    /* records the core dropped here: a row of its own */
+            out->u[out->n++] = (bus_unit_t){ i, i };
+            open = false;
+            continue;
+        }
         switch (w->proto) {
         case BUS_PROTO_CAN:                                   /* a frame: its record */
             if (r->type == FPGA_BUS_REC_CAN) out->u[out->n++] = (bus_unit_t){ i, i };
             break;
         case BUS_PROTO_UART: case BUS_PROTO_UART2: case BUS_PROTO_KLINE: case BUS_PROTO_LIN: {
             if (!is_uart(r)) break;
-            /* the message the last unit holds goes on: the same UART, no break, its start within a frame of idle
-             * after the last byte's end (the record's time is its stop bit's sample: the frame ends half a bit on);
-             * LIN: up to the next break (a frame's bytes may be further apart: its response space, ISO 17987-3) */
-            bus_unit_t *u = out->n ? &out->u[out->n - 1u] : 0;
+            /* the message of this UART's last unit goes on (two UARTs' bytes interleave: each its own, a loss ends
+             * both): no break, its start within a frame of idle after the last byte's end (the record's time is its
+             * stop bit's sample: the frame ends half a bit on); LIN: up to the next break (a frame's bytes may be
+             * further apart: its response space, ISO 17987-3) */
+            bus_unit_t *u = 0;
+            for (int k = (int)out->n - 1; k >= 0 && !u; k--) {
+                const uint8_t t = w->rec[out->u[k].first].type;
+                if (t == FPGA_BUS_REC_LOST) break;
+                if (t == r->type) u = &out->u[k];
+            }
             const bus_rec_t *p = u ? &w->rec[u->last] : 0;
             const bool brk = (r->flags >> FPGA_BUS_F_UART_BRK) & 1u;
             if (p && p->type == r->type && !brk && (w->proto == BUS_PROTO_LIN ||

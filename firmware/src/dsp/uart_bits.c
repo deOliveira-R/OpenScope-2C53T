@@ -119,10 +119,16 @@ void uart_band_roles(const bus_wave_t *w, const uint8_t *lv, uint8_t first, uint
     uart_frame_t f;
     bool any = false;
     for (uint8_t i = first; i <= last && i < w->nrec; i++) {
+        if (w->rec[i].type != w->rec[first].type) continue;       /* the other UART's (bus_units.h) */
         if (!uart_frame_on_wave(w, lv, &w->rec[i], &f)) continue;
         uart_role_t rb;
         const uart_role_t *ro = &rb;
-        role(ctx, w, i, &rb);
+        role(ctx, w, i, &rb);                                 /* every byte, in order: the roles count them */
+        /* a byte the window cut (or before it: a message's records reach back a window) is not drawn, and says
+         * nothing wrong with the line (as SPI's and I2C's) */
+        const int32_t last_q = (int32_t)(BUS_WAVE_N * BUS_BAND_Q);
+        if (f.start[0] < 0 || (f.brk ? f.start[0] : f.start[f.nbits]) > last_q) continue;
+        if (out->n + UART_FRAME_RUNS_MAX > BUS_BAND_RUNS) break;   /* the band is full: the rest is not drawn */
         if (!any) { out->start = f.start[0]; out->bit = uart_bit_q(w); any = true; }
         out->end = f.brk ? f.brk_end : f.start[f.nbits];
         const uint8_t known = f.first_bad;
@@ -175,6 +181,7 @@ void uart_phys_measure(const bus_wave_t *w, const uint8_t *lv, uint8_t first, ui
     unsigned conv = w->dec_ch;
     uart_frame_t f;
     for (uint8_t i = first; i <= last && i < w->nrec; i++) {
+        if (w->rec[i].type != w->rec[first].type) continue;       /* the other UART's (bus_units.h) */
         if (!uart_frame_on_wave(w, lv, &w->rec[i], &f) || f.brk) continue;
         conv = uart_rec_converter(w, &w->rec[i]);
         for (uint8_t b = 0; b < f.first_bad; b++) {

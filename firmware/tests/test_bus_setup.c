@@ -66,6 +66,8 @@ int main(void)
     CHECK(ok() && c.proto == BUS_PROTO_KLINE && c.ch == 1);
     on(BUS_LINE_KLINE, BUS_LINE_KLINE); s.rate = 10400u;
     CHECK(refused("one K-line probe"));
+    on(BUS_LINE_OFF, BUS_LINE_KLINE); s.rate = 10400u; s.parity = BUS_PARITY_EVEN; s.bits = 7u;   /* 8N1, as decoded */
+    CHECK(ok() && c.parity == BUS_PARITY_NONE && c.data_bits == 8u);
 
     /* LIN: one probe, 8N1 whatever bus.parity and bus.bits say; its waveform triggered by the break (a framing error),
      * the break's bits before it and the longest frame after it at 19200 */
@@ -81,6 +83,15 @@ int main(void)
     }
     on(BUS_LINE_LIN, BUS_LINE_LIN);
     CHECK(refused("one LIN probe"));
+    {                                                    /* the CAN match left on: not LIN's trigger, and off */
+        bus_match_t mt;
+        on(BUS_LINE_LIN, BUS_LINE_OFF); s.match = true;
+        bus_setup_match(&s, &mt);
+        CHECK(mt.wave_trig == (1u << FPGA_BUS_WTRIG_ERR) && mt.err == BUS_MATCH_ERR_NEVER);
+        on(BUS_LINE_CANL, BUS_LINE_OFF); s.match = true;
+        bus_setup_match(&s, &mt);
+        CHECK(mt.wave_trig == (1u << FPGA_BUS_WTRIG_CAN_MATCH));
+    }
 
     /* SPI and I2C: the clock's converter, the data on the other; half a bus is refused. */
     on(BUS_LINE_SDATA, BUS_LINE_SCK); s.spi_mode = 3u; s.spi_lsb = true;

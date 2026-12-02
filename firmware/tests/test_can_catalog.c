@@ -281,6 +281,7 @@ static void match(void)
     bus_setup_t s;
     bus_match_t m;
     bus_setup_defaults(&s);
+    s.line[0] = BUS_LINE_CANL;                                             /* the match is CAN's: on a CAN bus */
     bus_setup_match(&s, &m);
     CHECK(m.err == BUS_MATCH_ERR_NEVER);                                   /* off: clean and an error, no frame */
     CHECK(m.wave_trig == (1u << FPGA_BUS_WTRIG_REC));                      /* ... the trace: any record */

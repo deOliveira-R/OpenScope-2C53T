@@ -89,6 +89,31 @@ static void one_case(const fxl_case_t *c)
             CHECK(ph.bit_q > 0 && absd(ph.bit_q, bit) <= bit / 100);
         }
     }
+    /* a long stream: the message's bytes reach back past the window's start (the driver keeps records two windows
+     * back) as one unit; those are not drawn and do not fill the band, the bytes in the samples are */
+    if (strcmp(c->name, "line_uart_8n1") == 0 && nrecs + 24u <= BUS_WAVE_RECS) {
+        const uint8_t n0 = (uint8_t)nrecs, extra = 24u;
+        const int64_t frame = uart_frame_clks(&w);
+        memmove(&w.rec[extra], &w.rec[0], n0 * sizeof w.rec[0]);
+        for (uint8_t k = 0; k < extra; k++) {
+            w.rec[k] = w.rec[extra];
+            w.rec[k].ts_ext = w.rec[extra].ts_ext - (int64_t)(extra - k) * frame;   /* back to back before the first */
+            w.rec[k].pay[0] = k;
+        }
+        w.nrec = (uint8_t)(n0 + extra);
+        bus_units_t u2;
+        bus_wave_units(&w, &u2);
+        static bus_band_t b2;
+        uart_band(&w, lv, u2.u[u2.n - 1u].first, u2.u[u2.n - 1u].last, &b2);
+        unsigned in_view = 0;
+        for (uint8_t r = 0; r < b2.n; r++) {
+            CHECK(b2.run[r].a >= 0);
+            if (b2.run[r].tone == BUS_TONE_DATA || b2.run[r].tone == BUS_TONE_DATA_ALT) in_view++;
+        }
+        CHECK(in_view == placed && !b2.differs);
+        memmove(&w.rec[0], &w.rec[extra], n0 * sizeof w.rec[0]);
+        w.nrec = n0;
+    }
     const bool want_err = strstr(c->name, "perr") || strstr(c->name, "ferr") || strstr(c->name, "parity") || strstr(c->name, "frame");
     if (want_err) CHECK(errs > 0u);
     printf("%-24s %u records, %u placed, %u units, bit %ld/%d sample%s\n", c->name, nrecs, placed, us.n, (long)bit,

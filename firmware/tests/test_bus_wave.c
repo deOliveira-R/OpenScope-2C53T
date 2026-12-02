@@ -75,6 +75,18 @@ static void units(void)
     bus_wave_units(&w, &u);
     CHECK(u.n == 0u && bus_wave_trigger_unit(&w, &u) == -1);
 
+    /* two UARTs: each its own message across the other's bytes; a loss is a unit of its own and ends them */
+    memset(w.rec, 0, sizeof w.rec);
+    w.proto = BUS_PROTO_UART2; w.rate = 115200u; w.data_bits = 8u; w.parity = BUS_PARITY_NONE;
+    const int64_t byte_clks = 10 * 1085;                         /* 8N1 at 115200: 1085 clocks a bit */
+    const uint8_t two[6] = { FPGA_BUS_REC_UART_A, FPGA_BUS_REC_UART_B, FPGA_BUS_REC_UART_A, FPGA_BUS_REC_UART_B,
+                             FPGA_BUS_REC_LOST, FPGA_BUS_REC_UART_A };
+    for (unsigned i = 0; i < 6u; i++) { w.rec[i].type = two[i]; w.rec[i].npay = 1; w.rec[i].ts_ext = t_pre + byte_clks * (int64_t)(i / 2u); }
+    w.nrec = 6;
+    bus_wave_units(&w, &u);
+    CHECK(u.n == 4u && u.u[0].first == 0u && u.u[0].last == 2u && u.u[1].first == 1u && u.u[1].last == 3u &&
+          u.u[2].first == 4u && u.u[2].last == 4u && u.u[3].first == 5u);
+
     /* SPI frames: up to the end or a partial word, a first word beginning one; an end with no word open is none */
     const struct { uint8_t type, flags; } spi[7] = {
         { FPGA_BUS_REC_SPI_WORD, 1u << FPGA_BUS_F_SPI_FIRST }, { FPGA_BUS_REC_SPI_WORD, 0 }, { FPGA_BUS_REC_SPI_END, 0 },

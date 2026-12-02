@@ -852,6 +852,7 @@ static int chosen_unit(const bus_wave_t *w, const bus_units_t *us)
 static void unit_text(const bus_wave_t *w, const bus_unit_t *un, char *v, size_t n)
 {
     const bus_rec_t *r0 = &w->rec[un->first];
+    if (r0->type == FPGA_BUS_REC_LOST) { snprintf(v, n, "%u records lost here (the core's FIFO was full)", r0->pay[0]); return; }
     if (w->proto == BUS_PROTO_SPI || w->proto == BUS_PROTO_I2C) {
         int k = 0;
         for (uint8_t i = un->first; i <= un->last && k < (int)n; i++) {
@@ -887,6 +888,7 @@ static void unit_text(const bus_wave_t *w, const bus_unit_t *un, char *v, size_t
     int k = snprintf(v, n, "CH%u:", uart_rec_converter(w, r0) + 1u);
     for (uint8_t i = un->first; i <= un->last && k < (int)n; i++) {
         const bus_rec_t *r = &w->rec[i];
+        if (r->type != r0->type) continue;                /* the other UART's (bus_units.h) */
         const uint8_t b = (uint8_t)r->pay[0];
         if ((r->flags >> FPGA_BUS_F_UART_BRK) & 1u) { k += snprintf(v + k, n - (size_t)k, " brk"); continue; }
         k += snprintf(v + k, n - (size_t)k, " %02X%s", b, r->flags ? "!" : "");
@@ -899,6 +901,7 @@ static void unit_text(const bus_wave_t *w, const bus_unit_t *un, char *v, size_t
 /* a unit's row colour: an error in the warning colour, a CAN match (under the trigger in force) in the trigger's */
 static uint16_t unit_colour(const bus_wave_t *w, const bus_unit_t *un, bool fresh, const theme_t *th)
 {
+    if (w->rec[un->first].type == FPGA_BUS_REC_LOST) return th->warning;
     if (w->proto == BUS_PROTO_LIN) {                   /* a frame's fault: sync, PID parity, checksum, a byte's */
         lin_frame_t f;
         lin_frame_of(w, un->first, un->last, &f);
@@ -915,6 +918,7 @@ static uint16_t unit_colour(const bus_wave_t *w, const bus_unit_t *un, bool fres
     }
     if (w->proto != BUS_PROTO_CAN) {                   /* a framing or parity error, a break is not one */
         for (uint8_t i = un->first; i <= un->last; i++) {
+            if (w->rec[i].type != w->rec[un->first].type) continue;   /* the other UART's (bus_units.h) */
             const uint8_t fl = w->rec[i].flags;
             if (((fl >> FPGA_BUS_F_UART_BRK) & 1u) == 0u && fl & ((1u << FPGA_BUS_F_UART_FERR) | (1u << FPGA_BUS_F_UART_PERR)))
                 return th->warning;
@@ -958,11 +962,12 @@ static void page_head(const bus_setup_t *s, const char *decoder, const fpga_bus_
                         wi->mode == BUS_CAPTURE_SINGLE ? (wi->single_done && current ? "single: held" : "single: waiting") :
                         waiting ? "run: waiting" : "run";
     const bool state_ok = wi->mode == BUS_CAPTURE_RUN && !waiting;
-    if (s->match) { can_key_text(s->mid, key, sizeof key); prop_format(P(BUS_MERR), s->merr, m, sizeof m); }
-    snprintf(v, sizeof v, "%s   trig %s%s%s", decoder, s->match ? key : bus_setup_is_can(s) ? "any frame" :
+    const bool can = bus_setup_is_can(s), match = s->match && can;   /* the match is CAN's (bus_setup_match) */
+    if (match) { can_key_text(s->mid, key, sizeof key); prop_format(P(BUS_MERR), s->merr, m, sizeof m); }
+    snprintf(v, sizeof v, "%s   trig %s%s%s", decoder, match ? key : can ? "any frame" :
              (s->line[0] == BUS_LINE_LIN || s->line[1] == BUS_LINE_LIN) ? "break" :
              (s->line[0] == BUS_LINE_SCK || s->line[1] == BUS_LINE_SCK) ? "any word" : "any byte",
-             s->match ? " " : "", s->match ? m : "");
+             match ? " " : "", match ? m : "");
     const uint16_t sw = (uint16_t)(font_string_width(state, &font_small) + TR_STATE_GAP + TR_STATE_PAD);
     lcd_fill_rect(0, row_y(0), BUS_LABEL_X, BUS_ROW_H, th->background);
     row_box(0, BUS_LABEL_X, (uint16_t)(LCD_WIDTH - BUS_LABEL_X - sw), v, th->text_primary, th->background);
@@ -995,7 +1000,8 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
     const int ci = chosen_unit(w, &work->units);
     const int tu = bus_wave_trigger_unit(w, &work->units);
     bus_screen_sel_limits(tu > 0 ? (unsigned)tu : 0u, tu >= 0 ? work->units.n - 1u - (unsigned)tu : 0u);
-    const bus_unit_t *un = ci >= 0 ? &work->units.u[ci] : NULL;
+    const bus_unit_t *un = ci >= 0 && w->rec[work->units.u[ci].first].type != FPGA_BUS_REC_LOST ? &work->units.u[ci]
+                                                                                                    : NULL;   /* a loss: no fields */
     bus_band_t *const bd = &work->band;
     bus_phys_t ph;
     i2c_phys_t ip;

@@ -12,7 +12,9 @@
 #include <stdint.h>
 #include "bus_wave.h"
 
-typedef struct { uint8_t first, last; } bus_unit_t;   /* rec[first..last] */
+/* rec[first..last]; a UART message is those of them of rec[first]'s type (two UARTs' bytes interleave); records the
+ * core dropped (REC_LOST) are a unit of their own, on every bus */
+typedef struct { uint8_t first, last; } bus_unit_t;
 typedef struct {
     uint8_t    n;
     bus_unit_t u[BUS_WAVE_RECS];

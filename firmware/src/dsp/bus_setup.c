@@ -103,10 +103,12 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
         c->proto = (f0 == FAM_UART && f1 == FAM_UART) ? BUS_PROTO_UART2 : BUS_PROTO_UART;
         c->ch = (uint8_t)probe_on(s, BUS_LINE_UART);
         break;
-    case FAM_KLINE:
+    case FAM_KLINE:                                   /* 8N1 (ISO 14230-2), as the core decodes it */
         if (f0 == f1) { *why = "one K-line probe"; return false; }
         c->proto = BUS_PROTO_KLINE;
         c->ch = (uint8_t)probe_on(s, BUS_LINE_KLINE);
+        c->data_bits = BUS_BITS_MAX;
+        c->parity = BUS_PARITY_NONE;
         break;
     case FAM_LIN:                                     /* 8N1 by the standard, whatever bus.parity / bus.bits say */
         if (f0 == f1) { *why = "one LIN probe"; return false; }
@@ -174,11 +176,13 @@ _Static_assert(BUS_MERR_STUFF + FPGA_BUS_F_CAN_ACK == BUS_MERR_ACK, "bus.merr's 
 void bus_setup_match(const bus_setup_t *s, bus_match_t *m)
 {
     memset(m, 0, sizeof *m);
-    /* the trace: the match's frames, or with the match off any record (the newest frame) */
+    /* the trace: the match's frames, or with the match off any record (the newest frame); the match is CAN's, so on
+     * another bus it is off whatever bus.match says (kept for when CAN is back) */
     /* LIN: the break (a framing error to the UART), so each waveform holds a frame from its start */
     const bool lin = s->line[0] == BUS_LINE_LIN || s->line[1] == BUS_LINE_LIN;
-    m->wave_trig = (uint8_t)(1u << (s->match ? FPGA_BUS_WTRIG_CAN_MATCH : lin ? FPGA_BUS_WTRIG_ERR : FPGA_BUS_WTRIG_REC));
-    if (!s->match) { m->err = BUS_MATCH_ERR_NEVER; return; }
+    const bool match = s->match && bus_setup_is_can(s);
+    m->wave_trig = (uint8_t)(1u << (match ? FPGA_BUS_WTRIG_CAN_MATCH : lin ? FPGA_BUS_WTRIG_ERR : FPGA_BUS_WTRIG_REC));
+    if (!match) { m->err = BUS_MATCH_ERR_NEVER; return; }
     m->word = s->mid & CAN_KEY_MAX;
     m->mask = s->mmask & CAN_KEY_MAX;
     for (unsigned i = 0; i < FPGA_BUS_CAN_DATA_MAX; i++) {

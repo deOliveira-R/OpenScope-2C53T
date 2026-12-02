@@ -27,6 +27,7 @@
 #define UART_REC_LAG_B_CLKS  12
 #define UART_FRAME_MAX       11u     /* start, 8 data, parity, stop */
 #define UART_BIT_OFF         2u      /* a bit outside the samples */
+#define UART_FRAME_RUNS_MAX  4u      /* runs a byte takes on the band: start, data, parity, stop */
 
 typedef struct {
     uint8_t  nbits;                   /* the frame's bits: start, data, parity if any, stop */
@@ -65,7 +66,8 @@ typedef struct {
 typedef void (*uart_role_fn)(void *ctx, const bus_wave_t *w, uint8_t i, uart_role_t *out);
 /* Bytes rec[first..last] of w on the band with their roles (role, in order): per byte its start bit, its data in
  * its role's tone and label, its parity bit, its stop bit; a break as one run "break"; the first error (framing,
- * parity, a role's) at its bit; from the first bit the line disagrees with on, the line differs. */
+ * parity, a role's) at its bit; from the first bit the line disagrees with on, the line differs. Bytes not whole in
+ * the samples are not drawn; past BUS_BAND_RUNS the rest are not either (a long burst: the band ends there). */
 void uart_band_roles(const bus_wave_t *w, const uint8_t *lv, uint8_t first, uint8_t last, uart_role_fn role, void *ctx,
                      bus_band_t *out);
 /* Bytes rec[first..last] of w (one converter's, lv its levels) on the band: per byte its start bit, its data with the
