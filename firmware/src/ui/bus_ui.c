@@ -542,10 +542,10 @@ _Static_assert(TR_LIST_ROWS >= 3u, "the frame list has room for three frames");
 
 static uint32_t col_k(uint32_t k0, uint32_t span, uint32_t col) { return k0 + (uint32_t)((uint64_t)col * span / TR_W); }
 
-/* sample position (1/CAN_BITS_Q) -> column; clamped to the trace */
+/* sample position (1/BUS_BAND_Q) -> column; clamped to the trace */
 static int32_t x_of(int32_t q, uint32_t k0, uint32_t span)
 {
-    const int64_t c = ((int64_t)q - (int64_t)k0 * CAN_BITS_Q) * TR_W / ((int64_t)span * CAN_BITS_Q);
+    const int64_t c = ((int64_t)q - (int64_t)k0 * BUS_BAND_Q) * TR_W / ((int64_t)span * BUS_BAND_Q);
     return c < 0 ? 0 : (c > (int64_t)TR_W ? (int32_t)TR_W : (int32_t)c);
 }
 
@@ -607,33 +607,17 @@ static void trace_lines(const bus_wave_t *w, const bus_setup_t *s, uint32_t k0, 
                              c ? th->ch2 : th->ch1, th->background, &font_small, FONT_ALIGN_LEFT);
 }
 
-static uint16_t field_colour(uint8_t field, uint8_t byte, const theme_t *th)
+/* a field's colour by its tone (bus_band.h) */
+static uint16_t band_tone(uint8_t tone, const theme_t *th)
 {
-    switch (field) {
-    case CAN_BITS_SOF:          return th->text_secondary;
-    case FPGA_BUS_CF_ID_A: case FPGA_BUS_CF_ID_B: return th->highlight;
-    case FPGA_BUS_CF_SRR: case FPGA_BUS_CF_IDE: case FPGA_BUS_CF_RTR: case FPGA_BUS_CF_R1: case FPGA_BUS_CF_R0:
-    case FPGA_BUS_CF_DLC:       return th->trigger;
-    case FPGA_BUS_CF_DATA:      return (byte & 1u) ? th->ch2 : th->ch1;
-    case FPGA_BUS_CF_CRC:       return th->text_secondary;
-    default:                    return th->grid_center;    /* delimiters, ACK, EOF */
-    }
-}
-
-/* the run's label, if it has one: the ID, the DLC, a data byte, "CRC", "ACK", "EOF" */
-static void field_label(const can_frame_t *f, uint8_t field, uint8_t byte, char *t, size_t n)
-{
-    t[0] = '\0';
-    switch (field) {
-    case FPGA_BUS_CF_ID_A: if (!f->ide) can_key_text(f->key, t, (unsigned)n); break;
-    case FPGA_BUS_CF_ID_B: can_key_text(f->key, t, (unsigned)n); break;
-    case FPGA_BUS_CF_DLC:  snprintf(t, n, "%u", f->dlc); break;
-    case FPGA_BUS_CF_DATA:                                /* "?": the error flag may have made this byte */
-        snprintf(t, n, f->last_unsure && byte + 1u == f->ndata ? "%02X?" : "%02X", f->data[byte]); break;
-    case FPGA_BUS_CF_CRC:  snprintf(t, n, "CRC"); break;
-    case FPGA_BUS_CF_ACK:  snprintf(t, n, "A"); break;
-    case FPGA_BUS_CF_EOF:  snprintf(t, n, "EOF"); break;
-    default: break;
+    switch (tone) {
+    case BUS_TONE_START:    return th->text_secondary;
+    case BUS_TONE_ID:       return th->highlight;
+    case BUS_TONE_CTRL:     return th->trigger;
+    case BUS_TONE_DATA:     return th->ch1;
+    case BUS_TONE_DATA_ALT: return th->ch2;
+    case BUS_TONE_CHECK:    return th->text_secondary;
+    default:                return th->grid_center;    /* the unit's end */
     }
 }
 
@@ -643,94 +627,70 @@ static void band_fill(int32_t a, int32_t b, uint16_t c)
     if (b > a) lcd_fill_rect((uint16_t)(TR_X0 + a), TR_BAND_Y, (uint16_t)(b - a), TR_BAND_H, c);
 }
 
-static void band(const can_frame_t *f, const can_bits_t *b, const can_place_t *p, uint32_t k0, uint32_t span,
-                 const theme_t *th)
+/* a label centred on [xa, xb) in colour bg, its rows below the text filled too */
+static void band_label(int32_t xa, int32_t xb, const char *t, uint16_t fg, uint16_t bg, uint8_t align)
+{
+    font_draw_string_box((uint16_t)(TR_X0 + xa), TR_BAND_Y, (uint16_t)(xb - xa), t, fg, bg, &font_small, align);
+    lcd_fill_rect((uint16_t)(TR_X0 + xa), (uint16_t)(TR_BAND_Y + font_small.height), (uint16_t)(xb - xa),
+                  (uint16_t)(TR_BAND_H - font_small.height), bg);
+}
+
+/* the unit's error: a line through the traces at its place, its name on the band */
+static void err_mark(const bus_band_t *bd, uint32_t k0, uint32_t span, const theme_t *th)
+{
+    if (bd->err_at < (int32_t)k0 * BUS_BAND_Q) return;          /* left of the view */
+    const int32_t x = x_of(bd->err_at, k0, span);
+    if (x >= (int32_t)TR_W) return;
+    const uint16_t mw = (uint16_t)(x + (int32_t)TR_ERR_MARK_W <= (int32_t)TR_W ? TR_ERR_MARK_W : TR_W - (uint32_t)x);
+    lcd_fill_rect((uint16_t)(TR_X0 + x), TR_TOP, mw, (uint16_t)(TR_BAND_Y - TR_TOP), th->warning);
+    const char *t = bd->err_name ? bd->err_name : "error";
+    const uint16_t tw = (uint16_t)(font_string_width(t, &font_small) + 2u);
+    const uint16_t xl = (uint16_t)(TR_X0 + x + tw <= TR_X0 + TR_W ? TR_X0 + x : TR_X0 + TR_W - tw);
+    font_draw_string_box(xl, TR_BAND_Y, tw, t, th->background, th->warning, &font_small, FONT_ALIGN_CENTER);
+}
+
+static void band_paint(const bus_band_t *bd, uint32_t k0, uint32_t span, const theme_t *th)
 {
     /* painted left to right over what was there (nothing blanked first: the band does not flash at each waveform) */
-    const uint8_t known = p->first_bad;                       /* bits the line agreed with, up to the first it did not */
     int32_t done = 0;                                         /* columns painted so far */
-    uint8_t i = 0;
-    while (i < known) {
-        uint8_t j = i + 1u;
-        while (j < known && b->b[j].field == b->b[i].field && b->b[j].byte == b->b[i].byte) j++;
-        const int32_t xa = x_of(p->start[i], k0, span), xb = x_of(j < b->n ? p->start[j] : p->end, k0, span);
-        if (xb > xa && xa >= done) {
-            const uint16_t bg = field_colour(b->b[i].field, b->b[i].byte, th);
-            band_fill(done, xa, th->background);
-            char t[12];
-            field_label(f, b->b[i].field, b->b[i].byte, t, sizeof t);
-            if (t[0] && font_string_width(t, &font_small) + 2u <= (uint32_t)(xb - xa)) {   /* the run with its label */
-                font_draw_string_box((uint16_t)(TR_X0 + xa), TR_BAND_Y, (uint16_t)(xb - xa - 1), t, th->background, bg,
-                                     &font_small, FONT_ALIGN_CENTER);
-                lcd_fill_rect((uint16_t)(TR_X0 + xa), (uint16_t)(TR_BAND_Y + font_small.height), (uint16_t)(xb - xa - 1),
-                              (uint16_t)(TR_BAND_H - font_small.height), bg);
-            } else {
-                band_fill(xa, xb - 1, bg);
-            }
-            band_fill(xb - 1, xb, th->background);            /* a column between two runs */
-            done = xb;
-        }
-        i = j;
+    for (uint8_t i = 0; i < bd->n; i++) {
+        const bus_run_t *r = &bd->run[i];
+        const int32_t xa = x_of(r->a, k0, span), xb = x_of(r->b, k0, span);
+        if (xb <= xa || xa < done) continue;
+        const uint16_t bg = band_tone(r->tone, th);
+        band_fill(done, xa, th->background);
+        if (r->label[0] && font_string_width(r->label, &font_small) + 2u <= (uint32_t)(xb - xa))   /* with its label */
+            band_label(xa, xb - 1, r->label, th->background, bg, FONT_ALIGN_CENTER);
+        else
+            band_fill(xa, xb - 1, bg);
+        band_fill(xb - 1, xb, th->background);                /* a column between two runs */
+        done = xb;
     }
-    if (f->ide) {                                              /* an extended ID: its label over ID_A .. ID_B */
-        int a = -1, e = -1;
-        for (uint8_t k = 0; k < known; k++) {
-            if (b->b[k].field == FPGA_BUS_CF_ID_A && a < 0) a = k;
-            if (b->b[k].field == FPGA_BUS_CF_ID_B) e = k + 1;
-        }
-        char t[12];
-        can_key_text(f->key, t, sizeof t);
-        if (a >= 0 && e > a) {
-            const int32_t xa = x_of(p->start[a], k0, span), xb = x_of(e < b->n ? p->start[e] : p->end, k0, span);
-            const uint16_t tw = font_string_width(t, &font_small);
-            if (tw + 2u <= (uint32_t)(xb - xa)) {
-                const uint16_t xc = (uint16_t)(TR_X0 + (xa + xb) / 2);
-                lcd_fill_rect((uint16_t)(xc - tw / 2u - 1u), TR_BAND_Y, (uint16_t)(tw + 2u), TR_BAND_H, th->highlight);
-                font_draw_string_center(xc, TR_BAND_Y, t, th->background, th->highlight, &font_small);
-            }
+    if (bd->over) {                                           /* a label over several runs */
+        const int32_t xa = x_of(bd->over_a, k0, span), xb = x_of(bd->over_b, k0, span);
+        const uint16_t tw = font_string_width(bd->over_label, &font_small);
+        const uint16_t c = band_tone(bd->over_tone, th);
+        if (tw + 2u <= (uint32_t)(xb - xa)) {
+            const uint16_t xc = (uint16_t)(TR_X0 + (xa + xb) / 2);
+            lcd_fill_rect((uint16_t)(xc - tw / 2u - 1u), TR_BAND_Y, (uint16_t)(tw + 2u), TR_BAND_H, c);
+            font_draw_string_center(xc, TR_BAND_Y, bd->over_label, th->background, c, &font_small);
         }
     }
-    for (uint8_t s = 0; s < known; s++)                        /* stuff bits: a notch where each sits */
-        if (b->b[s].stuff) {
-            const int32_t x = x_of(p->start[s], k0, span);
-            if (x < (int32_t)TR_W) lcd_fill_rect((uint16_t)(TR_X0 + x), TR_BAND_Y, 1, TR_NOTCH_H, th->background);
-        }
-    if (known < b->n) {                                        /* from here the line is not what the record says */
-        const int32_t xa = x_of(p->start[known], k0, span), xb = x_of(p->end, k0, span);
+    for (uint8_t s = 0; s < bd->notches; s++) {               /* notches (CAN: stuff bits) */
+        const int32_t x = x_of(bd->notch[s], k0, span);
+        if (x < (int32_t)TR_W) lcd_fill_rect((uint16_t)(TR_X0 + x), TR_BAND_Y, 1, TR_NOTCH_H, th->background);
+    }
+    if (bd->differs) {                                        /* from here the line is not what the record says */
+        const int32_t xa = x_of(bd->differs_a, k0, span), xb = x_of(bd->end, k0, span);
         if (xb > xa && xa >= done) {
             band_fill(done, xa, th->background);
-            font_draw_string_box((uint16_t)(TR_X0 + xa), TR_BAND_Y, (uint16_t)(xb - xa), "line differs", th->background,
-                                 th->warning, &font_small, FONT_ALIGN_LEFT);
-            lcd_fill_rect((uint16_t)(TR_X0 + xa), (uint16_t)(TR_BAND_Y + font_small.height), (uint16_t)(xb - xa),
-                          (uint16_t)(TR_BAND_H - font_small.height), th->warning);
+            band_label(xa, xb, "line differs", th->background, th->warning, FONT_ALIGN_LEFT);
             done = xb;
         }
         lcd_fill_rect((uint16_t)(TR_X0 + xa), TR_TOP, 1, (uint16_t)(TR_BAND_Y - TR_TOP), th->warning);
     }
     band_fill(done, (int32_t)TR_W, th->background);
-}
-
-static const char *err_name(uint8_t kind)
-{
-    switch (kind) {
-    case FPGA_BUS_F_CAN_STUFF: return "stuff";
-    case FPGA_BUS_F_CAN_CRC:   return "CRC";
-    case FPGA_BUS_F_CAN_FORM:  return "form";
-    default:                   return "no ACK";
-    }
-}
-
-static void err_mark(can_err_mark_t em, uint32_t k0, uint32_t span, const theme_t *th)
-{
-    if (em.at < (int32_t)k0 * CAN_BITS_Q) return;          /* left of the view */
-    const int32_t x = x_of(em.at, k0, span);
-    if (x >= (int32_t)TR_W) return;
-    const uint16_t mw = (uint16_t)(x + (int32_t)TR_ERR_MARK_W <= (int32_t)TR_W ? TR_ERR_MARK_W : TR_W - (uint32_t)x);
-    lcd_fill_rect((uint16_t)(TR_X0 + x), TR_TOP, mw, (uint16_t)(TR_BAND_Y - TR_TOP), th->warning);
-    const char *t = err_name(em.kind);
-    const uint16_t tw = (uint16_t)(font_string_width(t, &font_small) + 2u);
-    const uint16_t xl = (uint16_t)(TR_X0 + x + tw <= TR_X0 + TR_W ? TR_X0 + x : TR_X0 + TR_W - tw);
-    font_draw_string_box(xl, TR_BAND_Y, tw, t, th->background, th->warning, &font_small, FONT_ALIGN_CENTER);
+    if (bd->err) err_mark(bd, k0, span, th);
 }
 
 /* volts of a code (x CAN_PHYS_CODE_Q) on probe c: the scope's calibration for the range Bus holds it on, 0 V where
@@ -834,23 +794,32 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
     line(TR_PHYS_ROW + 1u, v, th->text_primary, th);
 }
 
-/* the frame to place: the trigger's (the last CAN frame that starts before the trigger's sample), moved by LEFT/RIGHT */
-static int chosen_frame(const bus_wave_t *w)
+/* the unit to place: the trigger's (the last that starts before the trigger's sample), moved by LEFT/RIGHT */
+static int chosen_unit(const bus_wave_t *w, const bus_units_t *us)
 {
-    int first = -1, last = -1;
-    for (int i = 0; i < (int)w->nrec; i++) {
-        if (w->rec[i].type != FPGA_BUS_REC_CAN) continue;
-        if (first < 0) first = i;
-        last = i;
-    }
-    int at = bus_wave_trigger_frame(w), d = bus_screen_sel_delta();
+    const int at = bus_wave_trigger_unit(w, us);
     if (at < 0) return -1;
-    while (d > 0 && at < last)  { at++; if (w->rec[at].type == FPGA_BUS_REC_CAN) d--; }
-    while (d < 0 && at > first) { at--; if (w->rec[at].type == FPGA_BUS_REC_CAN) d++; }
-    return at;
+    int c = at + bus_screen_sel_delta();
+    if (c < 0) c = 0;
+    if (c >= (int)us->n) c = (int)us->n - 1;
+    return c;
 }
 
-static void frame_list(const bus_wave_t *w, int chosen, bool fresh, const theme_t *th)
+/* a unit's row text after its time: its family's words (CAN: the frame) */
+static void unit_text(const bus_wave_t *w, const bus_unit_t *un, char *v, size_t n)
+{
+    record_text(&w->rec[un->first], v, n);
+}
+
+/* a unit's row colour: an error in the warning colour, a CAN match (under the trigger in force) in the trigger's */
+static uint16_t unit_colour(const bus_wave_t *w, const bus_unit_t *un, bool fresh, const theme_t *th)
+{
+    can_frame_t f;
+    const bool can = can_frame_from_rec(&w->rec[un->first], &f);
+    return (can && f.errs) ? th->warning : (can && f.matched && fresh ? th->trigger : th->text_primary);
+}
+
+static void unit_list(const bus_wave_t *w, const bus_units_t *us, int chosen, bool fresh, const theme_t *th)
 {
     const unsigned row0 = TR_LIST_ROW;
     const int64_t t_trig = bus_wave_time(w, (int32_t)w->pre);
@@ -859,18 +828,14 @@ static void frame_list(const bus_wave_t *w, int chosen, bool fresh, const theme_
     for (unsigned r = 0; r < TR_LIST_ROWS; r++) {
         const int i = top + (int)r;
         const uint16_t bg = (i == chosen) ? th->menu_selected_bg : th->background;
-        if (i >= (int)w->nrec) { row_text(row0 + r, "", th->text_primary, bg); continue; }
-        const bus_rec_t *rec = &w->rec[i];
+        if (i >= (int)us->n) { row_text(row0 + r, "", th->text_primary, bg); continue; }
+        const bus_unit_t *un = &us->u[i];
         char v[80];
-        const int64_t dt_ns = (rec->ts_ext - t_trig) * (int64_t)NS_PER_S / FPGA_BUS_CLK_HZ;
+        const int64_t dt_ns = (w->rec[un->first].ts_ext - t_trig) * (int64_t)NS_PER_S / FPGA_BUS_CLK_HZ;
         int k = snprintf(v, sizeof v, "%+5ld.%ld us ", (long)(dt_ns / (int64_t)NS_PER_US),
                          (long)(((dt_ns < 0 ? -dt_ns : dt_ns) / 100) % 10));
-        record_text(rec, v + k, sizeof v - (size_t)k);
-        can_frame_t f;
-        const bool can = can_frame_from_rec(rec, &f);
-        /* the trigger's colour only under the trigger in force (an older waveform's matches were another's) */
-        const uint16_t fg = (can && f.errs) ? th->warning : (can && f.matched && fresh ? th->trigger : th->text_primary);
-        row_text(row0 + r, v, fg, bg);
+        unit_text(w, un, v + k, sizeof v - (size_t)k);
+        row_text(row0 + r, v, unit_colour(w, un, fresh, th), bg);
     }
 }
 
@@ -917,25 +882,30 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         return;
     }
     bus_wave_dec_levels(w, work->lv);
-    const int ci = chosen_frame(w);
+    bus_wave_units(w, &work->units);
+    const int ci = chosen_unit(w, &work->units);
+    const int tu = bus_wave_trigger_unit(w, &work->units);
+    bus_screen_sel_limits(tu > 0 ? (unsigned)tu : 0u, tu >= 0 ? work->units.n - 1u - (unsigned)tu : 0u);
+    bus_band_t *const bd = &work->band;
     can_frame_t f;
-    const bool placed = ci >= 0 && can_bits_on_wave(w, work->lv, &w->rec[ci], w->rate, &f, &work->bits, &work->place);
-    uint32_t k0 = 0, span = BUS_WAVE_N;                     /* the whole waveform, or the frame and some line */
+    bool placed = false;
+    if (ci >= 0 && can_bits_on_wave(w, work->lv, &w->rec[work->units.u[ci].first], w->rate, &f, &work->bits, &work->place)) {
+        const can_err_mark_t em = can_bits_error(&f, &work->bits, &work->place, work->lv, BUS_WAVE_N,
+                                                 can_bits_bit_q(w, w->rate));
+        can_bits_band(&f, &work->bits, &work->place, &em, bd);
+        placed = bd->n > 0u || bd->differs;
+    }
+    uint32_t k0 = 0, span = BUS_WAVE_N;                     /* the whole waveform, or the unit and some line */
     if (placed) {
-        const int32_t margin = TR_MARGIN_BITS * (work->place.n ? (work->place.end - work->place.start[0]) / work->place.n : 0);
-        int32_t a = (work->place.start[0] - margin) / CAN_BITS_Q, e = (work->place.end + margin) / CAN_BITS_Q + 1;
+        const int32_t margin = TR_MARGIN_BITS * bd->bit;
+        int32_t a = (bd->start - margin) / BUS_BAND_Q, e = (bd->end + margin) / BUS_BAND_Q + 1;
         if (a < 0) a = 0;
         if (e > (int32_t)BUS_WAVE_N) e = (int32_t)BUS_WAVE_N;
         if (e - a >= 2) { k0 = (uint32_t)a; span = (uint32_t)(e - a); }
     }
     trace_lines(w, s, k0, span, th);
-    if (placed) band(&f, &work->bits, &work->place, k0, span, th);
+    if (placed) band_paint(bd, k0, span, th);
     else band_fill(0, (int32_t)TR_W, th->background);
-    if (placed) {                                         /* the error at its bit: a line through the traces, its kind */
-        const can_err_mark_t em = can_bits_error(&f, &work->bits, &work->place, work->lv, BUS_WAVE_N,
-                                                 can_bits_bit_q(w, w->rate));
-        if (em.any) err_mark(em, k0, span, th);
-    }
     if (placed) {
         can_phys_t ph;
         can_phys_measure(w, &work->bits, &work->place, &ph);
@@ -948,7 +918,7 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
                   th->text_secondary, th);
         row_text(TR_PHYS_ROW + 1u, "", th->text_primary, th->background);
     }
-    frame_list(w, ci, w->trig_gen == wi.trig_gen, th);
+    unit_list(w, &work->units, ci, w->trig_gen == wi.trig_gen, th);
     fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
 }
 

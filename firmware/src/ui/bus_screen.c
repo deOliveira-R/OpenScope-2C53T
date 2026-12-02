@@ -16,10 +16,10 @@
 
 #define BUS_SCREEN_MIN_FRAMES  5u    /* at most one repaint per 250 ms (50 ms display ticks): counts stay readable */
 
-/* ── the frame the trace shows: the input task moves it, the display task reads it ─────────────────────────────── */
+/* ── the unit the trace shows: the input task moves it, the display task reads it ──────────────────────────────── */
 
-/* LEFT / RIGHT: frames from the trigger's frame, kept from one waveform to the next (running, the same frame of
- * the pattern stays on the band). Written by the input task only; the page clamps it to the frames there are. */
+/* LEFT / RIGHT: units (a CAN frame, ...) from the trigger's, kept from one waveform to the next (running, the same
+ * unit of the pattern stays on the band). Written by the input task only; the page clamps it to the units there are. */
 static volatile int8_t sel_delta;
 
 int bus_screen_sel_delta(void) { return sel_delta; }
@@ -37,13 +37,20 @@ static void edge_step(int dir)
     edge_sel = (uint8_t)e;
 }
 
+/* the units the trace last showed either side of its trigger's (bus_ui.c sets them as it paints) */
+static volatile uint8_t sel_before, sel_after;
+
+void bus_screen_sel_limits(unsigned before, unsigned after)
+{
+    sel_before = (uint8_t)before;
+    sel_after = (uint8_t)after;
+}
+
 static void sel_step(int dir)
 {
-    fpga_bus_wave_info_t in;
-    fpga_bus_wave_info(&in);
-    int d = sel_delta + dir;                    /* within the frames the newest waveform has */
-    if (d < -(int)in.can_before) d = -(int)in.can_before;
-    if (d > (int)in.can_after) d = (int)in.can_after;
+    int d = sel_delta + dir;                    /* within the units the waveform on the screen has */
+    if (d < -(int)sel_before) d = -(int)sel_before;
+    if (d > (int)sel_after) d = (int)sel_after;
     sel_delta = (int8_t)d;
 }
 

@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include "can_catalog.h"
 #include "bus_wave.h"
+#include "bus_band.h"
 
 /* the longest frame: extended, 8 bytes: SOF..CRC 118 bits, at most 29 stuff bits, then 10 fixed bits */
 #define CAN_BITS_MAX        160u
@@ -107,5 +108,12 @@ void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_
 int32_t can_bits_bit_q(const bus_wave_t *w, uint32_t rate);
 bool can_bits_on_wave(const bus_wave_t *w, const uint8_t *lv, const bus_rec_t *r, uint32_t rate, can_frame_t *f,
                       can_bits_t *b, can_place_t *p);
+
+/* A placed frame on the trace's band (bus_band.h): a run per field (a data byte each) up to the first bit the line
+ * disagrees with, labelled with the ID, the DLC, each byte ("?" after a byte the error flag may have made), "CRC",
+ * "A", "EOF"; a notch at each stuff bit; an extended ID's label over both its parts; from the first disagreement on,
+ * the line differs; em (may be NULL or not any): the error at its bit, by its kind. */
+void can_bits_band(const can_frame_t *f, const can_bits_t *b, const can_place_t *p, const can_err_mark_t *em,
+                   bus_band_t *out);
 
 #endif

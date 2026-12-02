@@ -142,6 +142,37 @@ static void placed(void)
     CHECK(p.bad == 0u && p.seen[0] == CAN_BIT_OFF);
 }
 
+/* A placed frame's band (bus_band.h): runs in order and touching from the SOF to the end, one per field and data
+ * byte, the ID's label, every byte's, a notch per stuff bit; an extended ID's label over both its parts. */
+static void band_check(const can_frame_t *f, const can_bits_t *b, const can_place_t *p)
+{
+    static bus_band_t bd;
+    can_bits_band(f, b, p, NULL, &bd);
+    CHECK(bd.n > 0u && bd.start == p->start[0] && bd.end == p->end && bd.bit > 0 && !bd.differs && !bd.err);
+    CHECK(bd.run[0].a == p->start[0] && bd.run[0].tone == BUS_TONE_START && bd.run[bd.n - 1u].b == p->end);
+    unsigned data = 0, stuff = 0;
+    char key[BUS_BAND_LABEL], t[BUS_BAND_LABEL];
+    can_key_text(f->key, key, sizeof key);
+    bool id_label = false;
+    for (uint8_t i = 0; i < bd.n; i++) {
+        CHECK(bd.run[i].b > bd.run[i].a);
+        if (i + 1u < bd.n) CHECK(bd.run[i].b == bd.run[i + 1u].a);
+        if (bd.run[i].tone == BUS_TONE_DATA || bd.run[i].tone == BUS_TONE_DATA_ALT) {
+            snprintf(t, sizeof t, "%02X", f->data[data]);
+            CHECK(strcmp(bd.run[i].label, t) == 0 && bd.run[i].tone == ((data & 1u) ? BUS_TONE_DATA_ALT : BUS_TONE_DATA));
+            data++;
+        }
+        if (bd.run[i].tone == BUS_TONE_ID && strcmp(bd.run[i].label, key) == 0) id_label = true;
+    }
+    for (uint8_t i = 0; i < b->n; i++) stuff += b->b[i].stuff;
+    CHECK(data == f->ndata && bd.notches == stuff);
+    CHECK(f->ide ? (bd.over && strcmp(bd.over_label, key) == 0) : (id_label && !bd.over));
+    /* an error mark comes through by its kind */
+    const can_err_mark_t em = { true, FPGA_BUS_F_CAN_ACK, p->end };
+    can_bits_band(f, b, p, &em, &bd);
+    CHECK(bd.err && bd.err_at == p->end && strcmp(bd.err_name, "no ACK") == 0);
+}
+
 /* the waveform from the unit: both frames' bits read as the line has them, the SOF on the edge, and the frames' fields
  * where the line shows them (0x123's data byte 0 = A2, the counter then) */
 static void unit_wave(void)
@@ -173,6 +204,7 @@ static void unit_wave(void)
         CHECK(p.seen[b.n - 1] != CAN_BIT_OFF);                                   /* ... the whole frame in the window */
         CHECK(p.resyncs > 0u);
         if (i == 0) CHECK(f.key == 0x123u && f.data[0] == 0xA2u && f.ndata == 8u);
+        band_check(&f, &b, &p);
         /* the line under it: CAN-L recessive ~185, dominant ~152; CAN-H recessive ~185, dominant ~200; the bit time
          * 500 kbit/s at 512 ns a sample (3.906) within half a percent; the edges within a sample */
         can_phys_t ph;

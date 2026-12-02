@@ -64,6 +64,7 @@ static uint8_t dec_ch, fe_inv;                /* the decoder's converter and the
 static bool dec_diff, dec_diff_h_b;           /* the decoder on CAN-H minus CAN-L (a core with FPGA_CAN_CAP2_DIFF) */
 static uint8_t dec_dth_lo, dec_dth_hi;
 static uint32_t dec_rate;                     /* ... its bit/s */
+static uint8_t dec_proto;                     /* ... its bus (bus_proto_t) */
 static volatile uint32_t trig_gen;            /* moves when what triggers the waveform changes (match, decoder, mode) */
 
 /* ---- the newest record: the acquisition task writes, any task reads (seq odd while it is being written) */
@@ -103,6 +104,7 @@ static bool req_wave_cfg;
 static uint8_t req_wave_sh, req_dec_ch, req_fe_inv;
 static uint16_t req_wave_pre;
 static uint32_t req_dec_rate;
+static uint8_t req_dec_proto;
 static bus_regw_t req_diff_regs[BUS_CFG_DIFF_REGS_MAX];
 static unsigned req_diff_n;
 static bool req_diff, req_diff_h_b;
@@ -320,6 +322,7 @@ static void wave_meta(bus_wave_t *w, uint32_t wts)
     w->dec_ch = dec_ch;
     w->diff = dec_diff; w->diff_h_b = dec_diff_h_b; w->dth_lo = dec_dth_lo; w->dth_hi = dec_dth_hi;
     w->rate = dec_rate;
+    w->proto = dec_proto;
     w->trig_gen = trig_gen;
     w->deep = false;
     /* the records whose SOF is within one window before the first sample (a frame that began off the left edge)
@@ -333,10 +336,6 @@ static void wave_meta(bus_wave_t *w, uint32_t wts)
     }
     w->nrec = (uint8_t)np;
     for (uint32_t j = 0; j < np; j++) w->rec[j] = hist[pick[np - 1u - j]];
-    w->can_before = w->can_after = 0;
-    const int tf = bus_wave_trigger_frame(w);
-    for (int j = 0; tf >= 0 && j < (int)w->nrec; j++)
-        if (w->rec[j].type == FPGA_BUS_REC_CAN && j != tf) { if (j < tf) w->can_before++; else w->can_after++; }
 }
 
 /* Buffer wi published; the trigger then rests (run: until FPGA_BUS_WAVE_REST_MS have passed; single: for good). */
@@ -725,7 +724,7 @@ void fpga_bus_service(void)
     case REQ_APPLY:
         memcpy(cfg_regs, req_regs, sizeof cfg_regs); cfg_n = req_n;
         memcpy(th_lo, req_th_lo, sizeof th_lo); memcpy(th_hi, req_th_hi, sizeof th_hi);
-        wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; wave_pre = req_wave_pre; dec_ch = req_dec_ch; fe_inv = req_fe_inv; dec_rate = req_dec_rate;
+        wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; wave_pre = req_wave_pre; dec_ch = req_dec_ch; fe_inv = req_fe_inv; dec_rate = req_dec_rate; dec_proto = req_dec_proto;
         memcpy(diff_regs, req_diff_regs, sizeof diff_regs); diff_n = req_diff_n;
         dec_diff = req_diff && (caps2 & FPGA_CAN_CAP2_DIFF) != 0u;
         dec_diff_h_b = req_diff_h_b; dec_dth_lo = req_dth_lo; dec_dth_hi = req_dth_hi;
@@ -742,7 +741,7 @@ void fpga_bus_service(void)
         cat_begin(); can_catalog_clear(&req_pool->catalog); cat_end();
         ring_load = fboot.core_loads; ring = req_pool->ring; cat = &req_pool->catalog;
         wave_pub = -1; wave_count = 0; hist_n = hist_head = 0;
-        hist = req_pool->hist; wview = req_pool->view; wbuf = req_pool->wave;
+        hist = req_pool->hist; wview = &req_pool->view; wbuf = req_pool->wave;
         (void)ring_reset(ring_want);
         req_ok = true; req = REQ_NONE; break;
     case REQ_DETACH:                           /* fpga_bus_detach saw the reader out and keeps it out */
@@ -906,7 +905,7 @@ bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t lo[2], const uint8_t
     if (!claim(why)) return false;
     req_n = bus_cfg_regs(cfg, req_regs, why);
     if (req_n == 0u) { release(); return false; }
-    req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_wave_pre = cfg->wave_pre; req_dec_ch = cfg->ch; req_dec_rate = cfg->rate;
+    req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_wave_pre = cfg->wave_pre; req_dec_ch = cfg->ch; req_dec_rate = cfg->rate; req_dec_proto = (uint8_t)cfg->proto;
     req_diff_n = bus_cfg_diff_regs(cfg, req_diff_regs);
     req_diff = cfg->diff; req_diff_h_b = cfg->diff_h_b; req_dth_lo = cfg->dth_lo; req_dth_hi = cfg->dth_hi;
     req_fe_inv = cfg->inv ? (uint8_t)(1u << cfg->ch) : 0u;
@@ -1099,7 +1098,7 @@ const bus_wave_t *fpga_bus_wave_hold(unsigned reader, bus_view_t **work)
     if (!ring_closing && b && wave_pub >= 0 && ring_load == fboot.core_loads) {
         wave_held[reader] = wave_pub;
         w = &b[wave_pub];
-        if (work) *work = &wview[reader];
+        if (work && reader == FPGA_BUS_WAVE_READER_DISPLAY) *work = wview;
     }
     taskEXIT_CRITICAL();
     return w;
@@ -1117,8 +1116,6 @@ void fpga_bus_wave_info(fpga_bus_wave_info_t *out)
     out->age_ms = wave_count ? (uint32_t)((xTaskGetTickCount() - wave_t_take) * portTICK_PERIOD_MS) : 0u;
     const int8_t pub = wave_pub;
     bus_wave_t *const b = wbuf;
-    out->can_before = (b && pub >= 0) ? b[pub].can_before : 0u;
-    out->can_after  = (b && pub >= 0) ? b[pub].can_after : 0u;
     out->on = wbuf != NULL && wave_cfg && st.running && (caps & FPGA_BUS_CAP_WAVE) != 0u;
     out->mode = wave_mode;
     out->waiting = out->on && wave_armed;

@@ -7,6 +7,7 @@
 
 /* the differential line's SOF comes later by the difference's register (can_pkg.sv) and its glitch filter */
 #define CAN_SOF_TS_DIFF_EXTRA_CLKS ((int)FPGA_CAN_CAN_DIFF_LAT_CLKS + (int)BUS_CAN_DIFF_GLITCH_CLKS)
+#include <stdio.h>
 #include <string.h>
 
 typedef struct {
@@ -224,4 +225,82 @@ void can_bits_place(const uint8_t *lv, uint32_t n, int32_t sof, int32_t bit, con
         pos = next;
     }
     out->end = pos;
+}
+
+/* ── the band (bus_band.h) ── */
+
+_Static_assert(BUS_BAND_Q == CAN_BITS_Q, "the band's places are the bits' places");
+
+static uint8_t field_tone(uint8_t field, uint8_t byte)
+{
+    switch (field) {
+    case CAN_BITS_SOF:          return BUS_TONE_START;
+    case FPGA_BUS_CF_ID_A: case FPGA_BUS_CF_ID_B: return BUS_TONE_ID;
+    case FPGA_BUS_CF_SRR: case FPGA_BUS_CF_IDE: case FPGA_BUS_CF_RTR: case FPGA_BUS_CF_R1: case FPGA_BUS_CF_R0:
+    case FPGA_BUS_CF_DLC:       return BUS_TONE_CTRL;
+    case FPGA_BUS_CF_DATA:      return (byte & 1u) ? BUS_TONE_DATA_ALT : BUS_TONE_DATA;
+    case FPGA_BUS_CF_CRC:       return BUS_TONE_CHECK;
+    default:                    return BUS_TONE_END;    /* delimiters, ACK, EOF */
+    }
+}
+
+static void field_label(const can_frame_t *f, uint8_t field, uint8_t byte, char *t, size_t n)
+{
+    t[0] = '\0';
+    switch (field) {
+    case FPGA_BUS_CF_ID_A: if (!f->ide) can_key_text(f->key, t, (unsigned)n); break;
+    case FPGA_BUS_CF_ID_B: can_key_text(f->key, t, (unsigned)n); break;
+    case FPGA_BUS_CF_DLC:  snprintf(t, n, "%u", f->dlc); break;
+    case FPGA_BUS_CF_DATA: snprintf(t, n, f->last_unsure && byte + 1u == f->ndata ? "%02X?" : "%02X", f->data[byte]); break;
+    case FPGA_BUS_CF_CRC:  snprintf(t, n, "CRC"); break;
+    case FPGA_BUS_CF_ACK:  snprintf(t, n, "A"); break;
+    case FPGA_BUS_CF_EOF:  snprintf(t, n, "EOF"); break;
+    default: break;
+    }
+}
+
+static const char *err_name(uint8_t kind)
+{
+    switch (kind) {
+    case FPGA_BUS_F_CAN_STUFF: return "stuff";
+    case FPGA_BUS_F_CAN_CRC:   return "CRC";
+    case FPGA_BUS_F_CAN_FORM:  return "form";
+    default:                   return "no ACK";
+    }
+}
+
+void can_bits_band(const can_frame_t *f, const can_bits_t *b, const can_place_t *p, const can_err_mark_t *em,
+                   bus_band_t *out)
+{
+    bus_band_clear(out);
+    if (p->n == 0u) return;
+    out->start = p->start[0];
+    out->end = p->end;
+    out->bit = (p->end - p->start[0]) / p->n;
+    const uint8_t known = p->first_bad;                       /* bits the line agreed with, up to the first it did not */
+    char t[BUS_BAND_LABEL];
+    for (uint8_t i = 0; i < known;) {
+        uint8_t j = i + 1u;
+        while (j < known && b->b[j].field == b->b[i].field && b->b[j].byte == b->b[i].byte) j++;
+        field_label(f, b->b[i].field, b->b[i].byte, t, sizeof t);
+        (void)bus_band_run(out, p->start[i], j < b->n ? p->start[j] : p->end, field_tone(b->b[i].field, b->b[i].byte), t);
+        i = j;
+    }
+    if (f->ide) {                                              /* an extended ID: its label over ID_A .. ID_B */
+        int a = -1, e = -1;
+        for (uint8_t k = 0; k < known; k++) {
+            if (b->b[k].field == FPGA_BUS_CF_ID_A && a < 0) a = k;
+            if (b->b[k].field == FPGA_BUS_CF_ID_B) e = k + 1;
+        }
+        if (a >= 0 && e > a) {
+            out->over = true;
+            out->over_a = p->start[a];
+            out->over_b = e < b->n ? p->start[e] : p->end;
+            out->over_tone = BUS_TONE_ID;
+            can_key_text(f->key, out->over_label, sizeof out->over_label);
+        }
+    }
+    for (uint8_t s = 0; s < known; s++) if (b->b[s].stuff) (void)bus_band_notch(out, p->start[s]);
+    if (known < b->n) { out->differs = true; out->differs_a = p->start[known]; }
+    if (em && em->any) { out->err = true; out->err_at = em->at; out->err_name = err_name(em->kind); }
 }

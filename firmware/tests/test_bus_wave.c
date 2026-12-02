@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "bus_wave.h"
+#include "bus_cfg.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -52,10 +53,33 @@ static void levels(void)
     CHECK(lv[0] == 0);
 }
 
+/* CAN units: a frame a record, other records not units; the trigger's is the last that starts by the trigger's sample */
+static void units(void)
+{
+    memset(&w, 0, sizeof w);
+    w.t_last = 1000000; w.sh = 2; w.pre = 512; w.proto = BUS_PROTO_CAN;
+    const int64_t t_pre = bus_wave_time(&w, 512);
+    const uint8_t types[5] = { FPGA_BUS_REC_CAN, FPGA_BUS_REC_UART_A, FPGA_BUS_REC_CAN, FPGA_BUS_REC_CAN, FPGA_BUS_REC_CAN };
+    const int64_t ts[5] = { t_pre - 4000, t_pre - 3000, t_pre - 100, t_pre, t_pre + 1 };
+    for (unsigned i = 0; i < 5u; i++) { w.rec[i].type = types[i]; w.rec[i].ts_ext = ts[i]; }
+    w.nrec = 5;
+    bus_units_t u;
+    bus_wave_units(&w, &u);
+    CHECK(u.n == 4u && u.u[0].first == 0u && u.u[1].first == 2u && u.u[3].first == 4u && u.u[3].last == 4u);
+    CHECK(bus_wave_trigger_unit(&w, &u) == 2);                  /* at the trigger's sample: that one */
+    for (unsigned i = 0; i < 5u; i++) w.rec[i].ts_ext = t_pre + 1000 + i;
+    bus_wave_units(&w, &u);
+    CHECK(bus_wave_trigger_unit(&w, &u) == 0);                  /* none by then: the first */
+    w.nrec = 0;
+    bus_wave_units(&w, &u);
+    CHECK(u.n == 0u && bus_wave_trigger_unit(&w, &u) == -1);
+}
+
 int main(void)
 {
     index_time();
     levels();
+    units();
     if (fails) { printf("test_bus_wave: %d FAILED\n", fails); return 1; }
     printf("test_bus_wave: all passed\n");
     return 0;

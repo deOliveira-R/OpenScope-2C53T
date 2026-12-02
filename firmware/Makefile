@@ -103,6 +103,7 @@ C_SOURCES += src/dsp/bus_wave.c
 C_SOURCES += src/dsp/can_deep.c
 C_SOURCES += src/dsp/can_edge.c
 C_SOURCES += src/dsp/can_bits.c
+C_SOURCES += src/dsp/bus_band.c
 C_SOURCES += src/dsp/can_dbc.c
 C_SOURCES += src/ui/bus_auto.c
 C_SOURCES += src/ui/bus_trig_screen.c
@@ -1762,13 +1763,13 @@ $(BUILD_DIR)/test_bus_wave: tests/test_bus_wave.c src/dsp/bus_wave.c src/dsp/bus
 # A CAN frame's bits rebuilt from its record and placed on the line (dsp/can_bits.c), against the bus core bench's
 # own CAN builders (tests/can_bits_fixture.h, made by fpga/bus/bench/c_bits_fixture.py), and on a waveform from the
 # unit (tests/bus_wave_unit_fixture.h).
-$(BUILD_DIR)/test_can_bits: tests/test_can_bits.c tests/can_bits_fixture.h tests/bus_wave_unit_fixture.h src/dsp/can_bits.c src/dsp/can_bits.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/can_catalog.c src/dsp/bus_wave.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+$(BUILD_DIR)/test_can_bits: tests/test_can_bits.c tests/can_bits_fixture.h tests/bus_wave_unit_fixture.h src/dsp/can_bits.c src/dsp/can_bits.h src/dsp/bus_band.c src/dsp/bus_band.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/bus_band.c src/dsp/can_catalog.c src/dsp/bus_wave.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
 
 # ... and on the bus core's own records of CAN frames that broke (tests/can_err_fixture.h, made by
 # fpga/bus/bench/c_err_fixture.py): the bits agree up to the break, the error marked at its bit.
-$(BUILD_DIR)/test_can_err: tests/test_can_err.c tests/can_err_fixture.h src/dsp/can_bits.c src/dsp/can_bits.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/can_catalog.c src/dsp/bus_wave.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+$(BUILD_DIR)/test_can_err: tests/test_can_err.c tests/can_err_fixture.h src/dsp/can_bits.c src/dsp/can_bits.h src/dsp/bus_band.c src/dsp/bus_band.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_bits.c src/dsp/bus_band.c src/dsp/can_catalog.c src/dsp/bus_wave.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
 
 .PHONY: test-can-err
 test-can-err: $(BUILD_DIR)/test_can_err

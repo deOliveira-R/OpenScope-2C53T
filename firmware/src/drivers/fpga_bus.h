@@ -180,12 +180,11 @@ typedef struct {
     bool     single_done;
     uint32_t trig_gen;           /* what triggers it now; a waveform with another (bus_wave_t trig_gen) is older */
     uint32_t age_ms;             /* since the newest waveform came */
-    uint8_t  can_before, can_after;   /* the newest's CAN frames around its trigger's (LEFT / RIGHT) */
 } fpga_bus_wave_info_t;
 void fpga_bus_wave_info(fpga_bus_wave_info_t *out);
 /* The newest waveform, held for the reader until it lets go (no copy: it is in the pool, and it is not written while
- * held), and the reader's working space next to it (*work, may be NULL); NULL: none yet, or Bus is leaving. One
- * reader per number, each in one task. */
+ * held), and the display's working space next to it (*work, may be NULL; NULL for any other reader); NULL: none yet,
+ * or Bus is leaving. One reader per number, each in one task. */
 #define FPGA_BUS_WAVE_READER_DISPLAY  0u
 #define FPGA_BUS_WAVE_READER_SHELL    1u
 const bus_wave_t *fpga_bus_wave_hold(unsigned reader, bus_view_t **work);

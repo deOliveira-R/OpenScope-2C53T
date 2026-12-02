@@ -97,7 +97,7 @@ _ezw_pixel = .;
     */fpga_boot.o(.text.fpga_core_kind)
     */fpga_bus.o(.text .text*)
     */bus_rec.o(.text .text*)
-    */bus_wave.o(.text.bus_wave_index .text.bus_wave_trigger_frame)
+    */bus_wave.o(.text.bus_wave_index)
     */can_deep.o(.text.can_deep_status_parse .text.can_deep_all_held .text.can_deep_log_span)
     */can_catalog.o(.text.can_frame_from_rec .text.can_catalog_feed .text.file_frame .text.entry_for
                     .text.can_catalog_find .text.can_catalog_gap .text.can_catalog_clear)

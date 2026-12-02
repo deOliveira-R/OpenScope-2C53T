@@ -3,6 +3,7 @@
  */
 #include "bus_wave.h"
 #include "can_deep.h"     /* can_deep_dcode: the differential front end's code */
+#include "bus_cfg.h"      /* bus_proto_t */
 
 int64_t bus_wave_time(const bus_wave_t *w, int32_t k)
 {
@@ -41,15 +42,31 @@ int32_t bus_wave_bit_estimate(const uint8_t lv[BUS_WAVE_N])
     return n >= BUS_WAVE_BIT_MIN_PULSES ? (int32_t)(sum * BUS_WAVE_BIT_Q / n) : 0;
 }
 
-int bus_wave_trigger_frame(const bus_wave_t *w)
+void bus_wave_units(const bus_wave_t *w, bus_units_t *out)
 {
-    int trig = -1, first = -1;
-    for (int i = 0; i < (int)w->nrec; i++) {
-        if (w->rec[i].type != FPGA_BUS_REC_CAN) continue;
-        if (first < 0) first = i;
-        if (bus_wave_index(w, w->rec[i].ts_ext) <= (int32_t)w->pre) trig = i;
+    out->n = 0;
+    for (uint8_t i = 0; i < w->nrec && out->n < BUS_WAVE_RECS; i++) {
+        switch (w->proto) {
+        case BUS_PROTO_CAN:                                   /* a frame: its record */
+            if (w->rec[i].type == FPGA_BUS_REC_CAN) out->u[out->n++] = (bus_unit_t){ i, i };
+            break;
+        default: break;
+        }
     }
-    return trig >= 0 ? trig : first;
+}
+
+/* where a unit starts on the line, in the records' time: CAN's record carries its SOF */
+static int64_t unit_start(const bus_wave_t *w, const bus_unit_t *u)
+{
+    return w->rec[u->first].ts_ext;
+}
+
+int bus_wave_trigger_unit(const bus_wave_t *w, const bus_units_t *u)
+{
+    int trig = -1;
+    for (int i = 0; i < (int)u->n; i++)
+        if (bus_wave_index(w, unit_start(w, &u->u[i])) <= (int32_t)w->pre) trig = i;
+    return trig >= 0 ? trig : (u->n ? 0 : -1);
 }
 
 void bus_wave_levels(const bus_wave_t *w, unsigned c, uint8_t out[BUS_WAVE_N])

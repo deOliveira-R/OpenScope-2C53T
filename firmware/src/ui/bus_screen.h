@@ -35,8 +35,10 @@ int32_t  bus_screen_list_pages(void);
 void bus_softkeys_draw(void);
 uint32_t bus_softkeys_epoch(void);
 
-/* LEFT / RIGHT: frames from the trigger's one; in the edges view, the edge window shown (0: the first). */
+/* LEFT / RIGHT: units from the trigger's one; in the edges view, the edge window shown (0: the first). */
 int bus_screen_sel_delta(void);
+/* the trace's units before and after its trigger's, as last painted: LEFT / RIGHT step within them */
+void bus_screen_sel_limits(unsigned before, unsigned after);
 int bus_screen_edge_sel(void);
 
 #endif

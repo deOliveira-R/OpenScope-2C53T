@@ -122,7 +122,10 @@ static void print_deep(bool raw)
     /* the oldest entry's time: the newest's less every later entry's DT (no copy of the log: RAM) */
     uint32_t t0 = s->log_t;
     for (unsigned i = 1; i < sp.n; i++) t0 -= w->log[i] & CAN_DEEP_DT_MASK;
-    const int tf = bus_wave_trigger_frame(w);
+    bus_units_t u;
+    bus_wave_units(w, &u);
+    const int tu = bus_wave_trigger_unit(w, &u);
+    const int tf = tu >= 0 ? u.u[tu].first : -1;
     if (tf >= 0) usb_debug_printf("trigger frame ts %lu (t0 %+ld)\r\n", (unsigned long)w->rec[tf].ts,
                                   (long)(int32_t)(w->rec[tf].ts - t0));
     uint32_t t = t0;

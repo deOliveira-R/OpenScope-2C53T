@@ -27,12 +27,15 @@
 #define BUS_POOL_WAVE_READERS  2u
 #define BUS_POOL_WAVES         (BUS_POOL_WAVE_READERS + 2u)
 
-/* A waveform reader's working space while it holds one (the display: the levels it draws by, the frame it places). */
+/* The display's working space while it holds a waveform: the levels it draws by, the unit it places, its band (the
+ * shell's reader prints records and needs none). */
 typedef struct {
     uint8_t     lv[BUS_WAVE_N];                   /* the decoder's converter as levels (bus_wave_levels) */
     can_bits_t  bits;
     can_place_t place;
     can_win_t   win;                              /* the edges view: the window it draws (can_deep.h) */
+    bus_units_t units;                            /* the waveform's units (bus_wave_units) */
+    bus_band_t  band;                             /* the chosen unit's fields on the band (bus_band.h) */
 } bus_view_t;
 
 typedef struct {
@@ -40,7 +43,7 @@ typedef struct {
     can_catalog_t catalog;                        /* every CAN ID as it comes, fed as records arrive */
     bus_wave_t    wave[BUS_POOL_WAVES];           /* held waveforms (fpga_bus_wave_hold) */
     bus_rec_t     hist[BUS_WAVE_HIST];            /* the newest records, for the next waveform */
-    bus_view_t    view[BUS_POOL_WAVE_READERS];    /* each reader's working space (fpga_bus_wave_hold) */
+    bus_view_t    view;                           /* the display's working space (fpga_bus_wave_hold) */
     can_base_t    base;                           /* the CAN baseline learned or loaded since Bus entry (bus_data.h) */
 } bus_pool_t;
 

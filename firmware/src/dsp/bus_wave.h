@@ -32,9 +32,8 @@ typedef struct {
     bool      diff_h_b;
     uint8_t   dth_lo, dth_hi;
     uint32_t  rate;                /* the decoder's bit/s then (bus_cfg_t rate) */
+    uint8_t   proto;               /* ... and its bus (bus_cfg.h bus_proto_t): how its records make units */
     uint32_t  trig_gen;            /* the trigger it was taken under (fpga_bus_wave_info_t trig_gen) */
-    uint8_t   can_before, can_after;   /* CAN frames in it before / after the trigger's (the last that starts before
-                                          the trigger's sample) */
     uint8_t   code[2][BUS_WAVE_N]; /* converter A (CH1), B (CH2), oldest first */
     uint8_t   nrec;
     bus_rec_t rec[BUS_WAVE_RECS];  /* in arrival order */
@@ -48,9 +47,16 @@ typedef struct {
     uint16_t  win[CAN_DEEP_MEM_WORDS];
 } bus_wave_t;
 
-/* The trigger's frame: the last CAN record that starts at or before the trigger's sample (else the first CAN record);
- * -1: none. */
-int bus_wave_trigger_frame(const bus_wave_t *w);
+/* A waveform's units: what the trace places one at a time and lists a row each, made of its records by its bus
+ * (proto): a CAN frame is one record. first..last index rec[]. */
+typedef struct { uint8_t first, last; } bus_unit_t;
+typedef struct {
+    uint8_t    n;
+    bus_unit_t u[BUS_WAVE_RECS];
+} bus_units_t;
+void bus_wave_units(const bus_wave_t *w, bus_units_t *out);
+/* The trigger's unit: the last that starts at or before the trigger's sample (else the first); -1: none. */
+int bus_wave_trigger_unit(const bus_wave_t *w, const bus_units_t *u);
 
 /* The first sample at or after time ts: may be < 0 (before the window) or >= BUS_WAVE_N (after it). */
 int32_t bus_wave_index(const bus_wave_t *w, int64_t ts);
