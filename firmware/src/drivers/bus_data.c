@@ -12,7 +12,14 @@
 #include "../dsp/bus_setup.h"
 #include "../model/model.h"
 
+static bool dbc_opened;               /* the database opened at least once since boot (bus_data_attached) */
+
 /* ---- the baseline */
+/* A learn shorter than this is not taken (it would replace a good baseline with one that has not seen the bus's slow
+ * IDs): the baseline's own minimum of frames (CAN_BASE_NOISE_MIN_FRAMES) of a 1 Hz ID, the slowest common cyclic
+ * period on a car's bus. */
+#define BUS_BASE_SLOW_ID_MS    1000u
+#define BUS_BASE_LEARN_MIN_MS  (CAN_BASE_NOISE_MIN_FRAMES * BUS_BASE_SLOW_ID_MS)
 static volatile uint32_t base_seq;   /* odd while the baseline in the pool is written */
 static volatile bool base_have;
 static bool base_saved;
@@ -79,7 +86,9 @@ void bus_data_attached(void)
 {
     base_begin(); base_have = false; base_saved = false; base_end();
     if (bus_setup.base != BUS_BASE_OFF) (void)prop_set_local(P(BUS_BASE), BUS_BASE_OFF, ORIGIN_AUTO, NULL);
-    bus_data_dbc_reload();
+    /* the table changes only by the store's writes, which open it again themselves (bus_data_store_run): opened once,
+     * at the first entry (its CRC is read whole: a whole car's in about a second, too long for every core switch) */
+    if (!dbc_opened) bus_data_dbc_reload();
 }
 
 bool bus_data_base_go(uint8_t from, const char **why)
@@ -93,7 +102,16 @@ bool bus_data_base_go(uint8_t from, const char **why)
         mode_t0 = xTaskGetTickCount();
         return true;
     }
-    if (from == BUS_BASE_LEARN) { if (!learn_end(b, why)) return false; }
+    const bool short_learn = from == BUS_BASE_LEARN &&
+        (uint32_t)((xTaskGetTickCount() - mode_t0) * portTICK_PERIOD_MS) < BUS_BASE_LEARN_MIN_MS;
+    if (short_learn && !base_have) {                 /* nothing to go back to: learn on */
+        static char short_note[24];
+        snprintf(short_note, sizeof short_note, "learn %lu s at least", (unsigned long)(BUS_BASE_LEARN_MIN_MS / BUS_BASE_SLOW_ID_MS));
+        *why = short_note;
+        return false;
+    }
+    if (short_learn) *why = "too short: baseline kept";   /* a learn begun by mistake undoes nothing */
+    else if (from == BUS_BASE_LEARN) { if (!learn_end(b, why)) return false; }
     else if (!base_have && !load_saved(b, why)) return false;
     const char *note = *why;
     if (!fpga_bus_catalog_clear(why)) return false;
@@ -136,6 +154,7 @@ void bus_data_dbc_reload(void)
 {
     dbc_seq++; __DMB();
     dbc_ok = false;
+    dbc_opened = true;
     blob_info_t info;
     if (busdata_find(BUSDATA_KIND_DBC, &info, exec_tick) != BLOB_OK) dbc_why = "none stored (scripts/dbc_put.py)";
     else {

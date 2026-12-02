@@ -1513,9 +1513,13 @@ int main(void)
     (void)logo_ui_boot_show();
     watchdog_boot_feed("boot logo");
 
-    /* Create tasks */
+    /* Create tasks. The key (input) task is the model's executor: besides the keys it runs every setter and, for Bus,
+     * the flash store's writes (a baseline saved, a database's upload begun and ended: drivers/bus_data.c), whose
+     * calls go nine deep over the region layer. 384 words left 89 free after boot and overflowed on a baseline's
+     * save (unit #2, 2026-12-02): 128 more, the deepest path measured with `tasks` (min-free) after it. */
+#define INPUT_TASK_STACK_WORDS  512u
     xTaskCreate(vDisplayTask, "display", 768, NULL, 1, &xDisplayTaskHandle);
-    xTaskCreate(vInputTask,   "key",     384, NULL, 4, &xInputTaskHandle);
+    xTaskCreate(vInputTask,   "key",     INPUT_TASK_STACK_WORDS, NULL, 4, &xInputTaskHandle);
 
     /* Register tasks with health monitor */
     health_slot_display = health_register("display", xDisplayTaskHandle);

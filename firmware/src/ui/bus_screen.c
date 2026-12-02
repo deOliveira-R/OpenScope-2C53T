@@ -68,15 +68,30 @@ static void p_mark(void)
 
 /* The baseline: off, learn, compare, off again (bus.base wraps); what the step did, in a popup when it says something */
 static void v_base(char *b, uint8_t n)   { prop_format(P(BUS_BASE), bus_setup.base, b, n); }   /* the time: the page */
-static void p_base(void)
+/* bus.base set from the key; what the step said (a refusal, a remark), in a popup with the prefix given */
+static prop_status_t base_set(uint8_t to, const char *what)
 {
     prop_note_t note = { "" };
-    const prop_status_t st = prop_step_local(P(BUS_BASE), +1, ORIGIN_KEY, &note);
-    if (st != PS_OK || note.text[0]) {
-        char pop[48];
-        snprintf(pop, sizeof pop, "Base: %s%s", st != PS_OK ? "NOT changed: " : "", note.text);
+    const prop_status_t st = prop_set_local(P(BUS_BASE), to, ORIGIN_KEY, &note);
+    if (st != PS_OK || note.text[0] || what) {
+        char pop[64];
+        snprintf(pop, sizeof pop, "Base: %s%s%s", what ? what : "", st != PS_OK ? "NOT changed: " : "", note.text);
         scope_show_popup(pop);
     }
+    return st;
+}
+/* Base, one key for the whole work (its long press is a global mode shortcut, key_model.c): off -> compare (with the
+ * baseline in memory, else the newest saved one; none: learning starts instead); compare -> learn a new one (the
+ * baseline in use stays until the new learn ends); learn -> compare with what was learned (a learn too short to keep
+ * goes back to the baseline it replaced: bus_data.h). Off: leaving Bus, or bus.base from the shell. */
+static void p_base(void)
+{
+    if (bus_setup.base == BUS_BASE_COMPARE) { (void)base_set(BUS_BASE_LEARN, "learning (Base when done) "); return; }
+    if (bus_setup.base == BUS_BASE_LEARN)   { (void)base_set(BUS_BASE_COMPARE, NULL); return; }
+    prop_note_t note = { "" };
+    if (prop_set_local(P(BUS_BASE), BUS_BASE_COMPARE, ORIGIN_KEY, &note) != PS_OK)
+        (void)base_set(BUS_BASE_LEARN, "none to compare with: learning (Base when done) ");
+    else scope_show_popup("Base: comparing (Base again: learn a new one)");
 }
 
 /* CAN: the trace (Single takes one frame) and the lists of IDs and signals (Base: learn the bus, then compare); another
@@ -116,11 +131,9 @@ uint32_t bus_softkeys_epoch(void) { return softkey_bar_epoch(bus_screen_bar()); 
 /* ── input task ────────────────────────────────────────────────────── */
 
 /* The lists (the IDs, the signals): the display task places them (bus_ui.c); the keys only say what they want: a
- * page on (LEFT / RIGHT), the trigger's row brought into view (UP / DOWN stepped it). */
+ * page on (LEFT / RIGHT). The trigger's row comes into view by itself when the trigger changes. */
 static volatile int32_t list_pages;
-static volatile uint32_t list_jumps;
 int32_t  bus_screen_list_pages(void) { return list_pages; }
-uint32_t bus_screen_list_jumps(void) { return list_jumps; }
 
 /* UP / DOWN: the match trigger to the previous / next ID of the catalog (past either end: off); the ID is set
  * before the match is turned on, so the core never takes a stale ID. */
@@ -130,7 +143,6 @@ static void step(int dir)
     if (!fpga_bus_catalog_step(bus_setup.match, bus_setup.mid, dir, &to)) return;   /* no catalog */
     if (to.on && to.key != bus_setup.mid) (void)prop_set_local(P(BUS_MID), (int32_t)to.key, ORIGIN_KEY, NULL);
     if (to.on != bus_setup.match) (void)prop_set_local(P(BUS_MATCH), to.on, ORIGIN_KEY, NULL);
-    list_jumps++;
 }
 
 /* LEFT / RIGHT: the edge (edges view), a page of the list (IDs, signals), else the frame on the trace */
@@ -213,7 +225,7 @@ static uint32_t b_epoch(void)
     h = redraw_epoch_mix(h, bs.seq ^ ((uint32_t)bs.mode << 28) ^ ((uint32_t)bs.have << 27));
     h = redraw_epoch_mix(h, bs.mode_ms / BUS_MS_PER_S);   /* the learn's seconds; comparing, an ID stops by time alone */
     h = redraw_epoch_mix(h, bus_data_dbc_seq());
-    h = redraw_epoch_mix(h, (uint32_t)list_pages ^ (list_jumps << 16));
+    h = redraw_epoch_mix(h, (uint32_t)list_pages);
     if (bus_setup.view == BUS_VIEW_IDS || bus_setup.view == BUS_VIEW_SIGNALS) {   /* the trace view does not show the
                                                                                      counts: it repaints by waveform */
         h = redraw_epoch_mix(h, fpga_bus_catalog_seq());

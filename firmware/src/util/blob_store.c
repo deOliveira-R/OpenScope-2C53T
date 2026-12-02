@@ -317,7 +317,8 @@ blob_status_t blob_save(const blob_store_t *s, uint8_t tag, const char *name, bl
                         uint32_t len, void (*tick)(void), blob_info_t *info)
 {
     if (src == NULL) return BLOB_ERR_BAD_ARG;
-    uint8_t page[FLASH_REGION_PAGE_SIZE];     /* one page per write: the flash's own program size */
+    uint8_t page[BLOB_CHUNK_MAX];             /* a chunk at a time, as an upload's: the caller's stack is small
+                                                 (the executor's: drivers/bus_data.c) */
     uint32_t crc = CAL_BACKUP_CRC32_INIT;
     for (uint32_t off = 0; off < len; off += sizeof page) {
         const uint32_t n = len - off < sizeof page ? len - off : (uint32_t)sizeof page;

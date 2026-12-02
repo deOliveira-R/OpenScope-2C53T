@@ -251,25 +251,29 @@ static void gone_row(unsigned i, const can_base_entry_t *be, const theme_t *th)
     if (end < LCD_WIDTH) row_box_al(i, end, LCD_WIDTH - end, "", th->text_primary, th->background, FONT_ALIGN_LEFT);
 }
 
-/* Where a list (the IDs, the signals) starts on the screen: the display task's, moved by what the keys asked since the
- * last paint (bus_screen_list_pages: a page each; bus_screen_list_jumps: the trigger's row into view), kept inside the
- * list. A list painted after the other starts at its top. */
-typedef struct { uint32_t top; int32_t pages; uint32_t jumps; uint8_t view; } list_pos_t;
+/* Where a list (the IDs, the signals) starts on the screen: the display task's, moved a page for each one the keys
+ * asked for since the last paint (bus_screen_list_pages), and onto the trigger's row when the trigger changed, by
+ * whatever set it (UP / DOWN, the trigger's page, the shell); kept inside the list. A list painted after the other
+ * starts at its top. */
+typedef struct { uint32_t top; int32_t pages; uint32_t trig; uint8_t view; } list_pos_t;
 static list_pos_t list_pos = { 0u, 0, 0u, BUS_VIEW_COUNT };
 
-static uint32_t list_place(uint8_t view, uint32_t total, int sel, unsigned rows)
+#define TRIG_OFF_KEY  UINT32_MAX     /* the trigger's identity while it is off: no key has it */
+
+static uint32_t list_place(uint8_t view, uint32_t total, int sel, uint32_t trig, unsigned rows)
 {
     list_pos_t *const p = &list_pos;
     const int32_t pages = bus_screen_list_pages();
-    const uint32_t jumps = bus_screen_list_jumps();
     int64_t top = p->view == view ? (int64_t)p->top + (int64_t)(pages - p->pages) * (int64_t)rows : 0;
-    if (p->view == view && jumps != p->jumps && sel >= 0 && (sel < top || sel >= top + (int64_t)rows)) top = sel;
+    if (p->view == view && trig != p->trig && sel >= 0 && (sel < top || sel >= top + (int64_t)rows)) top = sel;
     const int64_t last = total > rows ? (int64_t)(total - rows) : 0;
     if (top > last) top = last;
     if (top < 0) top = 0;
-    *p = (list_pos_t){ (uint32_t)top, pages, jumps, view };
+    *p = (list_pos_t){ (uint32_t)top, pages, trig, view };
     return (uint32_t)top;
 }
+
+static uint32_t trig_key(const bus_setup_t *s) { return s->match ? s->mid : TRIG_OFF_KEY; }
 
 /* the catalog's rows, then, comparing, the baseline's IDs that have not come (an ID that came and then stopped keeps
  * its own row, its period lit): one list, LEFT / RIGHT a page, the trigger's ID brought into view when it steps */
@@ -286,7 +290,7 @@ static void catalog_rows(unsigned first_row, const bus_setup_t *s, const can_cat
     }
     const uint32_t total = h->n + ng;
     const int sel = s->match ? fpga_bus_catalog_find(s->mid) : -1;
-    const uint32_t top = list_place(BUS_VIEW_IDS, total, sel, CAT_LIST_ROWS);
+    const uint32_t top = list_place(BUS_VIEW_IDS, total, sel, trig_key(s), CAT_LIST_ROWS);
     for (unsigned r = 0; r < CAT_LIST_ROWS; r++) {
         const uint32_t i = top + r;
         can_cat_entry_t e;
@@ -371,7 +375,7 @@ static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const cha
 
     char rows[32] = "";
     if (total > CAT_LIST_ROWS)                 /* where the page is, when the list is longer than it */
-        snprintf(rows, sizeof rows, "   rows %lu-%lu of %lu", (unsigned long)(top + 1u),
+        snprintf(rows, sizeof rows, "   %lu-%lu/%lu", (unsigned long)(top + 1u),
                  (unsigned long)(top + CAT_LIST_ROWS < total ? top + CAT_LIST_ROWS : total), (unsigned long)total);
     snprintf(v, sizeof v, "no ID (broken) %lu   full %lu   lost %lu   resyncs %lu%s",
              have ? (unsigned long)h.malformed : 0ul, have ? (unsigned long)h.full : 0ul,
@@ -456,7 +460,7 @@ static void signals_page(const bus_setup_t *s, const char *decoder, const theme_
     sig_walk_t w = { &db, &bl, 0u, i, 0u, rows, 0u, -1 };
     if (have) {
         sig_walk(&w, s->mid, s->match, false, th);          /* the rows there are, and the trigger's message row */
-        w.skip = list_place(BUS_VIEW_SIGNALS, w.total, w.sel_row, rows);
+        w.skip = list_place(BUS_VIEW_SIGNALS, w.total, w.sel_row, trig_key(s), rows);
         sig_walk(&w, s->mid, s->match, true, th);
     } else {
         line(i + w.row++, "A DBC file goes to the unit with scripts/dbc_put.py CAR.dbc", th->text_secondary, th);

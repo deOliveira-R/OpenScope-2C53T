@@ -29,12 +29,6 @@
 
 #define CAN_BASE_CYCLES_PER_MS   125000u    /* the bus core's timestamps: 125 MHz cycles */
 
-/* The RAM a baseline may take: its room in the Bus instrument's share of the shared pool (dsp/bus_pool.h), which is
- * 102400 bytes (the FFT's footprint with CMSIS DSP, dsp/shared_mem.h) less the 90544 the rest of that share takes
- * (measured for the target). dsp/shared_mem.c checks the whole share against the pool; this keeps the baseline's own
- * growth visible where it is made. */
-#define CAN_BASE_RAM_MAX         11856u
-
 /* Frames and periods are only ever compared with the small minimums below (and shown): counted to this and held. */
 #define CAN_BASE_COUNT_MAX       UINT16_MAX
 
@@ -89,7 +83,8 @@ typedef struct {
     can_base_entry_t e[CAN_CATALOG_IDS];
 } can_base_t;
 
-_Static_assert(sizeof(can_base_t) <= CAN_BASE_RAM_MAX, "the baseline outgrew its RAM");
+/* Its RAM is in the Bus instrument's share of the shared pool (dsp/bus_pool.h), checked whole against the pool by
+ * dsp/shared_mem.c: a baseline that grows past the room left fails the build there. */
 
 /* The catalog's state now into a baseline. */
 void can_base_learn(can_base_t *b, const can_catalog_t *c);

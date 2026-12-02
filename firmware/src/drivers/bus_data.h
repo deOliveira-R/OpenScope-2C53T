@@ -4,12 +4,15 @@
  * The baseline (dsp/can_baseline.h, bus.base): learning starts the catalog again on the bus left alone; at the step
  * to compare, what the catalog found becomes the baseline (in the pool beside the catalog, drivers/fpga_bus.h) and is
  * saved in the flash store (util/busdata_store.h, kind "base"), and the catalog starts again on the live bus, which
- * the page then shows against it. Compare without a learn since Bus entry takes the newest saved baseline. A save that
+ * the page then shows against it. Compare without a learn since Bus entry takes the newest saved baseline. A learn
+ * shorter than BUS_BASE_LEARN_MIN_MS is not taken: comparing goes back to the baseline in memory (a learn begun by
+ * mistake undoes nothing), or, with none, learning goes on. A save that
  * fails (no claim on this unit's flash: `flash claim install CONFIRM`) leaves the comparison running on the one in
  * memory and says so.
  *
  * The database (dsp/can_dbc.h): the newest valid compiled table in the store (kind "dbc", scripts/dbc_put.py), read
- * from the flash where it lies (a whole car's is too big for RAM), opened at Bus entry and after an upload or a clear.
+ * from the flash where it lies (a whole car's is too big for RAM), opened at the first Bus entry and after every write of
+ * the store.
  *
  * The steps run in the executor (the input task); the page and the shell read from any task.
  */
@@ -23,7 +26,7 @@
 #include "../util/busdata_store.h"
 
 /* Bus is in, the catalog just attached (entry, a core switch): no baseline in memory, bus.base off; the database
- * opened again. Executor. */
+ * opened if it never was. Executor. */
 void bus_data_attached(void);
 
 /* The op behind bus.base (model.h bus_base): from mode `from` to bus_setup.base. Executor. */

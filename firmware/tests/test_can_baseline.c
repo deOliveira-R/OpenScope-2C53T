@@ -470,8 +470,8 @@ int main(void)
     stopping();
     lengths_and_confidence();
     blob();
-    printf("baseline: %u bytes of RAM (at most %u), a blob of %u bytes at most\n",
-           (unsigned)sizeof(can_base_t), (unsigned)CAN_BASE_RAM_MAX, (unsigned)CAN_BASE_BLOB_MAX);
+    printf("baseline: %u bytes of RAM, a blob of %u bytes at most\n",
+           (unsigned)sizeof(can_base_t), (unsigned)CAN_BASE_BLOB_MAX);
     printf("test_can_baseline: %u checks, %u failed\n", checks, fails);
     return fails ? 1 : 0;
 }
