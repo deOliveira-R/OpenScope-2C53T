@@ -3,7 +3,6 @@
  */
 #include "bus_wave.h"
 #include "can_deep.h"     /* can_deep_dcode: the differential front end's code */
-#include "bus_cfg.h"      /* bus_proto_t */
 
 int64_t bus_wave_time(const bus_wave_t *w, int32_t k)
 {
@@ -42,33 +41,6 @@ int32_t bus_wave_bit_estimate(const uint8_t lv[BUS_WAVE_N])
     return n >= BUS_WAVE_BIT_MIN_PULSES ? (int32_t)(sum * BUS_WAVE_BIT_Q / n) : 0;
 }
 
-void bus_wave_units(const bus_wave_t *w, bus_units_t *out)
-{
-    out->n = 0;
-    for (uint8_t i = 0; i < w->nrec && out->n < BUS_WAVE_RECS; i++) {
-        switch (w->proto) {
-        case BUS_PROTO_CAN:                                   /* a frame: its record */
-            if (w->rec[i].type == FPGA_BUS_REC_CAN) out->u[out->n++] = (bus_unit_t){ i, i };
-            break;
-        default: break;
-        }
-    }
-}
-
-/* where a unit starts on the line, in the records' time: CAN's record carries its SOF */
-static int64_t unit_start(const bus_wave_t *w, const bus_unit_t *u)
-{
-    return w->rec[u->first].ts_ext;
-}
-
-int bus_wave_trigger_unit(const bus_wave_t *w, const bus_units_t *u)
-{
-    int trig = -1;
-    for (int i = 0; i < (int)u->n; i++)
-        if (bus_wave_index(w, unit_start(w, &u->u[i])) <= (int32_t)w->pre) trig = i;
-    return trig >= 0 ? trig : (u->n ? 0 : -1);
-}
-
 void bus_wave_levels(const bus_wave_t *w, unsigned c, uint8_t out[BUS_WAVE_N])
 {
     const uint8_t lo = w->th_lo[c], hi = w->th_hi[c];
@@ -94,4 +66,42 @@ void bus_wave_dec_levels(const bus_wave_t *w, uint8_t out[BUS_WAVE_N])
         else if (d < w->dth_lo) above = 0u;
         out[k] = (uint8_t)(above ^ dom_high);        /* dominant = 0 */
     }
+}
+
+uint8_t bus_wave_edges_lv(const uint8_t lv[BUS_WAVE_N], int32_t k_end, uint8_t to, int32_t *at, uint8_t n)
+{
+    if (k_end >= (int32_t)BUS_WAVE_N) k_end = (int32_t)BUS_WAVE_N - 1;
+    uint8_t m = 0;
+    for (int32_t k = k_end; k >= 1 && m < n; k--)                  /* newest first, into the end of at[] */
+        if (lv[k] == to && lv[k - 1] != to) { m++; at[n - m] = k; }
+    for (uint8_t i = 0; i < m; i++) at[i] = at[n - m + i];
+    return m;
+}
+
+uint8_t bus_wave_edges(const bus_wave_t *w, unsigned c, int32_t k_end, uint8_t to, int32_t *at, uint8_t n)
+{
+    if (k_end >= (int32_t)BUS_WAVE_N) k_end = (int32_t)BUS_WAVE_N - 1;
+    if (n == 0u || k_end < 1) return 0;
+    const uint8_t lo = w->th_lo[c], hi = w->th_hi[c];
+    const uint8_t inv = (uint8_t)((w->inv >> c) & 1u);
+    /* the front end of bus_wave_levels, sample by sample: one pass counts the changes, the next keeps the last n */
+    uint32_t total = 0;
+    for (unsigned pass = 0; pass < 2u; pass++) {
+        const uint32_t skip = total > n ? total - n : 0u;
+        uint8_t lv = (uint8_t)(w->code[c][0] >= (uint8_t)((lo + hi + 1u) / 2u)), prev = 0;
+        uint32_t m = 0;
+        for (int32_t k = 0; k <= k_end; k++) {
+            const uint8_t x = w->code[c][k];
+            if (x >= hi) lv = 1u;
+            else if (x < lo) lv = 0u;
+            const uint8_t cur = (uint8_t)(lv ^ inv);
+            if (k > 0 && cur == to && prev != to) {
+                if (pass && m >= skip) at[m - skip] = k;
+                m++;
+            }
+            prev = cur;
+        }
+        total = m;
+    }
+    return (uint8_t)(total < n ? total : n);
 }

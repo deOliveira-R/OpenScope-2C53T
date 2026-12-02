@@ -40,21 +40,25 @@ _Static_assert(FPGA_BUS_REG_CAN_M_IDM == FPGA_BUS_REG_CAN_M_ID + BUS_MATCH_ID_BY
 
 uint16_t bus_cfg_wave_pre(bus_proto_t proto)
 {
-    return proto == BUS_PROTO_CAN ? BUS_WAVE_CAN_PRE : BUS_WAVE_PRE_RESET;
+    return proto == BUS_PROTO_CAN ? BUS_WAVE_CAN_PRE : proto == BUS_PROTO_LIN ? BUS_WAVE_LIN_PRE : BUS_WAVE_PRE_RESET;
 }
 
 uint8_t bus_cfg_wave_sh(bus_proto_t proto, uint32_t rate, uint16_t pre)
 {
-    uint32_t bits;
+    uint32_t before, after = 0u;                       /* bits wanted before the trigger's sample and after it */
     switch (proto) {
-    case BUS_PROTO_CAN:   bits = BUS_WAVE_CAN_BITS; break;
-    case BUS_PROTO_UART: case BUS_PROTO_UART2: case BUS_PROTO_KLINE: bits = BUS_WAVE_UART_BITS; break;
+    case BUS_PROTO_CAN:   before = BUS_WAVE_CAN_BITS; break;
+    case BUS_PROTO_UART: case BUS_PROTO_UART2: case BUS_PROTO_KLINE: before = BUS_WAVE_UART_BITS; break;
+    case BUS_PROTO_LIN:   before = BUS_WAVE_LIN_PRE_BITS; after = BUS_WAVE_LIN_POST_BITS; break;
+    case BUS_PROTO_SPI: case BUS_PROTO_I2C: before = BUS_WAVE_CLOCK_BITS; break;
     default: return FPGA_BUS_RST_WAVE_SH;
     }
     if (rate == 0u) return FPGA_BUS_RST_WAVE_SH;
-    const uint64_t need = ((uint64_t)bits * FPGA_BUS_CLK_HZ + rate - 1u) / rate;     /* clocks before the trigger */
+    const uint64_t need_b = ((uint64_t)before * FPGA_BUS_CLK_HZ + rate - 1u) / rate;   /* clocks */
+    const uint64_t need_a = ((uint64_t)after * FPGA_BUS_CLK_HZ + rate - 1u) / rate;
+    const uint32_t post = (1u << FPGA_BUS_WAVE_AW) - pre;
     uint8_t sh = 0;
-    while (sh < BUS_WAVE_SH_MAX && ((uint64_t)pre << sh) < need) sh++;
+    while (sh < BUS_WAVE_SH_MAX && (((uint64_t)pre << sh) < need_b || ((uint64_t)post << sh) < need_a)) sh++;
     return sh;
 }
 
@@ -88,6 +92,7 @@ unsigned bus_cfg_regs(const bus_cfg_t *c, bus_regw_t *out, const char **why)
     switch (c->proto) {
     case BUS_PROTO_UART:
     case BUS_PROTO_UART2:
+    case BUS_PROTO_LIN:                                          /* LIN: one UART on ch (its 8N1: bus_setup_cfg) */
         if (c->data_bits != 7u && c->data_bits != 8u) { *why = "data bits must be 7 or 8"; return 0; }
         if (c->proto == BUS_PROTO_UART2 || c->ch == 0u) {
             if (!period_reg(c->rate, c->sen_sh, &t)) { *why = "UART A: no bit time at this rate and sample tick"; return 0; }

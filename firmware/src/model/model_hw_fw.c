@@ -464,6 +464,8 @@ static void op_meter_layout(uint8_t layout) { CTX(); meter_ui_layout_changed(lay
  * input_handler.c). A set that makes no decoder stops the decoder (the
  * setter's note says why, props_bus.c); false only when the bus core did not
  * take a request. */
+static bool op_bus_match(void);
+
 static bool op_bus_apply(void)
 {
     CTX();
@@ -472,7 +474,8 @@ static bool op_bus_apply(void)
     if (!bus_setup.run) return fpga_bus_stop(&why);
     bus_cfg_t c;
     if (!bus_setup_cfg(&bus_setup, &c, &why)) return fpga_bus_stop(&why);   /* the setter's note says why */
-    return fpga_bus_configure(&c, bus_setup.th_lo, bus_setup.th_hi, &why);
+    /* the waveform's trigger follows the bus too (LIN's is its break: bus_setup_match), so the match goes with it */
+    return fpga_bus_configure(&c, bus_setup.th_lo, bus_setup.th_hi, &why) && op_bus_match();
 }
 
 /* The CAN match (bus.match / mid / merr) into the bus core, the decoder

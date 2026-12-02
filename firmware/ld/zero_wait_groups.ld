@@ -95,7 +95,12 @@ _ezw_pixel = .;
              .text.vPortExitCritical .text.vPortValidateInterruptPriority)
     */acq_cfg.o(.text .text*)
     */fpga_boot.o(.text.fpga_core_kind)
-    */fpga_bus.o(.text .text*)
+    */fpga_bus.o(.text.fpga_bus_service .text.spi3_xfer .text.reg_write .text.op .text.cat_begin .text.cat_end
+                 .text.ring_store .text.wave_on .text.wave_wanted .text.deep_drop .text.deep_regs_val
+                 .text.rda_begin .text.wave_detach .text.wave_free .text.wave_arm .text.wave_publish .text.cat_gap
+                 .text.deep_status .text.bus_ident_parse .text.write_match .text.est_now .text.wave_meta .text.synth
+                 .text.ring_put .text.apply .text.poll .text.probe_one .text.sink .text.ring_reset
+                 .text.ring_reset.* .text.fill_add .text.fill_end .text.rec_reverse .text.rec_reverse.* .text.rec_swap)
     */bus_rec.o(.text .text*)
     */bus_wave.o(.text.bus_wave_index)
     */can_deep.o(.text.can_deep_status_parse .text.can_deep_all_held .text.can_deep_log_span)
@@ -231,7 +236,7 @@ _ezw_record = .;
     */math_channel.o(.rodata.mant.* .rodata.names.* .rodata.suffix.*)
     */meas_select.o(.rodata.fft_meas_labels)
     */measure_strip.o(.rodata.mstrip_show_priority)
-    */bus_screen.o(.rodata.bus_bar_can .rodata.bus_bar_can_list .rodata.bus_bar_other)
+    */bus_screen.o(.rodata.bus_bar_can .rodata.bus_bar_can_list .rodata.bus_bar_other .rodata.bus_bar_other_list)
     */bus_trig_screen.o(.rodata.trig_bar)
     */meter_screen.o(.rodata.meter_bar_cont .rodata.meter_bar_fuse .rodata.meter_bar_fuse_scan
                      .rodata.meter_bar_fuse_types .rodata.meter_bar_limits .rodata.meter_bar_main

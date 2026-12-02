@@ -129,7 +129,7 @@ static void placed(void)
     {
         static bus_wave_t w;                     /* a frame the line disagrees with: no bit time from it */
         memset(&w, 0, sizeof w);
-        can_phys_t ph;
+        bus_phys_t ph;
         can_phys_measure(&w, &b, &p, &ph);
         CHECK(ph.bit_q == 0);
     }
@@ -207,19 +207,19 @@ static void unit_wave(void)
         band_check(&f, &b, &p);
         /* the line under it: CAN-L recessive ~185, dominant ~152; CAN-H recessive ~185, dominant ~200; the bit time
          * 500 kbit/s at 512 ns a sample (3.906) within half a percent; the edges within a sample */
-        can_phys_t ph;
+        bus_phys_t ph;
         can_phys_measure(&w, &b, &p, &ph);
         CHECK(ph.ok[0] && ph.ok[1]);
-        CHECK(ph.rec_q[0] / CAN_PHYS_CODE_Q >= 182 && ph.rec_q[0] / CAN_PHYS_CODE_Q <= 188);
-        CHECK(ph.dom_q[0] / CAN_PHYS_CODE_Q >= 148 && ph.dom_q[0] / CAN_PHYS_CODE_Q <= 156);
-        CHECK(ph.rec_q[1] / CAN_PHYS_CODE_Q >= 182 && ph.rec_q[1] / CAN_PHYS_CODE_Q <= 188);
-        CHECK(ph.dom_q[1] / CAN_PHYS_CODE_Q >= 196 && ph.dom_q[1] / CAN_PHYS_CODE_Q <= 204);
+        CHECK(ph.rec_q[0] / BUS_PHYS_CODE_Q >= 182 && ph.rec_q[0] / BUS_PHYS_CODE_Q <= 188);
+        CHECK(ph.dom_q[0] / BUS_PHYS_CODE_Q >= 148 && ph.dom_q[0] / BUS_PHYS_CODE_Q <= 156);
+        CHECK(ph.rec_q[1] / BUS_PHYS_CODE_Q >= 182 && ph.rec_q[1] / BUS_PHYS_CODE_Q <= 188);
+        CHECK(ph.dom_q[1] / BUS_PHYS_CODE_Q >= 196 && ph.dom_q[1] / BUS_PHYS_CODE_Q <= 204);
         const int32_t nominal = 125000000 / 500000 * CAN_BITS_Q / 64;
         CHECK(ph.bit_q > nominal - nominal / 200 && ph.bit_q < nominal + nominal / 200);
-        CHECK(ph.edges[CAN_PHYS_EDGE_IN] > 0u && ph.edges[CAN_PHYS_EDGE_OUT] > 0u);
-        CHECK(ph.edge_samples[CAN_PHYS_EDGE_IN] <= 1u && ph.edge_samples[CAN_PHYS_EDGE_OUT] <= 1u);
+        CHECK(ph.edges[BUS_PHYS_EDGE_IN] > 0u && ph.edges[BUS_PHYS_EDGE_OUT] > 0u);
+        CHECK(ph.edge_samples[BUS_PHYS_EDGE_IN] <= 1u && ph.edge_samples[BUS_PHYS_EDGE_OUT] <= 1u);
         printf("  phys: CH1 %ld/%ld CH2 %ld/%ld (x%d), bit %ld/%d sample, edges in %u (%u) out %u (%u)\n",
-               (long)ph.rec_q[0], (long)ph.dom_q[0], (long)ph.rec_q[1], (long)ph.dom_q[1], CAN_PHYS_CODE_Q,
+               (long)ph.rec_q[0], (long)ph.dom_q[0], (long)ph.rec_q[1], (long)ph.dom_q[1], BUS_PHYS_CODE_Q,
                (long)ph.bit_q, CAN_BITS_Q, ph.edges[0], ph.edge_samples[0], ph.edges[1], ph.edge_samples[1]);
         printf("unit frame %u: %u bits, SOF at sample %ld, end %ld, resyncs %u\n", i, b.n, (long)sof_k,
                (long)(p.end / CAN_BITS_Q), p.resyncs);

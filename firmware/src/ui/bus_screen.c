@@ -56,8 +56,15 @@ static void sel_step(int dir)
 
 /* ── the softkey bar (status_bar.c draws it, main.c repaints it on bus_softkeys_epoch) ─────────────────────────── */
 
-static void v_view(char *b, uint8_t n)    { prop_format(P(BUS_VIEW), bus_setup.view, b, n); }
-static void p_view(void)                  { (void)prop_step_local(P(BUS_VIEW), +1, ORIGIN_KEY, NULL); }
+static void v_view(char *b, uint8_t n)    { prop_format(P(BUS_VIEW), bus_setup_view_shown(&bus_setup), b, n); }
+/* the next view this bus has (bus_view_valid), round */
+static void p_view(void)
+{
+    const bool can = bus_setup_is_can(&bus_setup);
+    uint8_t v = bus_setup_view_shown(&bus_setup);
+    do v = (uint8_t)((v + 1u) % BUS_VIEW_COUNT); while (!bus_view_valid(can, v));
+    (void)prop_set_local(P(BUS_VIEW), v, ORIGIN_KEY, NULL);
+}
 static void v_capture(char *b, uint8_t n) { prop_format(P(BUS_CAPTURE), bus_setup.capture, b, n); }
 static void p_single(void)                { (void)prop_set_local(P(BUS_CAPTURE), BUS_CAPTURE_SINGLE, ORIGIN_KEY, NULL); }
 static void v_trigger(char *b, uint8_t n)
@@ -102,7 +109,8 @@ static void p_base(void)
 }
 
 /* CAN: the trace (Single takes one frame) and the lists of IDs and signals (Base: learn the bus, then compare); another
- * bus has only its status page, so only the mark (a label must do something visible: softkey.h) */
+ * bus: its trace (Single) and its status page; no trigger to pick (the bus core matches CAN frames only), so no label
+ * for it (a label must do something visible: softkey.h) */
 static const softkey_bar_t bus_bar_can = { {
     { "View",    v_view,    p_view,    NULL },
     { "Single",  v_capture, p_single,  NULL },
@@ -116,15 +124,22 @@ static const softkey_bar_t bus_bar_can_list = { {
     { "Mark",    v_mark,    p_mark,    NULL },
 } };
 static const softkey_bar_t bus_bar_other = { {
+    { "View",    v_view,    p_view,    NULL },
+    { "Single",  v_capture, p_single,  NULL },
     { NULL, NULL, NULL, NULL },
+    { "Mark",    v_mark,    p_mark,    NULL },
+} };
+static const softkey_bar_t bus_bar_other_list = { {
+    { "View",    v_view,    p_view,    NULL },
     { NULL, NULL, NULL, NULL },
     { NULL, NULL, NULL, NULL },
     { "Mark",    v_mark,    p_mark,    NULL },
 } };
 
+/* any bus.view: one this bus has not (bus_view_valid) shows the trace (bus_setup_view_shown), so it has the trace's bar */
 const softkey_bar_t *bus_screen_bar_for(bool can, uint8_t view)
 {
-    if (!can) return &bus_bar_other;
+    if (!can) return view == BUS_VIEW_IDS ? &bus_bar_other_list : &bus_bar_other;
     return view == BUS_VIEW_IDS || view == BUS_VIEW_SIGNALS ? &bus_bar_can_list : &bus_bar_can;
 }
 
@@ -155,8 +170,9 @@ static void step(int dir)
 /* LEFT / RIGHT: the edge (edges view), a page of the list (IDs, signals), else the frame on the trace */
 static void side_step(int dir)
 {
-    if (bus_setup.view == BUS_VIEW_EDGES) edge_step(dir);
-    else if (bus_setup.view == BUS_VIEW_IDS || bus_setup.view == BUS_VIEW_SIGNALS) list_pages += dir;
+    const uint8_t view = bus_setup_view_shown(&bus_setup);
+    if (view == BUS_VIEW_EDGES) edge_step(dir);
+    else if (view == BUS_VIEW_IDS || view == BUS_VIEW_SIGNALS) list_pages += dir;
     else sel_step(dir);
 }
 
@@ -233,7 +249,8 @@ static uint32_t b_epoch(void)
     h = redraw_epoch_mix(h, bs.mode_ms / BUS_MS_PER_S);   /* the learn's seconds; comparing, an ID stops by time alone */
     h = redraw_epoch_mix(h, bus_data_dbc_seq());
     h = redraw_epoch_mix(h, (uint32_t)list_pages);
-    if (bus_setup.view == BUS_VIEW_IDS || bus_setup.view == BUS_VIEW_SIGNALS) {   /* the trace view does not show the
+    const uint8_t view = bus_setup_view_shown(&bus_setup);
+    if (view == BUS_VIEW_IDS || view == BUS_VIEW_SIGNALS) {   /* the trace view does not show the
                                                                                      counts: it repaints by waveform */
         h = redraw_epoch_mix(h, fpga_bus_catalog_seq());
         h = redraw_epoch_mix(h, st.records ^ (st.lost << 8) ^ (st.ring_overflow << 16) ^ (st.desyncs << 24));

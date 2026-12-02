@@ -85,21 +85,10 @@ can_err_mark_t can_bits_error(const can_frame_t *f, const can_bits_t *b, const c
                               uint32_t n, int32_t bit);
 
 /* The line under a placed frame, for the physical-layer strip: each converter's code at the middle of the recessive
- * and of the dominant bits the line agreed with (x CAN_PHYS_CODE_Q), the bit time the edges give (from the SOF to the
+ * and of the dominant bits the line agreed with (x BUS_PHYS_CODE_Q), the bit time the edges give (from the SOF to the
  * last bit moved to an edge; 0 with none, or when the line disagrees with any bit of the frame), and how many samples the slowest edge into and out of dominant spends
- * between the two levels (CAN_PHYS_EDGE_IN / OUT on the decoder's converter: 0 = faster than a sample). */
-#define CAN_PHYS_CODE_Q    16
-#define CAN_PHYS_EDGE_LO   10    /* % of the swing: an edge's sample counts as between levels from here ... */
-#define CAN_PHYS_EDGE_HI   90    /* ... to here */
-enum { CAN_PHYS_EDGE_IN = 0, CAN_PHYS_EDGE_OUT, CAN_PHYS_EDGES };
-typedef struct {
-    bool     ok[2];                  /* both levels seen on converter c */
-    int32_t  rec_q[2], dom_q[2];     /* codes x CAN_PHYS_CODE_Q */
-    int32_t  bit_q;                  /* the bit time measured (1/CAN_BITS_Q sample); 0: no edge to measure it by */
-    uint8_t  edge_samples[CAN_PHYS_EDGES];
-    uint8_t  edges[CAN_PHYS_EDGES];  /* edges looked at */
-} can_phys_t;
-void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_t *p, can_phys_t *out);
+ * between the two levels (BUS_PHYS_EDGE_IN / OUT on the decoder's converter: 0 = faster than a sample). */
+void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_t *p, bus_phys_t *out);
 
 /* A CAN record on a waveform: its frame, its bits and their places, on lv (bus_wave_levels of the decoder's converter).
  * The SOF goes where its timestamp puts it, less CAN_SOF_TS_LAG_CLKS; a bit lasts the configured rate's bit time.

@@ -95,6 +95,8 @@ static void wave(void)
     CHECK(bus_cfg_wave_sh(BUS_PROTO_UART, 9600u, BUS_WAVE_PRE_RESET) == 10u); /* 40 bits = 4.17 ms; 512 << 10 = 4.19 ms */
     CHECK(bus_cfg_wave_sh(BUS_PROTO_UART, BUS_RATE_MIN_TEST, BUS_WAVE_PRE_RESET) == BUS_WAVE_SH_MAX);   /* the longest */
     CHECK(bus_cfg_wave_sh(BUS_PROTO_SPI, 0u, BUS_WAVE_PRE_RESET) == FPGA_BUS_RST_WAVE_SH);
+    CHECK(bus_cfg_wave_sh(BUS_PROTO_I2C, 100000u, BUS_WAVE_PRE_RESET) == 7u);  /* 40 clocks = 400 us; 512 << 7 = 524 us */
+    CHECK(bus_cfg_wave_sh(BUS_PROTO_SPI, 1000000u, BUS_WAVE_PRE_RESET) == 4u); /* 40 us; 512 << 4 = 65.5 us */
     CHECK(bus_cfg_wave_sh(BUS_PROTO_CAN, 0u, BUS_WAVE_CAN_PRE) == FPGA_BUS_RST_WAVE_SH);
 
     bus_cfg_t c;

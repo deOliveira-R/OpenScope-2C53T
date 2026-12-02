@@ -104,6 +104,11 @@ C_SOURCES += src/dsp/can_deep.c
 C_SOURCES += src/dsp/can_edge.c
 C_SOURCES += src/dsp/can_bits.c
 C_SOURCES += src/dsp/bus_band.c
+C_SOURCES += src/dsp/uart_bits.c
+C_SOURCES += src/dsp/spi_bits.c
+C_SOURCES += src/dsp/i2c_bits.c
+C_SOURCES += src/dsp/lin_frame.c
+C_SOURCES += src/dsp/bus_units.c
 C_SOURCES += src/dsp/can_dbc.c
 C_SOURCES += src/ui/bus_auto.c
 C_SOURCES += src/ui/bus_trig_screen.c
@@ -1757,8 +1762,43 @@ test-can-edge: $(BUILD_DIR)/test_can_edge
 	$(BUILD_DIR)/test_can_edge
 
 # A held waveform of the bus core: its samples in time, the levels the front end makes of them (dsp/bus_wave.c).
-$(BUILD_DIR)/test_bus_wave: tests/test_bus_wave.c src/dsp/bus_wave.c src/dsp/bus_wave.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_wave.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+$(BUILD_DIR)/test_bus_wave: tests/test_bus_wave.c src/dsp/bus_wave.c src/dsp/bus_wave.h src/dsp/bus_units.c src/dsp/bus_units.h src/dsp/uart_bits.c src/dsp/uart_bits.h src/dsp/spi_bits.c src/dsp/spi_bits.h src/dsp/i2c_bits.c src/dsp/i2c_bits.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/bus_wave.c src/dsp/bus_units.c src/dsp/uart_bits.c src/dsp/spi_bits.c src/dsp/i2c_bits.c src/dsp/bus_band.c src/dsp/bus_cfg.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+
+# UART bytes placed on the bus core's waveforms from their records (dsp/uart_bits.c), their messages (dsp/bus_units.c)
+# and band, against the bench's truth of every bit (tests/bus_line_fixture.h, made by fpga/bus/bench/c_line_fixture.py).
+$(BUILD_DIR)/test_uart_bits: tests/test_uart_bits.c tests/bus_line_fixture.h src/dsp/uart_bits.c src/dsp/uart_bits.h src/dsp/spi_bits.c src/dsp/spi_bits.h src/dsp/i2c_bits.c src/dsp/i2c_bits.h src/dsp/bus_units.c src/dsp/bus_units.h src/dsp/bus_band.c src/dsp/bus_band.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/dsp/bus_rec.c src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/uart_bits.c src/dsp/spi_bits.c src/dsp/i2c_bits.c src/dsp/bus_units.c src/dsp/bus_band.c src/dsp/bus_wave.c src/dsp/bus_rec.c src/dsp/bus_cfg.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+
+# LIN frames from the UART's records (dsp/lin_frame.c): the identifier's parity, the checksums, the bench's frame.
+$(BUILD_DIR)/test_lin_frame: tests/test_lin_frame.c tests/bus_line_fixture.h src/dsp/lin_frame.c src/dsp/lin_frame.h src/dsp/uart_bits.c src/dsp/uart_bits.h src/dsp/bus_band.c src/dsp/bus_wave.c src/dsp/bus_rec.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/lin_frame.c src/dsp/uart_bits.c src/dsp/bus_band.c src/dsp/bus_wave.c src/dsp/bus_rec.c src/dsp/bus_cfg.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+
+.PHONY: test-lin-frame
+test-lin-frame: $(BUILD_DIR)/test_lin_frame
+	$(BUILD_DIR)/test_lin_frame
+
+.PHONY: test-uart-bits
+test-uart-bits: $(BUILD_DIR)/test_uart_bits
+	$(BUILD_DIR)/test_uart_bits
+
+# SPI words placed on the bus core's waveforms from their records (dsp/spi_bits.c), their frames (dsp/bus_units.c)
+# and band, against the bench's truth of every sampling edge (tests/bus_line_fixture.h, made by fpga/bus/bench/c_line_fixture.py).
+$(BUILD_DIR)/test_spi_bits: tests/test_spi_bits.c tests/bus_line_fixture.h src/dsp/spi_bits.c src/dsp/spi_bits.h src/dsp/i2c_bits.c src/dsp/i2c_bits.h src/dsp/uart_bits.c src/dsp/uart_bits.h src/dsp/bus_units.c src/dsp/bus_units.h src/dsp/bus_band.c src/dsp/bus_band.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/dsp/bus_rec.c src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/spi_bits.c src/dsp/i2c_bits.c src/dsp/uart_bits.c src/dsp/bus_units.c src/dsp/bus_band.c src/dsp/bus_wave.c src/dsp/bus_rec.c src/dsp/bus_cfg.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+
+.PHONY: test-spi-bits
+test-spi-bits: $(BUILD_DIR)/test_spi_bits
+	$(BUILD_DIR)/test_spi_bits
+
+# I2C bytes and STOPs placed on the bus core's waveforms from their records (dsp/i2c_bits.c), their transactions
+# (dsp/bus_units.c) and band, against the bench's truth of every SCL rise, START and STOP (tests/bus_line_fixture.h).
+$(BUILD_DIR)/test_i2c_bits: tests/test_i2c_bits.c tests/bus_line_fixture.h src/dsp/i2c_bits.c src/dsp/i2c_bits.h src/dsp/spi_bits.c src/dsp/spi_bits.h src/dsp/uart_bits.c src/dsp/uart_bits.h src/dsp/bus_units.c src/dsp/bus_units.h src/dsp/bus_band.c src/dsp/bus_band.h src/dsp/bus_wave.c src/dsp/bus_wave.h src/dsp/bus_rec.c src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/i2c_bits.c src/dsp/spi_bits.c src/dsp/uart_bits.c src/dsp/bus_units.c src/dsp/bus_band.c src/dsp/bus_wave.c src/dsp/bus_rec.c src/dsp/bus_cfg.c src/dsp/can_deep.c src/dsp/bus_level.c -o $@
+
+.PHONY: test-i2c-bits
+test-i2c-bits: $(BUILD_DIR)/test_i2c_bits
+	$(BUILD_DIR)/test_i2c_bits
 
 # A CAN frame's bits rebuilt from its record and placed on the line (dsp/can_bits.c), against the bus core bench's
 # own CAN builders (tests/can_bits_fixture.h, made by fpga/bus/bench/c_bits_fixture.py), and on a waveform from the

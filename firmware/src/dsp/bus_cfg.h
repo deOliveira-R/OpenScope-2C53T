@@ -17,6 +17,7 @@ typedef enum {
     BUS_PROTO_SPI,        /* SCK on converter ch, data on the other */
     BUS_PROTO_I2C,        /* SCL on converter ch, SDA on the other */
     BUS_PROTO_CAN,        /* CAN on converter ch */
+    BUS_PROTO_LIN,        /* LIN: one UART (8N1) on converter ch; its waveform triggered by the break */
 } bus_proto_t;
 
 typedef enum { BUS_PARITY_NONE = 0, BUS_PARITY_ODD, BUS_PARITY_EVEN } bus_parity_t;
@@ -60,13 +61,22 @@ typedef struct { uint8_t reg, val; } bus_regw_t;
  * the trigger. A CAN match fires at the frame's end (the end of EOF: can_rx.sv), so the samples before it hold the
  * frame: 160 bits is the longest frame there is (extended, 8 bytes, every stuff bit: 157), kept in 960 samples, the
  * 64 after it the next frame's start (16 bits at 4 a bit). UART: four 10-bit characters before the one that triggers,
- * the core's reset split. SPI / I2C have no rate here: the core's reset period. */
+ * the core's reset split. SPI / I2C: forty clock periods before the trigger (a frame's first words, a transaction's
+ * first bytes), at the rate the clock is set to (bus.rate); with none, the core's reset period. */
 #define BUS_WAVE_SH_MAX      15u    /* REG_WAVE_SH bits 3:0 */
 #define BUS_WAVE_PRE_MAX    ((0xFFu) << FPGA_BUS_WAVE_PRE_STEP_SH)    /* REG_WAVE_PRE's 8 bits: 1020 */
 #define BUS_WAVE_PRE_RESET  (FPGA_BUS_RST_WAVE_PRE << FPGA_BUS_WAVE_PRE_STEP_SH)   /* 512 */
 #define BUS_WAVE_CAN_PRE    960u
 #define BUS_WAVE_CAN_BITS   160u
 #define BUS_WAVE_UART_BITS   40u
+#define BUS_WAVE_CLOCK_BITS  40u
+/* LIN: triggered by the break (a UART framing error: WTRIG_ERR), whose record comes 9.5 bits after the break's edge;
+ * the samples before it hold the break (LIN_PRE_BITS), the rest the frame: ISO 17987-3's longest, 1.4 x the nominal
+ * 34 + 10 x 9 bits of a frame with 8 data bytes (174 bits), less the break's bits before the trigger. */
+#define BUS_WAVE_LIN_PRE    128u
+#define BUS_WAVE_LIN_PRE_BITS   12u
+#define BUS_WAVE_LIN_FRAME_BITS 174u
+#define BUS_WAVE_LIN_POST_BITS  (BUS_WAVE_LIN_FRAME_BITS - BUS_WAVE_LIN_PRE_BITS)
 uint16_t bus_cfg_wave_pre(bus_proto_t proto);
 uint8_t bus_cfg_wave_sh(bus_proto_t proto, uint32_t rate, uint16_t pre);
 

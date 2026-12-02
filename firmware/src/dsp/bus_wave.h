@@ -12,10 +12,19 @@
 #include "can_deep.h"
 
 #define BUS_WAVE_N        (1u << FPGA_BUS_WAVE_AW)                         /* samples per converter */
-#define BUS_WAVE_RECS     16u     /* records kept with a waveform: a CAN frame is ~120 bits, so a window of 1024
-                                     samples at ~4 a bit holds 2 to 3 frames, and slower UART windows a few bytes */
-#define BUS_WAVE_HIST     32u     /* the newest records, kept as they come, for the next waveform: at a full 500 kbit/s
-                                     CAN bus (~4 frames a ms) twice what arrives between two polls */
+/* Records kept with a waveform: with the CAN core's deep capture, BUS_WAVE_CAN_RECS (a CAN frame is ~120 bits, so a
+ * window of 1024 samples at ~4 a bit holds 2 to 3 frames); without it, up to BUS_WAVE_RECS in the deep capture's
+ * place (bus_wave_t: they share it): a LIN frame is up to 11 records and its window holds three; an I2C transaction a
+ * record a byte; a UART window of 80 bit times 8 bytes. */
+#define BUS_WAVE_CAN_RECS 16u
+#define BUS_WAVE_RECS     64u
+/* op E0's time is this many clocks after its newest sample's own time (the bus core bench: compare.py
+ * WAVE_WTS_LAG_CLKS); the driver takes it as the newest sample's time (t_last), so a time on the line T shows at the
+ * samples timed T + this. Placements from records add it (CAN_SOF_TS_LAG_CLKS has it in its sum). */
+#define BUS_WAVE_STAMP_LAG_CLKS  2
+#define BUS_WAVE_HIST     BUS_WAVE_RECS   /* the newest records, kept as they come, for the next waveform: as many as
+                                     one keeps (a full 500 kbit/s CAN bus, ~4 frames a ms, is 4 times what arrives
+                                     between two polls) */
 
 typedef struct {
     uint32_t  num;                 /* this capture's number since the ring was attached (1, 2, ...) */
@@ -33,30 +42,31 @@ typedef struct {
     uint8_t   dth_lo, dth_hi;
     uint32_t  rate;                /* the decoder's bit/s then (bus_cfg_t rate) */
     uint8_t   proto;               /* ... and its bus (bus_cfg.h bus_proto_t): how its records make units */
+    uint8_t   data_bits, parity;   /* ... a UART's frame (bus_cfg_t data_bits, parity) */
+    uint8_t   spi_mode;            /* ... an SPI's mode (bus_cfg_t spi_mode: bit 1 CPOL, bit 0 CPHA) */
+    bool      spi_lsb;             /* ... and its bit order (bus_cfg_t spi_lsb: least significant bit first) */
     uint32_t  trig_gen;            /* the trigger it was taken under (fpga_bus_wave_info_t trig_gen) */
     uint8_t   code[2][BUS_WAVE_N]; /* converter A (CH1), B (CH2), oldest first */
-    uint8_t   nrec;
-    bus_rec_t rec[BUS_WAVE_RECS];  /* in arrival order */
+    uint8_t   nrec;                /* records in rec[]: at most BUS_WAVE_CAN_RECS with a deep capture */
     /* The CAN core's deep capture, taken by the same trigger (can_deep.h): with deep, dst its status at the hold,
      * log[] the level log's entries oldest first (can_deep_log_span(&dst).n of them), win[] the edge windows' memory
      * as it is (slot s at s * CAN_DEEP_WIN_WORDS), log_cfg / win_cfg / win_post the registers it was taken under. */
     bool      deep;
     can_deep_status_t dst;
     uint8_t   log_cfg, win_cfg, win_post;
-    uint16_t  log[CAN_DEEP_MEM_WORDS];
-    uint16_t  win[CAN_DEEP_MEM_WORDS];
+    union {                        /* the records, in arrival order; past the first BUS_WAVE_CAN_RECS, the deep capture's
+                                      place (a waveform has more records only from a core that keeps none) */
+        bus_rec_t rec[BUS_WAVE_RECS];
+        struct {
+            bus_rec_t rec_can_[BUS_WAVE_CAN_RECS];   /* rec[0 .. BUS_WAVE_CAN_RECS - 1] */
+            uint16_t  log[CAN_DEEP_MEM_WORDS];
+            uint16_t  win[CAN_DEEP_MEM_WORDS];
+        };
+    };
 } bus_wave_t;
+_Static_assert(BUS_WAVE_RECS * sizeof(bus_rec_t) <= BUS_WAVE_CAN_RECS * sizeof(bus_rec_t) + 4u * CAN_DEEP_MEM_WORDS,
+               "the records past the CAN ones fit in the deep capture's place");
 
-/* A waveform's units: what the trace places one at a time and lists a row each, made of its records by its bus
- * (proto): a CAN frame is one record. first..last index rec[]. */
-typedef struct { uint8_t first, last; } bus_unit_t;
-typedef struct {
-    uint8_t    n;
-    bus_unit_t u[BUS_WAVE_RECS];
-} bus_units_t;
-void bus_wave_units(const bus_wave_t *w, bus_units_t *out);
-/* The trigger's unit: the last that starts at or before the trigger's sample (else the first); -1: none. */
-int bus_wave_trigger_unit(const bus_wave_t *w, const bus_units_t *u);
 
 /* The first sample at or after time ts: may be < 0 (before the window) or >= BUS_WAVE_N (after it). */
 int32_t bus_wave_index(const bus_wave_t *w, int64_t ts);
@@ -68,6 +78,13 @@ void bus_wave_levels(const bus_wave_t *w, unsigned c, uint8_t out[BUS_WAVE_N]);
 /* The decoder's line as it read it: converter dec_ch's levels (bus_wave_levels), or with diff the difference's
  * through its thresholds, dominant = 0 (as the CAN-L line). */
 void bus_wave_dec_levels(const bus_wave_t *w, uint8_t out[BUS_WAVE_N]);
+
+/* A line's last n changes to level `to` at or before sample k_end, oldest first, each the first sample at the new level
+ * (the change is between it and the sample before); returns how many there are (fewer than n near the window's
+ * start). On levels (bus_wave_levels), or on converter c's codes through the same front end with no levels buffer
+ * (for what places a unit without one: bus_unit_start). */
+uint8_t bus_wave_edges_lv(const uint8_t lv[BUS_WAVE_N], int32_t k_end, uint8_t to, int32_t *at, uint8_t n);
+uint8_t bus_wave_edges(const bus_wave_t *w, unsigned c, int32_t k_end, uint8_t to, int32_t *at, uint8_t n);
 
 /* The line's own bit time, from its levels alone (no rate assumed): the shortest pulse between two changes of level,
  * and the mean of the pulses up to BUS_WAVE_BIT_SPREAD_PCT % longer than it (one bit each, quantised by the samples),

@@ -15,6 +15,7 @@
 #include "can_catalog.h"
 #include "bus_wave.h"
 #include "can_bits.h"
+#include "bus_units.h"
 #include "can_baseline.h"
 
 /* Records waiting for a consumer: about a quarter of a second of a 500 kbit/s CAN bus at full load (~4000 frames/s,
@@ -34,6 +35,7 @@ typedef struct {
     can_bits_t  bits;
     can_place_t place;
     can_win_t   win;                              /* the edges view: the window it draws (can_deep.h) */
+    uint8_t     lv2[BUS_WAVE_N];                  /* the other line's levels: SPI's data, I2C's SDA */
     bus_units_t units;                            /* the waveform's units (bus_wave_units) */
     bus_band_t  band;                             /* the chosen unit's fields on the band (bus_band.h) */
 } bus_view_t;

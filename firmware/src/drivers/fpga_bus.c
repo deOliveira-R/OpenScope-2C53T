@@ -48,6 +48,12 @@ static bus_wave_t *volatile wbuf;
 static bus_view_t *wview;
 static bus_rec_t *hist;
 static uint32_t hist_head, hist_n;
+static struct {                               /* a held waveform taking its window's records (fill_add) */
+    bus_wave_t *w;
+    int64_t from, to;
+    uint32_t keep;
+    uint8_t head;
+} fill;
 static volatile int8_t wave_pub = -1;
 static volatile int8_t wave_held[BUS_POOL_WAVE_READERS] = { -1, -1 };
 _Static_assert(BUS_POOL_WAVE_READERS == 2u, "wave_held's initialiser: one -1 per reader");
@@ -65,6 +71,9 @@ static bool dec_diff, dec_diff_h_b;           /* the decoder on CAN-H minus CAN-
 static uint8_t dec_dth_lo, dec_dth_hi;
 static uint32_t dec_rate;                     /* ... its bit/s */
 static uint8_t dec_proto;                     /* ... its bus (bus_proto_t) */
+static uint8_t dec_data_bits, dec_parity;     /* ... a UART's frame */
+static uint8_t dec_spi_mode;                  /* ... an SPI's mode and bit order */
+static bool dec_spi_lsb;
 static volatile uint32_t trig_gen;            /* moves when what triggers the waveform changes (match, decoder, mode) */
 
 /* ---- the newest record: the acquisition task writes, any task reads (seq odd while it is being written) */
@@ -104,7 +113,8 @@ static bool req_wave_cfg;
 static uint8_t req_wave_sh, req_dec_ch, req_fe_inv;
 static uint16_t req_wave_pre;
 static uint32_t req_dec_rate;
-static uint8_t req_dec_proto;
+static uint8_t req_dec_proto, req_dec_data_bits, req_dec_parity, req_dec_spi_mode;
+static bool req_dec_spi_lsb;
 static bus_regw_t req_diff_regs[BUS_CFG_DIFF_REGS_MAX];
 static unsigned req_diff_n;
 static bool req_diff, req_diff_h_b;
@@ -220,6 +230,8 @@ static bool ring_reset(bool open)
     return true;
 }
 
+static void fill_add(const bus_rec_t *r);
+
 static void sink(void *ctx, const bus_rec_t *r)
 {
     (void)ctx;
@@ -240,6 +252,7 @@ static void sink(void *ctx, const bus_rec_t *r)
     last_seq++;
     last_rec_tick = xTaskGetTickCount();
     if (!ring || ring_load != fboot.core_loads) { st.no_ring++; return; }
+    if (fill.w) fill_add(r);                   /* the waveform held now */
     if (hist) {                                /* for the next waveform */
         hist[hist_head] = *r;
         hist_head = (hist_head + 1u) % BUS_WAVE_HIST;
@@ -308,8 +321,8 @@ static int8_t wave_free(void)
     return w;
 }
 
-/* A held waveform's settings and the records whose frames fall in it (taken when it is first seen held, so the
- * records are still in hist however long the read takes). */
+/* A held waveform's settings and the records whose frames fall in it, those in hist (taken when it is first seen
+ * held, before the poll; the poll adds the rest: fill_add). */
 static void wave_meta(bus_wave_t *w, uint32_t wts)
 {
     int64_t now;
@@ -323,19 +336,53 @@ static void wave_meta(bus_wave_t *w, uint32_t wts)
     w->diff = dec_diff; w->diff_h_b = dec_diff_h_b; w->dth_lo = dec_dth_lo; w->dth_hi = dec_dth_hi;
     w->rate = dec_rate;
     w->proto = dec_proto;
+    w->data_bits = dec_data_bits; w->parity = dec_parity;
+    w->spi_mode = dec_spi_mode; w->spi_lsb = dec_spi_lsb;
     w->trig_gen = trig_gen;
     w->deep = false;
     /* the records whose SOF is within one window before the first sample (a frame that began off the left edge)
-     * up to the newest sample: the newest BUS_WAVE_RECS of them, in arrival order */
+     * up to the newest sample: the newest of them (as many as the waveform keeps), in arrival order */
     const int64_t span = (int64_t)BUS_WAVE_N << wave_sh;
     const int64_t from = w->t_last - 2 * span;
-    uint32_t pick[BUS_WAVE_RECS], np = 0;
-    for (uint32_t j = 0; j < hist_n && np < BUS_WAVE_RECS; j++) {
+    /* a core with a deep capture keeps it in the place of the records past BUS_WAVE_CAN_RECS (bus_wave_t) */
+    const uint32_t keep = (caps2 & FPGA_CAN_CAP2_DEEP) ? BUS_WAVE_CAN_RECS : BUS_WAVE_RECS;
+    fill.from = from; fill.to = w->t_last; fill.keep = keep;
+    _Static_assert(BUS_WAVE_HIST <= UINT8_MAX + 1u, "pick holds hist's indices in bytes");
+    uint8_t pick[BUS_WAVE_RECS];
+    uint32_t np = 0;
+    for (uint32_t j = 0; j < hist_n && np < keep; j++) {
         const uint32_t i = (hist_head + BUS_WAVE_HIST - 1u - j) % BUS_WAVE_HIST;
-        if (hist[i].ts_ext >= from && hist[i].ts_ext <= w->t_last) pick[np++] = i;
+        if (hist[i].ts_ext >= from && hist[i].ts_ext <= w->t_last) pick[np++] = (uint8_t)i;
     }
     w->nrec = (uint8_t)np;
     for (uint32_t j = 0; j < np; j++) w->rec[j] = hist[pick[np - 1u - j]];
+    fill.head = (uint8_t)(np % keep);
+}
+
+/* The poll after a waveform was seen held drains the records of its window still in the FIFO: they go into it as
+ * they come (fill_add), oldest dropped past keep, so however many records that poll brings (more than hist holds,
+ * on a dense bus) none of the window's is pushed out by newer ones; then the ring is put in arrival order. */
+static void fill_add(const bus_rec_t *r)
+{
+    bus_wave_t *const w = fill.w;
+    if (r->ts_ext < fill.from || r->ts_ext > fill.to) return;
+    w->rec[fill.head] = *r;
+    fill.head = (uint8_t)((fill.head + 1u) % fill.keep);
+    if (w->nrec < fill.keep) w->nrec++;
+}
+
+static void rec_swap(bus_rec_t *a, bus_rec_t *b) { const bus_rec_t t = *a; *a = *b; *b = t; }
+static void rec_reverse(bus_rec_t *r, uint32_t n) { for (uint32_t i = 0; i < n / 2u; i++) rec_swap(&r[i], &r[n - 1u - i]); }
+
+static void fill_end(void)
+{
+    bus_wave_t *const w = fill.w;
+    fill.w = NULL;
+    if (!w || w->nrec < fill.keep || fill.head == 0u) return;   /* not wrapped: in order already */
+    /* full and wrapped: the oldest at head; rotate left by head (three reversals) */
+    rec_reverse(w->rec, fill.head);
+    rec_reverse(w->rec + fill.head, fill.keep - fill.head);
+    rec_reverse(w->rec, fill.keep);
 }
 
 /* Buffer wi published; the trigger then rests (run: until FPGA_BUS_WAVE_REST_MS have passed; single: for good). */
@@ -352,11 +399,10 @@ static void wave_publish(int8_t wi)
     wave_arm(false);                           /* rest */
 }
 
-/* The bus core: the held waveform read whole (op 13, which re-arms the capture in the core), then published. */
-static void wave_take(uint32_t wts)
+/* The bus core: the held waveform read whole (op 13, which re-arms the capture in the core), then published; its
+ * settings and records already in buffer wi (wave_meta, fill_add). */
+static void wave_take(int8_t wi)
 {
-    const int8_t wi = wave_free();
-    if (wi < 0) return;
     bus_wave_t *const w = &wbuf[wi];
     SPI3_CS_ASSERT();
     (void)spi3_xfer(FPGA_BUS_OP_WAVE_RD);
@@ -370,7 +416,6 @@ static void wave_take(uint32_t wts)
     }
     SPI3_CS_DEASSERT();
     if (!valid) return;                        /* restarted meanwhile (a resync's apply): nothing held */
-    wave_meta(w, wts);
     w->forced = (s1 & FPGA_BUS_SEAM_FORCED) != 0u;
     wave_publish(wi);
 }
@@ -444,12 +489,9 @@ static bool deep_same(const can_deep_status_t *a, const can_deep_status_t *b)
            a->win_slot == b->win_slot && a->win_full == b->win_full;
 }
 
-static void deep_start(uint32_t wts)
+static void deep_start(int8_t wi)
 {
-    const int8_t wi = wave_free();
-    if (wi < 0) return;                        /* every buffer busy: still held, tried again next turn */
     bus_wave_t *const w = &wbuf[wi];
-    wave_meta(w, wts);
     w->deep = true;
     w->log_cfg = deep_regs_val(FPGA_CAN_REG_LOG_CFG);
     w->win_cfg = deep_regs_val(FPGA_CAN_REG_WIN_CFG);
@@ -724,7 +766,8 @@ void fpga_bus_service(void)
     case REQ_APPLY:
         memcpy(cfg_regs, req_regs, sizeof cfg_regs); cfg_n = req_n;
         memcpy(th_lo, req_th_lo, sizeof th_lo); memcpy(th_hi, req_th_hi, sizeof th_hi);
-        wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; wave_pre = req_wave_pre; dec_ch = req_dec_ch; fe_inv = req_fe_inv; dec_rate = req_dec_rate; dec_proto = req_dec_proto;
+        wave_cfg = req_wave_cfg; wave_sh = req_wave_sh; wave_pre = req_wave_pre; dec_ch = req_dec_ch; fe_inv = req_fe_inv; dec_rate = req_dec_rate; dec_proto = req_dec_proto; dec_data_bits = req_dec_data_bits; dec_parity = req_dec_parity;
+        dec_spi_mode = req_dec_spi_mode; dec_spi_lsb = req_dec_spi_lsb;
         memcpy(diff_regs, req_diff_regs, sizeof diff_regs); diff_n = req_diff_n;
         dec_diff = req_diff && (caps2 & FPGA_CAN_CAP2_DIFF) != 0u;
         dec_diff_h_b = req_diff_h_b; dec_dth_lo = req_dth_lo; dec_dth_hi = req_dth_hi;
@@ -771,11 +814,14 @@ void fpga_bus_service(void)
     uint32_t wts = 0;
     const bool reading = dr_phase != DR_IDLE;  /* a deep capture being read: no E0 needed */
     const bool held = !reading && wave_on() && wave_armed && wave_held_now(&wts);
+    const int8_t wi = held ? wave_free() : -1; /* every buffer busy: still held, tried again next turn */
+    if (wi >= 0) { wave_meta(&wbuf[wi], wts); fill.w = &wbuf[wi]; }
     if (st.running) poll();
+    fill_end();
     if (dr_phase != DR_IDLE && wave_on()) deep_step();   /* (a resync in the poll dropped it: nothing to step) */
-    else if (held && wave_on()) {              /* (a resync in the poll restarted it: op 13 then finds nothing) */
-        if (deep_on()) deep_start(wts);
-        else wave_take(wts);
+    else if (wi >= 0 && wave_on()) {           /* (a resync in the poll restarted it: op 13 then finds nothing) */
+        if (deep_on()) deep_start(wi);
+        else wave_take(wi);
     }
     if (wave_on()) wave_tick();
     if (req == REQ_MARK) {                     /* after the poll: behind every record the core had at the press */
@@ -906,6 +952,8 @@ bool fpga_bus_configure(const bus_cfg_t *cfg, const uint8_t lo[2], const uint8_t
     req_n = bus_cfg_regs(cfg, req_regs, why);
     if (req_n == 0u) { release(); return false; }
     req_wave_cfg = cfg->wave; req_wave_sh = cfg->wave_sh; req_wave_pre = cfg->wave_pre; req_dec_ch = cfg->ch; req_dec_rate = cfg->rate; req_dec_proto = (uint8_t)cfg->proto;
+    req_dec_data_bits = cfg->data_bits; req_dec_parity = (uint8_t)cfg->parity;
+    req_dec_spi_mode = cfg->spi_mode; req_dec_spi_lsb = cfg->spi_lsb;
     req_diff_n = bus_cfg_diff_regs(cfg, req_diff_regs);
     req_diff = cfg->diff; req_diff_h_b = cfg->diff_h_b; req_dth_lo = cfg->dth_lo; req_dth_hi = cfg->dth_hi;
     req_fe_inv = cfg->inv ? (uint8_t)(1u << cfg->ch) : 0u;
@@ -1114,8 +1162,6 @@ void fpga_bus_wave_info(fpga_bus_wave_info_t *out)
     out->count = wave_count;
     out->trig_gen = trig_gen;
     out->age_ms = wave_count ? (uint32_t)((xTaskGetTickCount() - wave_t_take) * portTICK_PERIOD_MS) : 0u;
-    const int8_t pub = wave_pub;
-    bus_wave_t *const b = wbuf;
     out->on = wbuf != NULL && wave_cfg && st.running && (caps & FPGA_BUS_CAP_WAVE) != 0u;
     out->mode = wave_mode;
     out->waiting = out->on && wave_armed;

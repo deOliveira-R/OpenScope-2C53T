@@ -31,6 +31,7 @@ typedef enum {
     BUS_LINE_SDA,         /* I2C data */
     BUS_LINE_CAN,         /* a CAN wire, which one the scope finds (bus_auto: decoded both ways round); appended last:
                              bus.chN are kept with the session by value */
+    BUS_LINE_LIN,         /* a LIN bus (ISO 17987): a UART (8N1) whose frames begin with a break; appended (as can) */
     BUS_LINE_COUNT
 } bus_line_t;
 
@@ -147,13 +148,20 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why);
 
 /* The probes are on CAN only (CAN-L and / or CAN-H, nothing else): the Bus page's CAN views and softkeys. Cheap
  * enough for every display frame (bus_setup_cfg also checks the registers). */
-static inline bool bus_setup_line_can(uint8_t l) { return l == BUS_LINE_CANL || l == BUS_LINE_CANH || l == BUS_LINE_CAN; }
-static inline bool bus_setup_is_can(const bus_setup_t *s)
+static inline __attribute__((always_inline)) bool bus_setup_line_can(uint8_t l) { return l == BUS_LINE_CANL || l == BUS_LINE_CANH || l == BUS_LINE_CAN; }
+/* always inline (both): on the softkey bar's per-frame path (bus_screen_bar), whose code must stay in the zero-wait
+ * flash (ld/zero_wait_groups.ld); an out-of-line copy would be placed past it */
+static inline __attribute__((always_inline)) bool bus_setup_is_can(const bus_setup_t *s)
 {
     return (bus_setup_line_can(s->line[0]) || bus_setup_line_can(s->line[1])) &&
            (s->line[0] == BUS_LINE_OFF || bus_setup_line_can(s->line[0])) &&
            (s->line[1] == BUS_LINE_OFF || bus_setup_line_can(s->line[1]));
 }
+
+/* The views a bus has: CAN all of them (trace, IDs, edges, signals); another bus its trace and its list (the status
+ * page: ids). The view shown: bus.view when the bus has it, else the trace (bus.view stays for when CAN is back). */
+bool bus_view_valid(bool can, uint8_t v);
+uint8_t bus_setup_view_shown(const bus_setup_t *s);
 
 /* The wire of probe ch: what the user said for canl / canh, what was found for "can"; UNKNOWN for anything else. */
 bus_wire_t bus_setup_wire(const bus_setup_t *s, unsigned ch);

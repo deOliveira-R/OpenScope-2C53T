@@ -25,7 +25,7 @@ void bus_setup_defaults(bus_setup_t *s)
     *s = (bus_setup_t)BUS_SETUP_INIT;
 }
 
-typedef enum { FAM_NONE = 0, FAM_CAN, FAM_UART, FAM_KLINE, FAM_SPI, FAM_I2C } family_t;
+typedef enum { FAM_NONE = 0, FAM_CAN, FAM_UART, FAM_KLINE, FAM_SPI, FAM_I2C, FAM_LIN } family_t;
 
 static family_t family(uint8_t line)
 {
@@ -33,6 +33,7 @@ static family_t family(uint8_t line)
     case BUS_LINE_CANL: case BUS_LINE_CANH: case BUS_LINE_CAN: return FAM_CAN;
     case BUS_LINE_UART:                      return FAM_UART;
     case BUS_LINE_KLINE:                     return FAM_KLINE;
+    case BUS_LINE_LIN:                       return FAM_LIN;
     case BUS_LINE_SCK:  case BUS_LINE_SDATA: return FAM_SPI;
     case BUS_LINE_SCL:  case BUS_LINE_SDA:   return FAM_I2C;
     default:                                 return FAM_NONE;
@@ -107,6 +108,13 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
         c->proto = BUS_PROTO_KLINE;
         c->ch = (uint8_t)probe_on(s, BUS_LINE_KLINE);
         break;
+    case FAM_LIN:                                     /* 8N1 by the standard, whatever bus.parity / bus.bits say */
+        if (f0 == f1) { *why = "one LIN probe"; return false; }
+        c->proto = BUS_PROTO_LIN;
+        c->ch = (uint8_t)probe_on(s, BUS_LINE_LIN);
+        c->data_bits = BUS_BITS_MAX;
+        c->parity = BUS_PARITY_NONE;
+        break;
     case FAM_SPI:
         if (!pair(s, BUS_LINE_SCK, BUS_LINE_SDATA, c)) { *why = "SPI: a clock + a data"; return false; }
         c->proto = BUS_PROTO_SPI;
@@ -125,6 +133,16 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
     const char *cfg_why = "";
     if (bus_cfg_regs(c, regs, &cfg_why) == 0u) { *why = cfg_why; return false; }
     return true;
+}
+
+bool bus_view_valid(bool can, uint8_t v)
+{
+    return v < BUS_VIEW_COUNT && (can || v == BUS_VIEW_TRACE || v == BUS_VIEW_IDS);
+}
+
+uint8_t bus_setup_view_shown(const bus_setup_t *s)
+{
+    return bus_view_valid(bus_setup_is_can(s), s->view) ? s->view : (uint8_t)BUS_VIEW_TRACE;
 }
 
 bus_wire_t bus_setup_wire(const bus_setup_t *s, unsigned ch)
@@ -157,7 +175,9 @@ void bus_setup_match(const bus_setup_t *s, bus_match_t *m)
 {
     memset(m, 0, sizeof *m);
     /* the trace: the match's frames, or with the match off any record (the newest frame) */
-    m->wave_trig = (uint8_t)(1u << (s->match ? FPGA_BUS_WTRIG_CAN_MATCH : FPGA_BUS_WTRIG_REC));
+    /* LIN: the break (a framing error to the UART), so each waveform holds a frame from its start */
+    const bool lin = s->line[0] == BUS_LINE_LIN || s->line[1] == BUS_LINE_LIN;
+    m->wave_trig = (uint8_t)(1u << (s->match ? FPGA_BUS_WTRIG_CAN_MATCH : lin ? FPGA_BUS_WTRIG_ERR : FPGA_BUS_WTRIG_REC));
     if (!s->match) { m->err = BUS_MATCH_ERR_NEVER; return; }
     m->word = s->mid & CAN_KEY_MAX;
     m->mask = s->mmask & CAN_KEY_MAX;
@@ -177,7 +197,8 @@ void bus_setup_match(const bus_setup_t *s, bus_match_t *m)
 void bus_setup_window(uint8_t line, int32_t *min_mv, int32_t *max_mv)
 {
     if (bus_setup_line_can(line))     { *min_mv = BUS_FE_CAN_MIN_MV;   *max_mv = BUS_FE_CAN_MAX_MV; }
-    else if (line == BUS_LINE_KLINE)  { *min_mv = BUS_FE_KLINE_MIN_MV; *max_mv = BUS_FE_KLINE_MAX_MV; }
+    else if (line == BUS_LINE_KLINE || line == BUS_LINE_LIN)   /* both on the car's battery voltage */
+                                      { *min_mv = BUS_FE_KLINE_MIN_MV; *max_mv = BUS_FE_KLINE_MAX_MV; }
     else                              { *min_mv = BUS_FE_LOGIC_MIN_MV; *max_mv = BUS_FE_LOGIC_MAX_MV; }
 }
 

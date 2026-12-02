@@ -142,7 +142,7 @@ can_err_mark_t can_bits_error(const can_frame_t *f, const can_bits_t *b, const c
     return m;
 }
 
-void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_t *p, can_phys_t *out)
+void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_t *p, bus_phys_t *out)
 {
     memset(out, 0, sizeof *out);
     const uint8_t good = p->first_bad < b->n ? p->first_bad : b->n;   /* the bits the line agreed with */
@@ -157,8 +157,8 @@ void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_
         }
         out->ok[c] = cnt[0] > 0 && cnt[1] > 0;
         if (out->ok[c]) {
-            out->rec_q[c] = sum[1] * CAN_PHYS_CODE_Q / cnt[1];
-            out->dom_q[c] = sum[0] * CAN_PHYS_CODE_Q / cnt[0];
+            out->rec_q[c] = sum[1] * BUS_PHYS_CODE_Q / cnt[1];
+            out->dom_q[c] = sum[0] * BUS_PHYS_CODE_Q / cnt[0];
         }
     }
     /* the frame's bit time only when the line agreed with all of it: a few bits that agree by chance (a wrong rate)
@@ -168,15 +168,15 @@ void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_
     const unsigned c = w->dec_ch;
     if (!out->ok[c]) return;
     const int32_t rec = out->rec_q[c], dom = out->dom_q[c], swing = dom - rec;
-    const int32_t lo = rec + swing * CAN_PHYS_EDGE_LO / 100, hi = rec + swing * CAN_PHYS_EDGE_HI / 100;
+    const int32_t lo = rec + swing * BUS_PHYS_EDGE_LO / 100, hi = rec + swing * BUS_PHYS_EDGE_HI / 100;
     for (uint8_t i = 1; i < good; i++) {
         if (b->b[i].v == b->b[i - 1u].v || p->seen[i] == CAN_BIT_OFF || p->seen[i - 1u] == CAN_BIT_OFF) continue;
-        const unsigned kind = b->b[i].v == 0u ? CAN_PHYS_EDGE_IN : CAN_PHYS_EDGE_OUT;
+        const unsigned kind = b->b[i].v == 0u ? BUS_PHYS_EDGE_IN : BUS_PHYS_EDGE_OUT;
         const int32_t mid = p->start[i] / CAN_BITS_Q;
         uint8_t between = 0;
         for (int32_t k = mid - 1; k <= mid + 1; k++) {       /* the edge falls within a sample of where it was placed */
             if (k < 0 || k >= (int32_t)BUS_WAVE_N) continue;
-            const int32_t x = w->code[c][k] * CAN_PHYS_CODE_Q;
+            const int32_t x = w->code[c][k] * BUS_PHYS_CODE_Q;
             if ((x - lo) * (x - hi) < 0) between++;           /* strictly between the 10 % and 90 % levels */
         }
         out->edges[kind]++;

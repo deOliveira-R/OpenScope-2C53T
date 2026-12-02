@@ -1,0 +1,27 @@
+/* A held waveform's units: what the Bus trace places one at a time, lists a row each and steps through with
+ * LEFT / RIGHT, made of the waveform's records by its bus (bus_wave_t proto): a CAN frame is its record; a UART
+ * message is the bytes of one converter that follow each other with less than a frame of idle between them (the gap
+ * the bus core's UART itself takes for a boundary, uart_rx.sv), a break beginning a new one (the K-line's wake-up);
+ * a LIN frame is its break and the bytes up to the next one (its response space may be longer than a frame of idle);
+ * an SPI frame is its words up to its end (REC_SPI_END, or a partial word), a word marked first beginning a new one;
+ * an I2C transaction is its bytes from a START to the STOP, repeated STARTs within it. Pure, host tested
+ * (tests/test_bus_wave.c, tests/test_spi_bits.c, tests/test_i2c_bits.c). */
+#ifndef BUS_UNITS_H
+#define BUS_UNITS_H
+
+#include <stdint.h>
+#include "bus_wave.h"
+
+typedef struct { uint8_t first, last; } bus_unit_t;   /* rec[first..last] */
+typedef struct {
+    uint8_t    n;
+    bus_unit_t u[BUS_WAVE_RECS];
+} bus_units_t;
+
+void bus_wave_units(const bus_wave_t *w, bus_units_t *out);
+/* When a unit starts on the line (core clocks, the records' time base). */
+int64_t bus_unit_start(const bus_wave_t *w, const bus_unit_t *u);
+/* The trigger's unit: the last that starts at or before the trigger's sample (else the first); -1: none. */
+int bus_wave_trigger_unit(const bus_wave_t *w, const bus_units_t *u);
+
+#endif

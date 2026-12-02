@@ -54,9 +54,39 @@ typedef struct {
 } bus_band_t;
 
 void bus_band_clear(bus_band_t *b);
-/* a run [a, b) with its tone and label (NULL: none); false: no room left (the run is not kept) */
+/* a run [a, b) with its tone and label (NULL: none), after the runs before it (one that begins inside the last is
+ * moved to its end; nothing left of it: none kept); false: no room left */
 bool bus_band_run(bus_band_t *b, int32_t a, int32_t e, uint8_t tone, const char *label);
 /* a notch at place at; false: no room left */
 bool bus_band_notch(bus_band_t *b, int32_t at);
+
+/* The line under a placed unit, for the physical strip, any family: each converter's code (x BUS_PHYS_CODE_Q) at the
+ * middle of the bits the line agreed with, at either level (rec_q: CAN's recessive, the UART's idle high; dom_q:
+ * CAN's dominant, the low), the bit time the line's edges give (1/BUS_BAND_Q sample; 0: none to measure), and how
+ * many samples the slowest edge into and out of the low (CAN: dominant) level spends between the two levels.
+ * Built by can_phys_measure, uart_phys_measure. */
+#define BUS_PHYS_CODE_Q    16
+#define BUS_PHYS_EDGE_LO   10    /* % of the swing: an edge's sample counts as between levels from here ... */
+#define BUS_PHYS_EDGE_HI   90    /* ... to here */
+enum { BUS_PHYS_EDGE_IN = 0, BUS_PHYS_EDGE_OUT, BUS_PHYS_EDGES };
+#define BUS_PHYS_FLAT_SAMPLES 1  /* a sample counts for its level when this many either side have it too: away from the
+                                    edges, whose samples are between the levels */
+typedef struct {
+    bool     ok[2];                  /* both levels seen on converter c */
+    int32_t  rec_q[2], dom_q[2];     /* codes x BUS_PHYS_CODE_Q */
+    int32_t  bit_q;                  /* the bit time measured (1/BUS_BAND_Q sample); 0: no edge to measure it by */
+    uint8_t  edge_samples[BUS_PHYS_EDGES];
+    uint8_t  edges[BUS_PHYS_EDGES];  /* edges looked at */
+} bus_phys_t;
+
+/* For lines whose bits are not read one by one at their middle (SPI, I2C: a clock and a data line), on samples
+ * [k0, k1) of n: converter c's levels (code its codes, lv its levels) as the mean code of the samples inside flat
+ * stretches (BUS_PHYS_FLAT_SAMPLES), high into rec_q[c] and low into dom_q[c], ok[c] when both are seen; and, with
+ * those levels known, the samples its slowest edge into and out of the low spends between them (as
+ * uart_phys_measure: the samples around each change strictly between BUS_PHYS_EDGE_LO and _HI % of the swing). */
+void bus_phys_levels(const uint8_t *code, const uint8_t *lv, int32_t n, int32_t k0, int32_t k1, unsigned c,
+                     bus_phys_t *out);
+void bus_phys_edges(const uint8_t *code, const uint8_t *lv, int32_t n, int32_t k0, int32_t k1, unsigned c,
+                    bus_phys_t *out);
 
 #endif

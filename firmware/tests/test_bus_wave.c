@@ -3,6 +3,7 @@
 #include <string.h>
 #include "bus_wave.h"
 #include "bus_cfg.h"
+#include "bus_units.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -73,6 +74,30 @@ static void units(void)
     w.nrec = 0;
     bus_wave_units(&w, &u);
     CHECK(u.n == 0u && bus_wave_trigger_unit(&w, &u) == -1);
+
+    /* SPI frames: up to the end or a partial word, a first word beginning one; an end with no word open is none */
+    const struct { uint8_t type, flags; } spi[7] = {
+        { FPGA_BUS_REC_SPI_WORD, 1u << FPGA_BUS_F_SPI_FIRST }, { FPGA_BUS_REC_SPI_WORD, 0 }, { FPGA_BUS_REC_SPI_END, 0 },
+        { FPGA_BUS_REC_SPI_WORD, 1u << FPGA_BUS_F_SPI_FIRST }, { FPGA_BUS_REC_SPI_WORD, 1u << FPGA_BUS_F_SPI_PART },
+        { FPGA_BUS_REC_SPI_END, 0 }, { FPGA_BUS_REC_SPI_WORD, 0 } };
+    memset(w.rec, 0, sizeof w.rec);
+    for (unsigned i = 0; i < 7u; i++) { w.rec[i].type = spi[i].type; w.rec[i].flags = spi[i].flags; w.rec[i].ts_ext = t_pre + 1000 * (int64_t)i; }
+    w.nrec = 7; w.proto = BUS_PROTO_SPI;
+    bus_wave_units(&w, &u);
+    CHECK(u.n == 3u && u.u[0].first == 0u && u.u[0].last == 2u && u.u[1].first == 3u && u.u[1].last == 4u &&
+          u.u[2].first == 6u && u.u[2].last == 6u);
+    /* I2C transactions: START to STOP, a repeated START within; bytes whose START was before the samples make one */
+    const struct { uint8_t type, flags; } i2c[8] = {
+        { FPGA_BUS_REC_I2C_BYTE, 0 }, { FPGA_BUS_REC_I2C_STOP, 0 }, { FPGA_BUS_REC_I2C_STOP, 0 },
+        { FPGA_BUS_REC_I2C_BYTE, (1u << FPGA_BUS_F_I2C_START) | (1u << FPGA_BUS_F_I2C_ADDR) },
+        { FPGA_BUS_REC_I2C_BYTE, (1u << FPGA_BUS_F_I2C_RSTART) | (1u << FPGA_BUS_F_I2C_ADDR) },
+        { FPGA_BUS_REC_I2C_BYTE, 0 }, { FPGA_BUS_REC_I2C_STOP, 0 },
+        { FPGA_BUS_REC_I2C_BYTE, (1u << FPGA_BUS_F_I2C_START) | (1u << FPGA_BUS_F_I2C_ADDR) } };
+    for (unsigned i = 0; i < 8u; i++) { w.rec[i].type = i2c[i].type; w.rec[i].flags = i2c[i].flags; w.rec[i].ts_ext = t_pre + 1000 * (int64_t)i; }
+    w.nrec = 8; w.proto = BUS_PROTO_I2C;
+    bus_wave_units(&w, &u);
+    CHECK(u.n == 3u && u.u[0].first == 0u && u.u[0].last == 1u && u.u[1].first == 3u && u.u[1].last == 6u &&
+          u.u[2].first == 7u && u.u[2].last == 7u);
 }
 
 int main(void)

@@ -22,6 +22,11 @@
 #include "scope_frontend.h"  /* the range and position Bus holds each probe on */
 #include "can_catalog.h"
 #include "can_bits.h"
+#include "uart_bits.h"
+#include "lin_frame.h"
+#include "spi_bits.h"
+#include "i2c_bits.h"
+#include "bus_units.h"
 #include "can_edge.h"         /* the edges view: one edge measured */
 #include "bus_trig_screen.h"
 #include "softkey.h"         /* SOFTKEY_BAR_Y: the page ends above the bar */
@@ -74,6 +79,7 @@ static const char *family_name(bus_proto_t p)
     case BUS_PROTO_KLINE: return "K-line";
     case BUS_PROTO_SPI:   return "SPI";
     case BUS_PROTO_I2C:   return "I2C";
+    case BUS_PROTO_LIN:   return "LIN";
     default:              return "?";
     }
 }
@@ -659,10 +665,12 @@ static void band_paint(const bus_band_t *bd, uint32_t k0, uint32_t span, const t
         if (xb <= xa || xa < done) continue;
         const uint16_t bg = band_tone(r->tone, th);
         band_fill(done, xa, th->background);
-        if (r->label[0] && font_string_width(r->label, &font_small) + 2u <= (uint32_t)(xb - xa))   /* with its label */
-            band_label(xa, xb - 1, r->label, th->background, bg, FONT_ALIGN_CENTER);
-        else
-            band_fill(xa, xb - 1, bg);
+        /* with its label, or its last word when the whole does not fit ("ID 21" -> "21") */
+        const char *sp = strrchr(r->label, ' ');
+        const char *lab = r->label[0] && font_string_width(r->label, &font_small) + 2u <= (uint32_t)(xb - xa) ? r->label :
+                          sp && font_string_width(sp + 1, &font_small) + 2u <= (uint32_t)(xb - xa) ? sp + 1 : NULL;
+        if (lab) band_label(xa, xb - 1, lab, th->background, bg, FONT_ALIGN_CENTER);
+        else     band_fill(xa, xb - 1, bg);
         band_fill(xb - 1, xb, th->background);                /* a column between two runs */
         done = xb;
     }
@@ -693,7 +701,7 @@ static void band_paint(const bus_band_t *bd, uint32_t k0, uint32_t span, const t
     if (bd->err) err_mark(bd, k0, span, th);
 }
 
-/* volts of a code (x CAN_PHYS_CODE_Q) on probe c: the scope's calibration for the range Bus holds it on, 0 V where
+/* volts of a code (x BUS_PHYS_CODE_Q) on probe c: the scope's calibration for the range Bus holds it on, 0 V where
  * the position in force puts it (the bus core gives raw converter codes: the record's plus ADC_REC_OFFSET); false:
  * no volts */
 static bool volts_mv(unsigned c, int32_t code_q, int32_t *mv)
@@ -702,7 +710,7 @@ static bool volts_mv(unsigned c, int32_t code_q, int32_t *mv)
     const float vpc = scope_cal_volts_per_count((uint8_t)(c + 1u), range);
     if (vpc <= 0.0f) return false;
     const int zero = scope_measure_zero_for(scope_vpos_active(), scope_frontend_pos((uint8_t)(c + 1u))).v + ADC_REC_OFFSET;
-    *mv = (int32_t)(((float)code_q / CAN_PHYS_CODE_Q - (float)zero) * vpc * MV_PER_V);
+    *mv = (int32_t)(((float)code_q / BUS_PHYS_CODE_Q - (float)zero) * vpc * MV_PER_V);
     return true;
 }
 
@@ -720,11 +728,11 @@ static uint32_t bit_text(const bus_wave_t *w, int32_t q, char *t, size_t n)
     return ps ? (uint32_t)(PS_PER_S / ps) : 0u;
 }
 
-static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t *s, const can_phys_t *ph,
+static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t *s, const bus_phys_t *ph,
                        const theme_t *th)
 {
     char v[96], a[12], b[12];
-    int k = snprintf(v, sizeof v, "rec/dom ");
+    int k = snprintf(v, sizeof v, w->proto == BUS_PROTO_CAN ? "rec/dom " : "high/low ");
     int32_t dom_mv[2] = { 0, 0 };
     bool have[2] = { false, false };
     const unsigned top_c = top_converter(s);
@@ -739,7 +747,7 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
             dom_mv[c] = dmv; have[c] = true;
         } else {
             k += snprintf(v + k, sizeof v - (size_t)k, "CH%u %ld/%ld codes  ", c + 1u,
-                          (long)(ph->rec_q[c] / CAN_PHYS_CODE_Q), (long)(ph->dom_q[c] / CAN_PHYS_CODE_Q));
+                          (long)(ph->rec_q[c] / BUS_PHYS_CODE_Q), (long)(ph->dom_q[c] / BUS_PHYS_CODE_Q));
         }
         if (k >= (int)sizeof v) break;
     }
@@ -775,7 +783,8 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
         const uint32_t rate = bit_text(w, ph->bit_q, t, sizeof t);
         const int64_t ppm = w->rate ? ((int64_t)rate - (int64_t)w->rate) * PPM / (int64_t)w->rate : 0;
         const int64_t a = ppm < 0 ? -ppm : ppm;
-        k += snprintf(v, sizeof v, "bit %s us (%s%ld.%ld%%)   ", t, ppm < 0 ? "-" : "+", (long)(a / PPM_PER_PCT),
+        k += snprintf(v, sizeof v, "%s %s us (%s%ld.%ld%%)   ", w->proto == BUS_PROTO_SPI ? "clock" : "bit", t,
+                      ppm < 0 ? "-" : "+", (long)(a / PPM_PER_PCT),
                       (long)((a / PPM_PER_PERMILLE) % 10));
     } else {                                   /* the line's own, from its shortest pulses: what a wrong rate shows */
         const int32_t q = bus_wave_bit_estimate(lv);
@@ -786,12 +795,43 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
         line(TR_PHYS_ROW + 1u, v, th->warning, th);
         return;
     }
-    const uint8_t es = ph->edge_samples[CAN_PHYS_EDGE_IN] > ph->edge_samples[CAN_PHYS_EDGE_OUT] ?
-                       ph->edge_samples[CAN_PHYS_EDGE_IN] : ph->edge_samples[CAN_PHYS_EDGE_OUT];
-    if (ph->edges[CAN_PHYS_EDGE_IN] + ph->edges[CAN_PHYS_EDGE_OUT] == 0u) snprintf(v + k, sizeof v - (size_t)k, "edges: none");
+    const uint8_t es = ph->edge_samples[BUS_PHYS_EDGE_IN] > ph->edge_samples[BUS_PHYS_EDGE_OUT] ?
+                       ph->edge_samples[BUS_PHYS_EDGE_IN] : ph->edge_samples[BUS_PHYS_EDGE_OUT];
+    if (ph->edges[BUS_PHYS_EDGE_IN] + ph->edges[BUS_PHYS_EDGE_OUT] == 0u) snprintf(v + k, sizeof v - (size_t)k, "edges: none");
     else if (es <= 1u) snprintf(v + k, sizeof v - (size_t)k, "edges < %lu ns (a sample)", (unsigned long)ns_per_sample);
     else snprintf(v + k, sizeof v - (size_t)k, "edges ~%lu ns", (unsigned long)(es * ns_per_sample));
     line(TR_PHYS_ROW + 1u, v, th->text_primary, th);
+}
+
+#define KHZ_HZ  1000u
+#define I2C_FM_HZ   400000u           /* UM10204: fast mode up to 400 kbit/s, fast mode plus up to 1 Mbit/s */
+#define I2C_SM_HZ   100000u
+
+/* I2C's second strip line: the clock's rate and both lines' rise times (30-70 %, UM10204's t_r) against the limit of
+ * the mode bus.rate puts the bus in; one no longer than a sample is shown as at most that (the waveform's rate bounds it) */
+static void i2c_rise_line(const bus_wave_t *w, const i2c_phys_t *ip, const theme_t *th)
+{
+    const uint32_t limit = w->rate <= I2C_SM_HZ ? I2C_TR_MAX_SM_NS : w->rate <= I2C_FM_HZ ? I2C_TR_MAX_FM_NS : I2C_TR_MAX_FMP_NS;
+    const int32_t sample_ns = i2c_q_ns(w, BUS_BAND_Q);
+    char v[96];
+    int k = 0;
+    if (ip->phys.bit_q > 0) {
+        const int32_t per_ns = i2c_q_ns(w, ip->phys.bit_q);
+        if (per_ns > 0) k = snprintf(v, sizeof v, "SCL %lu kHz  ", (unsigned long)(NS_PER_S / (uint32_t)per_ns / KHZ_HZ));
+    }
+    bool slow = false;
+    const char *name[2] = { "SCL", "SDA" };
+    const unsigned conv[2] = { i2c_scl_converter(w), i2c_sda_converter(w) };
+    k += snprintf(v + k, sizeof v - (size_t)k, "rise");
+    for (unsigned i = 0; i < 2u && k < (int)sizeof v; i++) {
+        const unsigned c = conv[i];
+        if (!ip->rises[c]) continue;
+        const int32_t ns = i2c_q_ns(w, ip->rise_q[c]);
+        if (ns > sample_ns) { k += snprintf(v + k, sizeof v - (size_t)k, " %s %ld ns", name[i], (long)ns); slow |= ns > (int32_t)limit; }
+        else                k += snprintf(v + k, sizeof v - (size_t)k, " %s <%ld ns", name[i], (long)sample_ns);
+    }
+    if (k < (int)sizeof v) snprintf(v + k, sizeof v - (size_t)k, " (max %lu)", (unsigned long)limit);
+    line(TR_PHYS_ROW + 1u, v, slow ? th->warning : th->text_primary, th);
 }
 
 /* the unit to place: the trigger's (the last that starts before the trigger's sample), moved by LEFT/RIGHT */
@@ -805,15 +845,82 @@ static int chosen_unit(const bus_wave_t *w, const bus_units_t *us)
     return c;
 }
 
-/* a unit's row text after its time: its family's words (CAN: the frame) */
+#define UNIT_TEXT_ASCII_LO  0x20    /* bytes shown as letters: printable ASCII */
+#define UNIT_TEXT_ASCII_HI  0x7E
+
+/* a unit's row text after its time: its family's words (CAN: the frame; a UART message: its bytes, then as letters) */
 static void unit_text(const bus_wave_t *w, const bus_unit_t *un, char *v, size_t n)
 {
-    record_text(&w->rec[un->first], v, n);
+    const bus_rec_t *r0 = &w->rec[un->first];
+    if (w->proto == BUS_PROTO_SPI || w->proto == BUS_PROTO_I2C) {
+        int k = 0;
+        for (uint8_t i = un->first; i <= un->last && k < (int)n; i++) {
+            const bus_rec_t *r = &w->rec[i];
+            const uint16_t p = r->npay ? r->pay[0] : 0u;
+            if (r->type == FPGA_BUS_REC_SPI_WORD) {
+                const unsigned nb = (p >> SPI_REC_NBITS_SH) & SPI_REC_NBITS_MASK;
+                k += nb < SPI_WORD_MAX ? snprintf(v + k, n - (size_t)k, "%s%u bits", k ? " " : "", nb)
+                                       : snprintf(v + k, n - (size_t)k, "%s%02X", k ? " " : "", p & SPI_REC_DATA_MASK);
+            } else if (r->type == FPGA_BUS_REC_I2C_BYTE) {
+                const bool st = (r->flags >> FPGA_BUS_F_I2C_START) & 1u, rs = (r->flags >> FPGA_BUS_F_I2C_RSTART) & 1u;
+                const bool ad = (r->flags >> FPGA_BUS_F_I2C_ADDR) & 1u, ack = (p >> I2C_REC_ACK_BIT) & 1u;
+                const uint8_t b = (uint8_t)(p & I2C_REC_DATA_MASK);
+                if (ad) k += snprintf(v + k, n - (size_t)k, "%s%s %02X%c%s", k ? " " : "", rs ? "Sr" : st ? "S" : "",
+                                      b >> 1, (b & 1u) ? 'R' : 'W', ack ? "" : " N");
+                else    k += snprintf(v + k, n - (size_t)k, " %02X%s", b, ack ? "" : " N");
+            } else if (r->type == FPGA_BUS_REC_I2C_STOP) {
+                k += snprintf(v + k, n - (size_t)k, " P");
+            }
+        }
+        if (k == 0) snprintf(v, n, "-");
+        return;
+    }
+    if (w->proto == BUS_PROTO_LIN) {
+        lin_frame_t f;
+        lin_frame_of(w, un->first, un->last, &f);
+        lin_frame_text(&f, v, (unsigned)n);
+        return;
+    }
+    if (r0->type != FPGA_BUS_REC_UART_A && r0->type != FPGA_BUS_REC_UART_B) { record_text(r0, v, n); return; }
+    char asc[BUS_WAVE_RECS + 1u];
+    unsigned na = 0;
+    int k = snprintf(v, n, "CH%u:", uart_rec_converter(w, r0) + 1u);
+    for (uint8_t i = un->first; i <= un->last && k < (int)n; i++) {
+        const bus_rec_t *r = &w->rec[i];
+        const uint8_t b = (uint8_t)r->pay[0];
+        if ((r->flags >> FPGA_BUS_F_UART_BRK) & 1u) { k += snprintf(v + k, n - (size_t)k, " brk"); continue; }
+        k += snprintf(v + k, n - (size_t)k, " %02X%s", b, r->flags ? "!" : "");
+        asc[na++] = (char)(b >= UNIT_TEXT_ASCII_LO && b <= UNIT_TEXT_ASCII_HI ? b : '.');
+    }
+    asc[na] = '\0';
+    if (na && k < (int)n) snprintf(v + k, n - (size_t)k, "  %s", asc);
 }
 
 /* a unit's row colour: an error in the warning colour, a CAN match (under the trigger in force) in the trigger's */
 static uint16_t unit_colour(const bus_wave_t *w, const bus_unit_t *un, bool fresh, const theme_t *th)
 {
+    if (w->proto == BUS_PROTO_LIN) {                   /* a frame's fault: sync, PID parity, checksum, a byte's */
+        lin_frame_t f;
+        lin_frame_of(w, un->first, un->last, &f);
+        return lin_frame_bad(&f) ? th->warning : th->text_primary;
+    }
+    if (w->proto == BUS_PROTO_SPI) return th->text_primary;
+    if (w->proto == BUS_PROTO_I2C) {                   /* an address nobody acknowledged */
+        for (uint8_t i = un->first; i <= un->last; i++) {
+            const bus_rec_t *r = &w->rec[i];
+            if (r->type == FPGA_BUS_REC_I2C_BYTE && ((r->flags >> FPGA_BUS_F_I2C_ADDR) & 1u) && r->npay &&
+                !((r->pay[0] >> I2C_REC_ACK_BIT) & 1u)) return th->warning;
+        }
+        return th->text_primary;
+    }
+    if (w->proto != BUS_PROTO_CAN) {                   /* a framing or parity error, a break is not one */
+        for (uint8_t i = un->first; i <= un->last; i++) {
+            const uint8_t fl = w->rec[i].flags;
+            if (((fl >> FPGA_BUS_F_UART_BRK) & 1u) == 0u && fl & ((1u << FPGA_BUS_F_UART_FERR) | (1u << FPGA_BUS_F_UART_PERR)))
+                return th->warning;
+        }
+        return th->text_primary;
+    }
     can_frame_t f;
     const bool can = can_frame_from_rec(&w->rec[un->first], &f);
     return (can && f.errs) ? th->warning : (can && f.matched && fresh ? th->trigger : th->text_primary);
@@ -852,7 +959,10 @@ static void page_head(const bus_setup_t *s, const char *decoder, const fpga_bus_
                         waiting ? "run: waiting" : "run";
     const bool state_ok = wi->mode == BUS_CAPTURE_RUN && !waiting;
     if (s->match) { can_key_text(s->mid, key, sizeof key); prop_format(P(BUS_MERR), s->merr, m, sizeof m); }
-    snprintf(v, sizeof v, "%s   trig %s%s%s", decoder, s->match ? key : "any frame", s->match ? " " : "", s->match ? m : "");
+    snprintf(v, sizeof v, "%s   trig %s%s%s", decoder, s->match ? key : bus_setup_is_can(s) ? "any frame" :
+             (s->line[0] == BUS_LINE_LIN || s->line[1] == BUS_LINE_LIN) ? "break" :
+             (s->line[0] == BUS_LINE_SCK || s->line[1] == BUS_LINE_SCK) ? "any word" : "any byte",
+             s->match ? " " : "", s->match ? m : "");
     const uint16_t sw = (uint16_t)(font_string_width(state, &font_small) + TR_STATE_GAP + TR_STATE_PAD);
     lcd_fill_rect(0, row_y(0), BUS_LABEL_X, BUS_ROW_H, th->background);
     row_box(0, BUS_LABEL_X, (uint16_t)(LCD_WIDTH - BUS_LABEL_X - sw), v, th->text_primary, th->background);
@@ -881,19 +991,48 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         if (w) fpga_bus_wave_release(FPGA_BUS_WAVE_READER_DISPLAY);
         return;
     }
-    bus_wave_dec_levels(w, work->lv);
     bus_wave_units(w, &work->units);
     const int ci = chosen_unit(w, &work->units);
     const int tu = bus_wave_trigger_unit(w, &work->units);
     bus_screen_sel_limits(tu > 0 ? (unsigned)tu : 0u, tu >= 0 ? work->units.n - 1u - (unsigned)tu : 0u);
+    const bus_unit_t *un = ci >= 0 ? &work->units.u[ci] : NULL;
     bus_band_t *const bd = &work->band;
-    can_frame_t f;
+    bus_phys_t ph;
+    i2c_phys_t ip;
     bool placed = false;
-    if (ci >= 0 && can_bits_on_wave(w, work->lv, &w->rec[work->units.u[ci].first], w->rate, &f, &work->bits, &work->place)) {
-        const can_err_mark_t em = can_bits_error(&f, &work->bits, &work->place, work->lv, BUS_WAVE_N,
-                                                 can_bits_bit_q(w, w->rate));
-        can_bits_band(&f, &work->bits, &work->place, &em, bd);
-        placed = bd->n > 0u || bd->differs;
+    if (w->proto == BUS_PROTO_CAN) {                      /* the decoder's line: one wire, or the difference */
+        bus_wave_dec_levels(w, work->lv);
+        can_frame_t f;
+        if (un && can_bits_on_wave(w, work->lv, &w->rec[un->first], w->rate, &f, &work->bits, &work->place)) {
+            const can_err_mark_t em = can_bits_error(&f, &work->bits, &work->place, work->lv, BUS_WAVE_N,
+                                                     can_bits_bit_q(w, w->rate));
+            can_bits_band(&f, &work->bits, &work->place, &em, bd);
+            can_phys_measure(w, &work->bits, &work->place, &ph);
+            placed = bd->n > 0u || bd->differs;
+        }
+    } else if (w->proto == BUS_PROTO_SPI || w->proto == BUS_PROTO_I2C) {   /* a clock and a data line */
+        const bool spi = w->proto == BUS_PROTO_SPI;
+        bus_wave_levels(w, spi ? spi_clk_converter(w) : i2c_scl_converter(w), work->lv);
+        bus_wave_levels(w, spi ? spi_data_converter(w) : i2c_sda_converter(w), work->lv2);
+        if (un) {
+            if (spi) {
+                spi_band(w, work->lv, work->lv2, un->first, un->last, bd);
+                spi_phys_measure(w, work->lv, work->lv2, un->first, un->last, &ph);
+            } else {
+                i2c_band(w, work->lv, work->lv2, un->first, un->last, bd);
+                i2c_phys_measure(w, work->lv, work->lv2, un->first, un->last, &ip);
+                ph = ip.phys;
+            }
+            placed = bd->n > 0u || bd->differs;
+        }
+    } else {                                              /* a UART message, a LIN frame: its converter's line */
+        bus_wave_levels(w, un ? uart_rec_converter(w, &w->rec[un->first]) : w->dec_ch, work->lv);
+        if (un) {
+            if (w->proto == BUS_PROTO_LIN) lin_band(w, work->lv, un->first, un->last, bd);
+            else                           uart_band(w, work->lv, un->first, un->last, bd);
+            uart_phys_measure(w, work->lv, un->first, un->last, &ph);
+            placed = bd->n > 0u || bd->differs;
+        }
     }
     uint32_t k0 = 0, span = BUS_WAVE_N;                     /* the whole waveform, or the unit and some line */
     if (placed) {
@@ -907,14 +1046,16 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
     if (placed) band_paint(bd, k0, span, th);
     else band_fill(0, (int32_t)TR_W, th->background);
     if (placed) {
-        can_phys_t ph;
-        can_phys_measure(w, &work->bits, &work->place, &ph);
         phys_lines(w, work->lv, s, &ph, th);
+        if (w->proto == BUS_PROTO_I2C) i2c_rise_line(w, &ip, th);
     } else {
         char v[64];
         if (offscale_text(s, v, sizeof v)) line(TR_PHYS_ROW, v, th->warning, th);
-        else line(TR_PHYS_ROW, w->forced ? "forced: the line as it is (nothing triggered)"
-                                                                              : "no CAN frame in this waveform",
+        else line(TR_PHYS_ROW, w->forced ? "forced: the line as it is (nothing triggered)" :
+                               w->proto == BUS_PROTO_CAN ? "no CAN frame in this waveform" :
+                               w->proto == BUS_PROTO_LIN ? "no LIN frame in this waveform" :
+                               w->proto == BUS_PROTO_SPI ? "no SPI word in this waveform" :
+                               w->proto == BUS_PROTO_I2C ? "no I2C byte in this waveform" : "no byte in this waveform",
                   th->text_secondary, th);
         row_text(TR_PHYS_ROW + 1u, "", th->text_primary, th->background);
     }
@@ -1159,16 +1300,19 @@ void bus_ui_draw(bool full)
                  st.running ? "" : " not running");
     }
     const bool can = bus_setup_is_can(&s);        /* the CAN views (and their softkeys), set up or not */
-    if (can && (s.view == BUS_VIEW_TRACE || s.view == BUS_VIEW_EDGES)) {
+    const uint8_t view = bus_setup_view_shown(&s);
+    if (view == BUS_VIEW_TRACE || view == BUS_VIEW_EDGES) {
         /* the trace's status line is shared with the trigger and the run state: the decoder in short */
+        const bool clocked = c.proto == BUS_PROTO_SPI || c.proto == BUS_PROTO_I2C;   /* bus.rate: the clock's */
         if (fpga_bus_active() && s.run && cfg)
-            snprintf(d, sizeof d, s.rate % BIT_PER_KBIT ? "CAN %lu bit/s CH%u%s" : "CAN %lu kbit/s CH%u%s",
-                     (unsigned long)(s.rate % BIT_PER_KBIT ? s.rate : s.rate / BIT_PER_KBIT), c.ch + 1u,
-                     st.running ? "" : " not running");
-        if (s.view == BUS_VIEW_EDGES) edges_page(&s, d, th);
-        else                          trace_page(&s, d, th);
+            snprintf(d, sizeof d, s.rate % BIT_PER_KBIT ? (clocked ? "%s clock %lu Hz CH%u%s" : "%s %lu bit/s CH%u%s")
+                                                        : (clocked ? "%s clock %lu kHz CH%u%s" : "%s %lu kbit/s CH%u%s"),
+                     family_name(c.proto), (unsigned long)(s.rate % BIT_PER_KBIT ? s.rate : s.rate / BIT_PER_KBIT),
+                     c.ch + 1u, st.running ? "" : " not running");
+        if (view == BUS_VIEW_EDGES) edges_page(&s, d, th);
+        else                        trace_page(&s, d, th);
     }
-    else if (can && s.view == BUS_VIEW_SIGNALS) signals_page(&s, d, th);
+    else if (view == BUS_VIEW_SIGNALS) signals_page(&s, d, th);
     else if (can) can_page(&s, &st, d, th);
     else          status_page(&s, &st, d, th);
 }
