@@ -4,49 +4,15 @@
  * fpga_reload()) without a firmware rebuild.
  *
  * Where: FLASH_REGION_FPGACORES (flash_regions.h), a CLAIMED region inside
- * stock's FAT "2:". It is written only once this unit's claim is in place
- * (flash_regions_claimed(); `flash claim install CONFIRM`): every write path
- * here checks that first and answers FCORE_ERR_UNCLAIMED. Reads work on any
- * unit, but bytes there are trusted only through the header CRC and the
- * payload CRC, so leftovers of stock files read as DAMAGED entries.
+ * stock's FAT "2:", written only once this unit's claim is in place.
  *
- * Layout: FCORE_ENTRIES entries of FCORE_ENTRY_SPAN bytes each, entry e at
- * region offset e * FCORE_ENTRY_SPAN:
- *
- *   +0      header, 64 B (written LAST: it is the commit record)
- *   +4096   payload, 1..FCORE_MAX_LEN bytes (its own sectors)
- *
- * Header (little-endian):
- *    0  u32  magic  "OSF1" = 0x3146534F
- *    4  u16  version (2)
- *    6  u16  flags: bit 0 = load this core at power-on instead of the
- *            compiled-in design (at most one entry carries it)
- *    8  u32  payload length
- *   12  u32  payload CRC32 (the project's CRC, cal_backup_crc32)
- *   16  u32  sequence: 1 + the highest of every valid entry when committed,
- *            so the newest valid entry of a family is the one to load
- *   20  u8   family (fcore_family_t)
- *   21  u8[3] reserved (0)
- *   24  char name[32], NUL padded
- *   56  u32  reserved (0)
- *   60  u32  CRC32 of bytes 0..59
- *
- * Upload = begin (erase the entry: header sector first), data chunks at
- * strictly sequential offsets, end (re-read the stored payload, compare with
- * the CRC the host declared, give it the next sequence number, write the
- * header). A power cut or a CRC mismatch before the header leaves that entry
- * EMPTY or DAMAGED; the other entries are not touched, so an older core of the
- * same family still loads.
- *
- * Where an upload goes when the caller does not name the entry
- * (FCORE_ENTRY_AUTO), so that one family's re-uploads never fill the store and
- * an upload never destroys a family's last good core:
- *   1. when the family already has FCORE_KEEP_PER_FAMILY valid entries (header
- *      and payload CRC) or more, its oldest one (lowest sequence), the boot
- *      entry last;
- *   2. else the lowest entry that holds no valid core (EMPTY or DAMAGED);
- *   3. else FCORE_ERR_FULL: the store is full of other families' cores (clear
- *      one, or name the entry).
+ * A blob store (blob_store.h: its layout, the header written last as the
+ * commit record, the upload, where AUTO uploads go, the claim on every write)
+ * with magic "OSF1" = 0x3146534F, version 2, the tag byte = the family
+ * (fcore_family_t), and the boot flag: bit 0 of the header flags = load this
+ * core at power-on instead of the compiled-in design (at most one entry
+ * carries it). FCORE_ENTRIES entries of FCORE_ENTRY_SPAN bytes; AUTO keeps
+ * FCORE_KEEP_PER_FAMILY cores of a family.
  *
  * Plain C over flash_regions.h: host-testable (tests/test_fpga_cores.c).
  */
@@ -57,6 +23,7 @@
 #include <stdint.h>
 
 #include "../drivers/flash_regions.h"
+#include "blob_store.h"
 #include "../drivers/fpga_can_regs.h"   /* the cores' E2 family byte (generated from fpga/bus/rtl/can_pkg.sv) */
 
 /* The core family. For the bus cores it is the byte the core answers in its
@@ -72,38 +39,39 @@ typedef enum {
 
 #define FCORE_REGION         FLASH_REGION_FPGACORES
 #define FCORE_REGION_LEN     0x100000u        /* FLASH_REGION_FPGACORES' length (flash_regions.c); tested */
-#define FCORE_HDR_LEN        64u
-#define FCORE_NAME_LEN       32u
-#define FCORE_DATA_OFFSET    4096u            /* own sector: begin erases the header first */
+#define FCORE_HDR_LEN        BLOB_HDR_LEN
+#define FCORE_NAME_LEN       BLOB_NAME_LEN
+#define FCORE_DATA_OFFSET    BLOB_DATA_OFFSET
 #define FCORE_ENTRY_SPAN     0x20000u         /* 128 KB: header sector + one GW1N-2 stream (115,638 B) and room */
 #define FCORE_MAX_LEN        (FCORE_ENTRY_SPAN - FCORE_DATA_OFFSET)   /* 126,976 B */
 #define FCORE_ENTRIES        (FCORE_REGION_LEN / FCORE_ENTRY_SPAN)    /* 8 */
-#define FCORE_ENTRY_AUTO     0xFFu            /* put_begin: let the store pick (see above) */
+#define FCORE_ENTRY_AUTO     BLOB_ENTRY_AUTO  /* put_begin: let the store pick (blob_store.h) */
 #define FCORE_KEEP_PER_FAMILY 2u              /* valid cores of one family kept before AUTO replaces its oldest:
                                                  the newest and the one before it, to go back to */
 #define FCORE_MAGIC          0x3146534Fu      /* "OSF1" */
 #define FCORE_VERSION        2u               /* 1 was the single slot of the modules region, with no family */
-#define FCORE_FLAG_BOOT      0x0001u
-#define FCORE_CHUNK_MAX      64u              /* bytes per fcore_put_data() call (shell: 48) */
+#define FCORE_FLAG_BOOT      BLOB_FLAG_BOOT
+#define FCORE_CHUNK_MAX      BLOB_CHUNK_MAX   /* bytes per fcore_put_data() call */
 
+/* The engine's states and statuses (blob_store.h), under this store's names. */
 typedef enum {
-    FCORE_EMPTY = 0,   /* header bytes all 0xFF                    */
-    FCORE_VALID,       /* magic + version + header CRC + length good */
-    FCORE_DAMAGED,     /* anything else: torn upload, foreign data  */
+    FCORE_EMPTY   = BLOB_EMPTY,
+    FCORE_VALID   = BLOB_VALID,
+    FCORE_DAMAGED = BLOB_DAMAGED,
 } fcore_state_t;
 
 typedef enum {
-    FCORE_OK = 0,
-    FCORE_ERR_NOT_READY,    /* region layer not bound                    */
-    FCORE_ERR_UNCLAIMED,    /* this unit's claim is not in place: no writes */
-    FCORE_ERR_IO,           /* region layer refused or failed            */
-    FCORE_ERR_BAD_ARG,      /* bad entry, unknown family, bad length, no session, chunk too big */
-    FCORE_ERR_SEQUENCE,     /* data offset is not the next expected one  */
-    FCORE_ERR_INCOMPLETE,   /* end before all bytes arrived              */
-    FCORE_ERR_CRC,          /* stored payload does not match the CRC     */
-    FCORE_ERR_NONE,         /* no valid core (of that entry or family)   */
-    FCORE_ERR_FULL,         /* AUTO found no entry to take               */
-    FCORE_STATUS_COUNT
+    FCORE_OK             = BLOB_OK,
+    FCORE_ERR_NOT_READY  = BLOB_ERR_NOT_READY,
+    FCORE_ERR_UNCLAIMED  = BLOB_ERR_UNCLAIMED,
+    FCORE_ERR_IO         = BLOB_ERR_IO,
+    FCORE_ERR_BAD_ARG    = BLOB_ERR_BAD_ARG,     /* also: unknown family */
+    FCORE_ERR_SEQUENCE   = BLOB_ERR_SEQUENCE,
+    FCORE_ERR_INCOMPLETE = BLOB_ERR_INCOMPLETE,
+    FCORE_ERR_CRC        = BLOB_ERR_CRC,
+    FCORE_ERR_NONE       = BLOB_ERR_NONE,        /* no valid core (of that entry or family) */
+    FCORE_ERR_FULL       = BLOB_ERR_FULL,
+    FCORE_STATUS_COUNT   = BLOB_STATUS_COUNT
 } fcore_status_t;
 
 typedef struct {
@@ -130,7 +98,7 @@ typedef struct {
 
 /* A reader of the region at region offsets (true = read). fcore_boot_find()
  * takes one because at boot the region layer is not bound yet. */
-typedef bool (*fcore_read_fn)(void *ctx, uint32_t region_off, void *buf, uint32_t len);
+typedef blob_read_fn fcore_read_fn;
 
 const char *fcore_status_str(fcore_status_t st);
 /* A family this firmware knows (uploads take only these). */

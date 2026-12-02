@@ -1,0 +1,46 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: ECU1 ECU2
+
+BO_ 256 IntelMix: 8 ECU1
+ SG_ Temp : 3|12@1+ (0.1,-40) [-40|369.5] "degC" ECU2
+ SG_ Torque7 : 17|7@1- (1,0) [-64|63] "" ECU2
+ SG_ Flag : 31|1@1+ (1,0) [0|1] "" ECU2
+ SG_ Load : 33|20@1- (0.25,0.5) [-131071.5|131072.25] "Nm" ECU2
+ SG_ Fine : 59|5@1+ (0.03125,0) [0|0.96875] "" ECU2
+
+BO_ 512 MotorolaMix: 8 ECU1
+ SG_ Volt : 7|16@0+ (0.01,0) [0|655.35] "V" ECU2
+ SG_ Odd11 : 21|11@0- (1,100) [-924|1123] "" ECU2
+ SG_ Gear : 36|3@0+ (1,0) [0|7] "" ECU2
+ SG_ Status9 : 47|9@0- (1,0) [-256|255] "" ECU2
+ SG_ OffsetHalf : 61|6@0+ (1,-40.5) [-40.5|22.5] "degC" ECU2
+
+BO_ 768 WideIntel: 8 ECU1
+ SG_ Counter64 : 0|64@1+ (1,0) [0|0] "" ECU2
+
+BO_ 769 WideMotorola: 8 ECU1
+ SG_ Signed64 : 7|64@0- (1,0) [0|0] "" ECU2
+
+BO_ 1024 Muxed: 8 ECU1
+ SG_ Page M : 0|8@1+ (1,0) [0|255] "" ECU2
+ SG_ PageZeroWord m0 : 8|16@1+ (0.5,0) [0|32767.5] "rpm" ECU2
+ SG_ PageOneByte m1 : 8|8@1- (1,0) [-128|127] "" ECU2
+ SG_ PageOneBE m1 : 23|12@0+ (1,0) [0|4095] "" ECU2
+ SG_ Always : 56|8@1+ (1,0) [0|255] "%" ECU2
+
+BO_ 2566844672 J1939Like: 8 ECU1
+ SG_ WheelSpeed : 8|16@1+ (0.00390625,0) [0|250.996] "km/h" ECU2
+ SG_ Pressure : 32|32@1- (1,0) [0|0] "bar" ECU2
+
+BO_ 1280 AMessageNameThatIsMuchLongerThanThirtyOneChars: 7 ECU1
+ SG_ ASignalNameThatIsAlsoLongerThanThirtyOne : 52|3@1+ (1,0) [0|7] "" ECU2
+
+VAL_ 256 Flag 0 "Off" 1 "On" ;
+VAL_ 512 Gear 0 "Park" 1 "Reverse" 2 "Neutral" 3 "Drive" 7 "Error" ;
+VAL_ 512 Status9 -1 "Invalid" 0 "Idle" 255 "Max" ;
+SIG_VALTYPE_ 2566844672 Pressure : 1;

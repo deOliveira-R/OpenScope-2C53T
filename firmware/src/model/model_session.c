@@ -22,6 +22,7 @@ const model_session_exclusion_t model_session_exclusions[] = {
     /* The scope always comes back running. */
     { PROP_ID_VIEW_RUN,       "the scope always comes back running" },
     { PROP_ID_BUS_CAPTURE,    "the Bus page's waveform always comes back running" },
+    { PROP_ID_BUS_BASE,       "Bus entry has no baseline in memory: learning or comparing starts again" },
     /* Momentary state: it belongs to the reading that was on screen. */
     { PROP_ID_METER_HOLD,     "momentary: a held reading" },
     { PROP_ID_METER_REL,      "momentary: a relative reference" },

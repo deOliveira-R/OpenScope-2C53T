@@ -52,6 +52,7 @@
 #include "scope_frontend.h" /* ... and the converter routing it owns */
 #include "shared_mem.h"     /* ... in the shared pool */
 #include "scope_apply.h"    /* ... which the scope's views lend and take back */
+#include "bus_data.h"       /* the baseline and the database, from Bus entry */
 #include <stdio.h>
 #include <string.h>
 
@@ -394,7 +395,7 @@ bool input_bus_core_switch(void)
     scope_show_popup("Loading the bus core");
     bool ok = bus_core_load(&why) || fpga_bus_enter((fcore_family_t)had, &why);   /* else the one it had */
     ok = ok && fpga_bus_attach(pool, &why);
-    if (ok) (void)model_bus_apply();                 /* the front end stays Bus's (held: scope_frontend.h) */
+    if (ok) { bus_data_attached(); (void)model_bus_apply(); }   /* the front end stays Bus's (held: scope_frontend.h) */
     else    scope_show_popup("Bus: core NOT loaded");
     return ok;
 }
@@ -410,6 +411,7 @@ static bool bus_posture_enter(void)
     if (bus_core_load(&why) && fpga_bus_attach(pool, &why)) {
         /* the wires found last time may not be the probes' now: forgotten; then what is missing, from the lines */
         for (unsigned ch = 0; ch < BUS_PROBES; ch++) bus_setup.found[ch] = BUS_WIRE_UNKNOWN;
+        bus_data_attached();                         /* no baseline yet; the database opened */
         (void)model_bus_apply();
         char msg[96];
         (void)bus_auto(false, msg, sizeof msg);

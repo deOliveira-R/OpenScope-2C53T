@@ -560,6 +560,10 @@ typedef struct {
     /* ... the waveform's run / single / stop (bus.capture); a single again
      * takes a new one. false = the bus core did not take it. */
     bool    (*bus_capture)(void);
+    /* ... the CAN baseline's step from mode `from` to bus.base's (learn: the catalog starts again; learn to compare:
+     * what was learned kept and saved; off to compare: the newest saved one). false = not taken, *why says why; true
+     * with *why set: done, with a remark (a baseline not saved). */
+    bool    (*bus_base)(uint8_t from, const char **why);
     /* system */
     bool    (*mode)(uint8_t device_mode);              /* the mode switch (input_mode_switch);
                                                         * model_touch(PG_SYS / PG_UI) on landing */
@@ -710,13 +714,14 @@ MODEL_PROP_FNS(bus_line)    MODEL_PROP_FNS(bus_rate)    MODEL_PROP_FNS(bus_parit
 MODEL_PROP_FNS(bus_bits)    MODEL_PROP_FNS(bus_spimode) MODEL_PROP_FNS(bus_spilsb)
 MODEL_PROP_FNS(bus_thlo)    MODEL_PROP_FNS(bus_thhi)    MODEL_PROP_FNS(bus_run)
 MODEL_PROP_FNS(bus_match)   MODEL_PROP_FNS(bus_mid)     MODEL_PROP_FNS(bus_merr)
-MODEL_PROP_FNS(bus_capture) MODEL_PROP_FNS(bus_view)
+MODEL_PROP_FNS(bus_capture) MODEL_PROP_FNS(bus_view)    MODEL_PROP_FNS(bus_base)
 MODEL_PROP_FNS(bus_mmask)   MODEL_PROP_FNS(bus_md)
 extern const char *const lbl_bus_line[];
 extern const char *const lbl_bus_parity[];
 extern const char *const lbl_bus_merr[];
 extern const char *const lbl_bus_capture[];
 extern const char *const lbl_bus_view[];
+extern const char *const lbl_bus_base[];
 
 /* Shared by the setters (model.c). */
 void model_note(prop_note_t *note, const char *text);

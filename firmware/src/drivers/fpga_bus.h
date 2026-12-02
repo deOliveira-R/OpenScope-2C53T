@@ -157,7 +157,16 @@ bool fpga_bus_catalog_entry(uint32_t i, can_cat_entry_t *out);
 bool fpga_bus_catalog_step(bool on, uint32_t key, int dir, can_step_t *out);
 int  fpga_bus_catalog_find(uint32_t key);             /* -1: not there, or no catalog */
 uint32_t fpga_bus_catalog_seq(void);                  /* moves at every change */
+bool fpga_bus_catalog_entry_of(uint32_t key, can_cat_entry_t *out);   /* the entry of a key; false: none */
+/* The catalog as it is now into a baseline (can_base_learn over one consistent copy); false: no catalog. */
+bool fpga_bus_catalog_learn(can_base_t *b);
+/* The pool's baseline (bus_pool.h), attached with the catalog; NULL while Bus is not in (drivers/bus_data.h owns it). */
+can_base_t *fpga_bus_base_mem(void);
 bool fpga_bus_catalog_clear(const char **why);        /* empty it (through the acquisition task) */
+/* The bus core's time now, in its 125 MHz cycles (bus_rec_t ts_ext's scale): the newest record's time moved on by the
+ * ticks since it came, so it runs on while the bus is silent (an ID that stopped is seen to stop). Any task. False:
+ * no record has come since the core loaded. */
+bool fpga_bus_now(int64_t *ts);
 
 /* The waveform (bus_wave.h): with a decoder running, the bus core keeps one of both converters at the configured
  * sample period (bus_cfg_t wave); its trigger is the match's (bus_match_t wave_trig). Run: a waveform at each

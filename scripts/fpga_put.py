@@ -73,8 +73,10 @@ def default_port():
 
 
 class Shell:
-    def __init__(self, port, stream=None):
-        """port: a serial device; stream: an open one in its place (the host test's fake)."""
+    def __init__(self, port, stream=None, prefixes=PREFIXES):
+        """port: a serial device; stream: an open one in its place (the host test's fake); prefixes: the starts of
+        the reply lines this tool's commands answer with."""
+        self.prefixes = prefixes
         if stream is None:
             import serial
             stream = serial.Serial(port, 115200, timeout=0.02)
@@ -106,7 +108,7 @@ class Shell:
                         return first
                     continue                            # a prompt left over from before this command
                 reply = reply.lstrip(b"> ")
-                if first is None and reply.startswith(PREFIXES):
+                if first is None and reply.startswith(self.prefixes):
                     first = reply.decode(errors="replace")
             if time.time() - t0 > timeout:
                 raise SystemExit("no complete reply to %r within %.0f s%s" %

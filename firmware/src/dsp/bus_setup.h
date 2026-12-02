@@ -72,13 +72,25 @@ typedef enum {
     BUS_WIRE_CANH,        /* dominant pulls it high: decoded inverted */
 } bus_wire_t;
 
-/* What the Bus page shows (bus.view): the frozen trace with its frame, or the catalog of IDs. */
+/* What the Bus page shows (bus.view): the frozen trace with its frame, the catalog of IDs, one frame's edges, or the
+ * IDs' signal values. Appended at the end: bus.view is kept with the session by value. */
 typedef enum {
     BUS_VIEW_TRACE = 0,
     BUS_VIEW_IDS,
     BUS_VIEW_EDGES,                     /* the CAN core's edge windows of the trigger's frame, one at a time */
+    BUS_VIEW_SIGNALS,                   /* the IDs' signals, decoded by the database (dsp/can_dbc.h) */
     BUS_VIEW_COUNT
 } bus_view_kind_t;
+
+/* The CAN baseline (bus.base): off; learning what the bus does by itself; comparing the live bus with what was learned
+ * (drivers/bus_data.h, dsp/can_baseline.h). Not kept with the session: it is a step of the user's work on the bus
+ * in front of them, and Bus entry starts with no baseline in memory. */
+typedef enum {
+    BUS_BASE_OFF = 0,
+    BUS_BASE_LEARN,
+    BUS_BASE_COMPARE,
+    BUS_BASE_COUNT
+} bus_base_mode_t;
 
 /* A probe's front end: its range and position (Bus holds one per probe: bus_setup_front below). */
 typedef struct {
@@ -104,6 +116,7 @@ typedef struct {
     uint16_t md[FPGA_BUS_CAN_DATA_MAX]; /* ... data byte i: value in bits 7:0, the bits compared in 15:8 (0: any) */
     uint8_t  capture;                   /* the waveform: bus_capture_t */
     uint8_t  view;                      /* the page: bus_view_kind_t */
+    uint8_t  base;                      /* the baseline: bus_base_mode_t */
     uint8_t  found[BUS_PROBES];         /* the CAN wire each probe was found on (bus_wire_t): state the scope measured,
                                            not a setting (no property writes it; bus_auto does) */
     uint8_t  unmeasured;                /* bit ch: probe ch's line changed since its levels and wire were measured

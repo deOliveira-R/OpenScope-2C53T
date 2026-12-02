@@ -178,6 +178,7 @@ static void f_fft_settings(void)                 { logf_("fft_settings;"); }
 static bool f_bus_apply(void)                    { logf_("bus_apply;"); return !nok(); }
 static bool f_bus_match(void)                    { logf_("bus_match;"); return !nok(); }
 static bool f_bus_capture(void)                  { logf_("bus_capture;"); return !nok(); }
+static bool f_bus_base(uint8_t from, const char **why) { (void)from; logf_("bus_base;"); if (nok()) { *why = "refused"; return false; } return true; }
 
 static void f_cursor_axes(struct scope_cursor_axes *ax);
 static const model_hw_ops_t k_fake = {
@@ -196,7 +197,7 @@ static const model_hw_ops_t k_fake = {
     .backlight = f_backlight, .autooff = f_autooff, .il_enable = f_il_en, .il_enabled = f_il_enabled,
     .il_corr_set = f_il_corr_set, .il_corr_get = f_il_corr_get, .il_knots = f_il_knots, .il_skew_set = f_il_skew_set,
     .il_skew_get = f_il_skew_get, .selfcal_busy = f_busy, .shell_persist = f_shell_persist,
-    .note_change = f_note, .fft_settings = f_fft_settings, .bus_apply = f_bus_apply, .bus_match = f_bus_match, .bus_capture = f_bus_capture,
+    .note_change = f_note, .fft_settings = f_fft_settings, .bus_apply = f_bus_apply, .bus_match = f_bus_match, .bus_capture = f_bus_capture, .bus_base = f_bus_base,
 };
 
 /* A device as a first boot leaves it, with the fake ops bound. */

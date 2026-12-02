@@ -50,6 +50,7 @@
 #include "fpga_boot.h"       /* fpga_core_kind: which core the FPGA runs */
 #include "fpga_bus.h"
 #include "bus_setup.h"
+#include "bus_data.h"
 
 bool input_inject_button(button_id_t b);   /* main.c (the `btn` shell command's mailbox) */
 
@@ -496,6 +497,19 @@ static bool op_bus_capture(void)
     return fpga_bus_capture(bus_setup.capture, &why);
 }
 
+/* The CAN baseline's step (bus.base): live only while Bus is in (the catalog and the baseline are in its pool);
+ * outside it nothing can be learned or compared, so a step other than off is refused. */
+static bool op_bus_base(uint8_t from, const char **why)
+{
+    CTX();
+    if (!fpga_bus_attached()) {
+        if (bus_setup.base == BUS_BASE_OFF) return true;
+        *why = "Bus not in";
+        return false;
+    }
+    return bus_data_base_go(from, why);
+}
+
 static bool op_mode(uint8_t m)
 {
     CTX();
@@ -552,7 +566,7 @@ static const model_hw_ops_t k_fw_ops = {
     .gen_duty = op_gen_duty, .gen_out = op_gen_out, .gen_bootout = op_gen_bootout,
     .meter_func = op_meter_func, .meter_link_on = fpga_meter_link_on,
     .meter_flag_get = op_meter_flag_get, .meter_flag_set = op_meter_flag_set, .meter_layout = op_meter_layout,
-    .bus_apply = op_bus_apply, .bus_match = op_bus_match, .bus_capture = op_bus_capture, .mode = op_mode, .backlight = op_backlight, .autooff = op_autooff,
+    .bus_apply = op_bus_apply, .bus_match = op_bus_match, .bus_capture = op_bus_capture, .bus_base = op_bus_base, .mode = op_mode, .backlight = op_backlight, .autooff = op_autooff,
     .il_enable = op_il_enable, .il_enabled = op_il_enabled, .il_corr_set = op_il_corr_set,
     .il_corr_get = op_il_corr_get, .il_knots = op_il_knots, .il_skew_set = op_il_skew_set, .il_skew_get = op_il_skew_get,
     .selfcal_busy = op_selfcal_busy, .shell_persist = op_shell_persist,

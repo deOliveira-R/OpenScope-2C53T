@@ -11,6 +11,9 @@
 #include "bus_auto.h"
 #include "bus_trig_screen.h"
 #include "fpga_can_regs.h"   /* FPGA_CAN_WIN_SLOTS: the edges view's choice */
+#include "bus_data.h"        /* the baseline's state and the database: what the lists show */
+
+#define MS_PER_S 1000u
 
 #define BUS_SCREEN_MIN_FRAMES  5u    /* at most one repaint per 250 ms (50 ms display ticks): counts stay readable */
 
@@ -64,11 +67,30 @@ static void p_mark(void)
     if (!fpga_bus_mark(BUS_MARK_SRC_KEY, NULL, NULL)) scope_show_popup("Mark NOT made (busy)");
 }
 
-/* CAN: the trace and the catalog; another bus has only its status page, so only the mark (a label must do something
- * visible: softkey.h) */
+/* The baseline: off, learn, compare, off again (bus.base wraps); what the step did, in a popup when it says something */
+static void v_base(char *b, uint8_t n)   { prop_format(P(BUS_BASE), bus_setup.base, b, n); }   /* the time: the page */
+static void p_base(void)
+{
+    prop_note_t note = { "" };
+    const prop_status_t st = prop_step_local(P(BUS_BASE), +1, ORIGIN_KEY, &note);
+    if (st != PS_OK || note.text[0]) {
+        char pop[48];
+        snprintf(pop, sizeof pop, "Base: %s%s", st != PS_OK ? "NOT changed: " : "", note.text);
+        scope_show_popup(pop);
+    }
+}
+
+/* CAN: the trace (Single takes one frame) and the lists of IDs and signals (Base: learn the bus, then compare); another
+ * bus has only its status page, so only the mark (a label must do something visible: softkey.h) */
 static const softkey_bar_t bus_bar_can = { {
     { "View",    v_view,    p_view,    NULL },
     { "Single",  v_capture, p_single,  NULL },
+    { "Trigger", v_trigger, p_trigger, NULL },
+    { "Mark",    v_mark,    p_mark,    NULL },
+} };
+static const softkey_bar_t bus_bar_can_list = { {
+    { "View",    v_view,    p_view,    NULL },
+    { "Base",    v_base,    p_base,    NULL },
     { "Trigger", v_trigger, p_trigger, NULL },
     { "Mark",    v_mark,    p_mark,    NULL },
 } };
@@ -79,12 +101,16 @@ static const softkey_bar_t bus_bar_other = { {
     { "Mark",    v_mark,    p_mark,    NULL },
 } };
 
-const softkey_bar_t *bus_screen_bar_for(bool can) { return can ? &bus_bar_can : &bus_bar_other; }
+const softkey_bar_t *bus_screen_bar_for(bool can, uint8_t view)
+{
+    if (!can) return &bus_bar_other;
+    return view == BUS_VIEW_IDS || view == BUS_VIEW_SIGNALS ? &bus_bar_can_list : &bus_bar_can;
+}
 
 const softkey_bar_t *bus_screen_bar(void)
 {
     if (screen_is_open(SCR_BUS_TRIG)) return bus_trig_bar();
-    return bus_screen_bar_for(bus_setup_is_can(&bus_setup));
+    return bus_screen_bar_for(bus_setup_is_can(&bus_setup), bus_setup.view);
 }
 uint32_t bus_softkeys_epoch(void) { return softkey_bar_epoch(bus_screen_bar()); }   /* it hashes the labels too */
 
@@ -167,7 +193,13 @@ static uint32_t b_epoch(void)
                             ((uint32_t)(wi.age_ms >= FPGA_BUS_WAVE_STALE_MS) << 28));
     h = redraw_epoch_mix(h, wi.trig_gen);
     h = redraw_epoch_mix(h, (uint32_t)bus_screen_sel_delta() ^ ((uint32_t)edge_sel << 16));
-    if (bus_setup.view == BUS_VIEW_IDS) {      /* the trace view does not show the counts: it repaints by waveform */
+    bus_base_state_t bs;
+    bus_data_base_state(&bs);
+    h = redraw_epoch_mix(h, bs.seq ^ ((uint32_t)bs.mode << 28) ^ ((uint32_t)bs.have << 27));
+    h = redraw_epoch_mix(h, bs.mode_ms / MS_PER_S);   /* the learn's seconds; comparing, an ID stops by time alone */
+    h = redraw_epoch_mix(h, bus_data_dbc_seq());
+    if (bus_setup.view == BUS_VIEW_IDS || bus_setup.view == BUS_VIEW_SIGNALS) {   /* the trace view does not show the
+                                                                                     counts: it repaints by waveform */
         h = redraw_epoch_mix(h, fpga_bus_catalog_seq());
         h = redraw_epoch_mix(h, st.records ^ (st.lost << 8) ^ (st.ring_overflow << 16) ^ (st.desyncs << 24));
         h = redraw_epoch_mix(h, seq);

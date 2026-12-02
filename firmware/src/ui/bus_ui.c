@@ -24,8 +24,10 @@
 #include "scope_measure.h"
 #include "scope_vpos.h"
 #include "units.h"           /* ADC_REC_OFFSET */
+#include "bus_data.h"        /* the baseline the IDs are compared with, the database their signals come from */
 
 #include <stdio.h>
+#include <string.h>
 
 #define BUS_ROW_H             14u      /* font_small (12 px) and a 2 px gap */
 #define BUS_TOP_Y      (SB_H + 2u)
@@ -50,6 +52,12 @@
 #define NS_PER_S        1000000000ull
 #define US_PER_MS       1000u
 #define MS_SHOW_DECIMALS_BELOW  100000u   /* periods under 100 ms with 2 decimals, longer ones whole */
+#define MS_PER_S        1000u
+
+/* the signals' columns: the message's row (its ID, its name), then a row per signal (its name indented, its value) */
+#define SIG_MSG_NAME_X        74u      /* after the ID's "18DAF110x" */
+#define SIG_NAME_X            14u
+#define SIG_VALUE_X          170u      /* names of up to CAN_DBC_NAME_MAX letters are cut here */
 
 _Static_assert(COL_DATA_X + FPGA_BUS_CAN_DATA_MAX * COL_BYTE_W <= LCD_WIDTH + 2u, "the data columns fit");
 
@@ -64,6 +72,20 @@ static const char *family_name(bus_proto_t p)
     case BUS_PROTO_I2C:   return "I2C";
     default:              return "?";
     }
+}
+
+/* the jitter's cell holds 4 characters: 2 decimals under 10 ms, 1 under 100 ms, whole above ("9.98", "10.4", "123") */
+#define JIT_TWO_DECIMALS_BELOW_US   10000u
+#define JIT_ONE_DECIMAL_BELOW_US   100000u
+static void jit_text(uint32_t cycles, char *out, size_t n)
+{
+    const uint32_t us = cycles / CYCLES_PER_US;
+    if (us < JIT_TWO_DECIMALS_BELOW_US)
+        snprintf(out, n, "%lu.%02lu", (unsigned long)(us / US_PER_MS), (unsigned long)((us % US_PER_MS) / 10u));
+    else if (us < JIT_ONE_DECIMAL_BELOW_US) {
+        const uint32_t tenths = (us + 50u) / 100u;      /* rounded to 0.1 ms */
+        snprintf(out, n, "%lu.%lu", (unsigned long)(tenths / 10u), (unsigned long)(tenths % 10u));
+    } else snprintf(out, n, "%lu", (unsigned long)((us + US_PER_MS / 2u) / US_PER_MS));
 }
 
 /* cycles as milliseconds: "12.34" under MS_SHOW_DECIMALS_BELOW us, else whole */
@@ -150,14 +172,50 @@ static void cat_cells(unsigned i, uint16_t frames_l, const char *id, const char 
     row_box_al(i, COL_JITTER_R, COL_DATA_X - COL_JITTER_R, "", fg, bg, FONT_ALIGN_LEFT);
 }
 
-static void cat_row(unsigned i, const can_cat_entry_t *e, bool selected, const theme_t *th)
+/* The baseline as the lists show it: comparing, the baseline (NULL otherwise) and the bus time now. */
+typedef struct {
+    bus_base_state_t st;
+    const can_base_t *b;
+    int64_t now;
+} base_look_t;
+
+static void base_look(base_look_t *v)
+{
+    bus_data_base_state(&v->st);
+    v->b = v->st.mode == BUS_BASE_COMPARE ? bus_data_base() : NULL;
+    if (!fpga_bus_now(&v->now)) v->now = v->st.since;
+}
+
+/* The bits of an ID to light: comparing, those that moved beyond the baseline; otherwise those that have moved at all
+ * (learning: the noisy bits being learned). */
+static void lit_bits(const can_cat_entry_t *e, const base_look_t *bl, can_base_cmp_t *cmp, uint8_t lit[FPGA_BUS_CAN_DATA_MAX])
+{
+    memset(cmp, 0, sizeof *cmp);
+    if (bl->b) { can_base_compare(bl->b, e, bl->now, cmp); memcpy(lit, cmp->moved, FPGA_BUS_CAN_DATA_MAX); }
+    else       memcpy(lit, e->changed, FPGA_BUS_CAN_DATA_MAX);
+}
+
+static void cat_row(unsigned i, const can_cat_entry_t *e, bool selected, const base_look_t *bl, const theme_t *th)
 {
     const uint16_t bg = selected ? th->menu_selected_bg : th->background;
     char id[16], fr[16], per[16] = "", jit[16] = "", t[8];
+    can_base_cmp_t cmp;
+    uint8_t lit[FPGA_BUS_CAN_DATA_MAX];
+    lit_bits(e, bl, &cmp, lit);
     can_key_text(e->key, id, sizeof id);
     snprintf(fr, sizeof fr, "%lu", (unsigned long)e->frames);
-    if (e->periods) { ms_text(can_cat_period(e), per, sizeof per); ms_text(can_cat_jitter(e), jit, sizeof jit); }
-    cat_cells(i, COL_FRAMES_L, id, fr, per, jit, errs_of(e) ? th->warning : th->text_primary, th->text_primary, th->text_secondary, bg);
+    if (e->periods) { ms_text(can_cat_period(e), per, sizeof per); jit_text(can_cat_jitter(e), jit, sizeof jit); }
+    if (cmp.flags & CAN_BASE_STOPPED) snprintf(jit, sizeof jit, "stop");
+    /* the ID: errors in the warning colour, a new one lit; the period: a rate change or a stop in the warning colour */
+    const uint16_t id_fg = errs_of(e) ? th->warning : (cmp.flags & CAN_BASE_NEW) ? th->highlight : th->text_primary;
+    const bool timing = (cmp.flags & (CAN_BASE_RATE | CAN_BASE_STOPPED)) != 0u;
+    lcd_fill_rect(0, row_y(i), COL_ID_X, BUS_ROW_H, bg);
+    row_box_al(i, COL_ID_X, (uint16_t)(COL_FRAMES_L - COL_ID_X), id, id_fg, bg, FONT_ALIGN_LEFT);
+    row_box_al(i, COL_FRAMES_L, (uint16_t)(COL_FRAMES_R - COL_FRAMES_L), fr,
+               (cmp.flags & CAN_BASE_DLC) ? th->warning : th->text_primary, bg, FONT_ALIGN_RIGHT);
+    row_box_al(i, COL_FRAMES_R, COL_PERIOD_R - COL_FRAMES_R, per, timing ? th->warning : th->text_primary, bg, FONT_ALIGN_RIGHT);
+    row_box_al(i, COL_PERIOD_R, COL_JITTER_R - COL_PERIOD_R, jit, timing ? th->warning : th->text_secondary, bg, FONT_ALIGN_RIGHT);
+    row_box_al(i, COL_JITTER_R, COL_DATA_X - COL_JITTER_R, "", th->text_primary, bg, FONT_ALIGN_LEFT);
     if (!e->has_data) {
         row_box_al(i, COL_DATA_X, LCD_WIDTH - COL_DATA_X, e->rtr ? "remote" : "-", th->text_secondary, bg, FONT_ALIGN_LEFT);
         return;
@@ -165,59 +223,118 @@ static void cat_row(unsigned i, const can_cat_entry_t *e, bool selected, const t
     for (unsigned b = 0; b < FPGA_BUS_CAN_DATA_MAX; b++) {   /* every byte's cell, the ones past the data blank */
         if (b < e->ndata) snprintf(t, sizeof t, "%02X", e->data[b]); else t[0] = '\0';
         row_box_al(i, (uint16_t)(COL_DATA_X + b * COL_BYTE_W), COL_BYTE_W, t,
-                   b < e->ndata && e->changed[b] ? th->highlight : th->text_primary, bg, FONT_ALIGN_LEFT);
+                   b < e->ndata && lit[b] ? th->highlight : th->text_primary, bg, FONT_ALIGN_LEFT);
     }
     const uint16_t end = (uint16_t)(COL_DATA_X + FPGA_BUS_CAN_DATA_MAX * COL_BYTE_W);
     if (end < LCD_WIDTH) row_box_al(i, end, LCD_WIDTH - end, "", th->text_primary, bg, FONT_ALIGN_LEFT);
 }
 
-/* the catalog's rows: the trigger's ID kept in view */
-static void catalog_rows(unsigned first_row, const bus_setup_t *s, const can_cat_head_t *h, const theme_t *th)
+/* A baseline ID the live bus has not sent since comparing began: its baseline period and data, dimmed, "gone". */
+static void gone_row(unsigned i, const can_base_entry_t *be, const theme_t *th)
+{
+    char id[16], per[16] = "", t[8];
+    can_key_text(be->key, id, sizeof id);
+    if (be->periods) ms_text(be->period, per, sizeof per);
+    cat_cells(i, COL_FRAMES_L, id, "gone", per, "", th->warning, th->warning, th->text_secondary, th->background);
+    for (unsigned b = 0; b < FPGA_BUS_CAN_DATA_MAX; b++) {
+        if (be->has_data && b < be->ndata) snprintf(t, sizeof t, "%02X", be->data[b]); else t[0] = '\0';
+        row_box_al(i, (uint16_t)(COL_DATA_X + b * COL_BYTE_W), COL_BYTE_W, t, th->text_secondary, th->background, FONT_ALIGN_LEFT);
+    }
+    const uint16_t end = (uint16_t)(COL_DATA_X + FPGA_BUS_CAN_DATA_MAX * COL_BYTE_W);
+    if (end < LCD_WIDTH) row_box_al(i, end, LCD_WIDTH - end, "", th->text_primary, th->background, FONT_ALIGN_LEFT);
+}
+
+/* the catalog's rows, the trigger's ID kept in view; comparing, the baseline's IDs that have not come after them (an
+ * ID that came and then stopped keeps its own row, its period lit) */
+static void catalog_rows(unsigned first_row, const bus_setup_t *s, const can_cat_head_t *h, const base_look_t *bl,
+                         const theme_t *th)
 {
     const int sel = s->match ? fpga_bus_catalog_find(s->mid) : -1;
     uint32_t top = 0;
     if (sel >= (int)CAT_LIST_ROWS) top = (uint32_t)sel - CAT_LIST_ROWS + 1u;
-    for (unsigned r = 0; r < CAT_LIST_ROWS; r++) {
-        const uint32_t i = top + r;
+    unsigned r = 0;
+    for (; r < CAT_LIST_ROWS && top + r < h->n; r++) {
         can_cat_entry_t e;
-        if (i < h->n && fpga_bus_catalog_entry(i, &e)) cat_row(first_row + r, &e, (int)i == sel, th);
+        if (fpga_bus_catalog_entry(top + r, &e)) cat_row(first_row + r, &e, (int)(top + r) == sel, bl, th);
         else row_text(first_row + r, "", th->text_primary, th->background);
     }
+    if (bl->b) {
+        const can_base_src_t src = bus_data_catalog_src();
+        uint16_t idx[CAN_CATALOG_IDS];
+        const uint32_t n = can_base_gone(bl->b, &src, bl->st.since, bl->now, idx, CAN_CATALOG_IDS);
+        for (uint32_t g = 0; g < n && g < CAN_CATALOG_IDS && r < CAT_LIST_ROWS; g++)
+            if (fpga_bus_catalog_find(bl->b->e[idx[g]].key) < 0) gone_row(first_row + r++, &bl->b->e[idx[g]], th);
+    }
+    for (; r < CAT_LIST_ROWS; r++) row_text(first_row + r, "", th->text_primary, th->background);
+}
+
+/* The line under the decoder's while a baseline is in use: learning, for how long; comparing, what differs. False:
+ * the baseline is off (the trigger's line stays). */
+static bool base_line(const base_look_t *bl, char *v, size_t n, uint16_t *fg, const theme_t *th)
+{
+    if (bl->st.mode == BUS_BASE_LEARN) {
+        snprintf(v, n, "Learning %lu s: leave the bus alone; Base again to compare", (unsigned long)(bl->st.mode_ms / MS_PER_S));
+        *fg = th->highlight;
+        return true;
+    }
+    if (bl->st.mode != BUS_BASE_COMPARE) return false;
+    if (!bl->b) { snprintf(v, n, "Compare: no baseline in memory"); *fg = th->warning; return true; }
+    const can_base_src_t src = bus_data_catalog_src();
+    can_base_sum_t sum;
+    can_base_summary(bl->b, &src, bl->st.since, bl->now, &sum);
+    snprintf(v, n, "vs %lu IDs%s: new %lu  gone %lu  rate %lu  len %lu  bits %lu", (unsigned long)bl->b->h.n,
+             bl->st.saved ? "" : " (NOT saved)", (unsigned long)sum.new_ids, (unsigned long)sum.gone,
+             (unsigned long)sum.rate, (unsigned long)sum.dlc, (unsigned long)sum.moved);
+    *fg = sum.new_ids || sum.gone || sum.rate || sum.dlc || sum.moved ? th->highlight : th->text_secondary;
+    return true;
+}
+
+/* The trigger's line: its ID, how many matched, its errors */
+static void trigger_line(const bus_setup_t *s, char *v, size_t n)
+{
+    char key[12], m[12];
+    if (!s->match) { snprintf(v, n, "Trigger off   (UP/DOWN: step it through the IDs)"); return; }
+    can_key_text(s->mid, key, sizeof key);
+    prop_format(P(BUS_MERR), s->merr, m, sizeof m);
+    const int sel = fpga_bus_catalog_find(s->mid);
+    can_cat_entry_t e;
+    if (sel >= 0 && fpga_bus_catalog_entry((uint32_t)sel, &e))
+        snprintf(v, n, "Trigger %s %s: %lu of %lu matched; errors %lu/%lu/%lu/%lu", key, m,
+                 (unsigned long)e.matched, (unsigned long)e.frames, (unsigned long)e.err[FPGA_BUS_F_CAN_STUFF],
+                 (unsigned long)e.err[FPGA_BUS_F_CAN_CRC], (unsigned long)e.err[FPGA_BUS_F_CAN_FORM],
+                 (unsigned long)e.err[FPGA_BUS_F_CAN_ACK]);
+    else
+        snprintf(v, n, "Trigger %s %s: not seen yet", key, m);
+}
+
+/* The second line: the baseline's while one is in use, else the trigger's */
+static void second_line(unsigned i, const bus_setup_t *s, const base_look_t *bl, const theme_t *th)
+{
+    char v[112];
+    uint16_t fg;
+    if (!base_line(bl, v, sizeof v, &fg, th)) { trigger_line(s, v, sizeof v); fg = s->match ? th->trigger : th->text_secondary; }
+    line(i, v, fg, th);
 }
 
 static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const char *decoder, const theme_t *th)
 {
-    char v[112], key[12];                      /* the decoder's text (64) and the counts */
+    char v[112];                               /* the decoder's text (64) and the counts */
     can_cat_head_t h;
     const bool have = fpga_bus_catalog_head(&h);
+    base_look_t bl;
+    base_look(&bl);
     unsigned i = 0;
     snprintf(v, sizeof v, "%s   IDs %lu   frames %lu", decoder, have ? (unsigned long)h.n : 0ul,
              have ? (unsigned long)h.frames : 0ul);   /* the catalog's own count: the rows add up to it */
     line(i++, v, th->text_primary, th);
-
-    if (!s->match) {
-        snprintf(v, sizeof v, "Trigger off   (UP/DOWN: step it through the IDs)");
-    } else {
-        can_key_text(s->mid, key, sizeof key);
-        char m[12];
-        prop_format(P(BUS_MERR), s->merr, m, sizeof m);
-        const int sel = fpga_bus_catalog_find(s->mid);
-        can_cat_entry_t e;
-        if (sel >= 0 && fpga_bus_catalog_entry((uint32_t)sel, &e))
-            snprintf(v, sizeof v, "Trigger %s %s: %lu of %lu matched; errors %lu/%lu/%lu/%lu", key, m,
-                     (unsigned long)e.matched, (unsigned long)e.frames, (unsigned long)e.err[FPGA_BUS_F_CAN_STUFF],
-                     (unsigned long)e.err[FPGA_BUS_F_CAN_CRC], (unsigned long)e.err[FPGA_BUS_F_CAN_FORM],
-                     (unsigned long)e.err[FPGA_BUS_F_CAN_ACK]);
-        else
-            snprintf(v, sizeof v, "Trigger %s %s: not seen yet", key, m);
-    }
-    line(i++, v, s->match ? th->trigger : th->text_secondary, th);
+    second_line(i++, s, &bl, th);
 
     cat_cells(i, COL_TITLE_FRAMES_L, "ID", "frames", "ms", "+-", th->text_secondary, th->text_secondary, th->text_secondary, th->background);
-    row_box_al(i, COL_DATA_X, LCD_WIDTH - COL_DATA_X, "data (moved: lit)", th->text_secondary, th->background, FONT_ALIGN_LEFT);
+    row_box_al(i, COL_DATA_X, LCD_WIDTH - COL_DATA_X, bl.b ? "data (beyond baseline: lit)" : "data (moved: lit)",
+               th->text_secondary, th->background, FONT_ALIGN_LEFT);
     i++;
 
-    if (have) catalog_rows(i, s, &h, th);
+    if (have) catalog_rows(i, s, &h, &bl, th);
     else for (unsigned r = 0; r < CAT_LIST_ROWS; r++) row_text(i + r, "", th->text_primary, th->background);
     i += CAT_LIST_ROWS;
 
@@ -225,6 +342,90 @@ static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const cha
              have ? (unsigned long)h.malformed : 0ul, have ? (unsigned long)h.full : 0ul,
              (unsigned long)st->lost, (unsigned long)st->desyncs);
     line(i, v, th->text_secondary, th);
+}
+
+/* ── the signals (bus.view signals): the database's decode of each ID's newest data ───────────────────────────────── */
+
+/* One row of the signals list: a message's (its ID and name) or a signal's (its name and value, lit when its bits moved:
+ * beyond the baseline while comparing, at all otherwise). k: the signal's index, SIG_ROW_MSG for the message's row. */
+#define SIG_ROW_MSG  0xFFFFu
+typedef struct { const can_dbc_t *db; const base_look_t *bl; unsigned row, first, skip, n; int sel_row; bool sel_seen; } sig_walk_t;
+
+static void sig_row_paint(sig_walk_t *w, const can_cat_entry_t *e, const can_dbc_msg_t *m, uint32_t k, bool selected,
+                          const theme_t *th)
+{
+    const unsigned i = w->first + w->row;
+    const uint16_t bg = selected ? th->menu_selected_bg : th->background;
+    char a[CAN_DBC_NAME_MAX + 1], v[CAN_DBC_TEXT_MAX];
+    lcd_fill_rect(0, row_y(i), BUS_LABEL_X, BUS_ROW_H, bg);
+    if (k == SIG_ROW_MSG) {
+        char key[12];
+        can_key_text(e->key, key, sizeof key);
+        if (!can_dbc_str(w->db, m->name, a, sizeof a)) a[0] = '\0';
+        row_box(i, BUS_LABEL_X, SIG_MSG_NAME_X - BUS_LABEL_X, key, th->text_secondary, bg);
+        row_box(i, SIG_MSG_NAME_X, LCD_WIDTH - SIG_MSG_NAME_X, a, th->text_secondary, bg);
+        return;
+    }
+    can_dbc_sig_t sg;
+    uint64_t raw;
+    can_base_cmp_t cmp;
+    uint8_t lit[FPGA_BUS_CAN_DATA_MAX], mask[CAN_DBC_DATA_MAX];
+    bool moved = false;
+    if (!can_dbc_sig(w->db, m, k, &sg) || !can_dbc_str(w->db, sg.name, a, sizeof a)) a[0] = '\0';
+    if (!can_dbc_raw(&sg, e->data, e->ndata, &raw) || !can_dbc_value_text(w->db, &sg, raw, v, sizeof v)) snprintf(v, sizeof v, "-");
+    lit_bits(e, w->bl, &cmp, lit);
+    if (can_dbc_mask(&sg, mask)) for (unsigned b = 0; b < CAN_DBC_DATA_MAX; b++) moved = moved || (mask[b] & lit[b]);
+    row_box(i, BUS_LABEL_X, SIG_NAME_X - BUS_LABEL_X, "", th->text_primary, bg);
+    row_box(i, SIG_NAME_X, SIG_VALUE_X - SIG_NAME_X, a, th->text_primary, bg);
+    row_box(i, SIG_VALUE_X, LCD_WIDTH - SIG_VALUE_X, v, moved ? th->highlight : th->text_primary, bg);
+}
+
+/* Every row the list has, in the catalog's order: painted when inside the window (after skip rows, n of them); the
+ * trigger's message's row noted (sel_row). */
+static void sig_walk(sig_walk_t *w, uint32_t sel_key, bool sel_on, bool paint, const theme_t *th)
+{
+    can_cat_entry_t e;
+    unsigned at = 0;
+    for (uint32_t ci = 0; fpga_bus_catalog_entry(ci, &e); ci++) {
+        can_dbc_msg_t m;
+        if (!e.has_data || !can_dbc_find(w->db, e.key, &m)) continue;
+        const bool sel = sel_on && e.key == sel_key;
+        if (sel) { w->sel_row = (int)at; w->sel_seen = true; }
+        for (uint32_t k = SIG_ROW_MSG; ; k = (k == SIG_ROW_MSG) ? 0u : k + 1u) {
+            if (k != SIG_ROW_MSG && k >= m.n_sigs) break;
+            if (k != SIG_ROW_MSG) {
+                can_dbc_sig_t sg;
+                if (!can_dbc_sig(w->db, &m, k, &sg) || !can_dbc_active(w->db, &m, &sg, e.data, e.ndata)) continue;
+            }
+            if (paint && at >= w->skip && w->row < w->n) { sig_row_paint(w, &e, &m, k, sel && k == SIG_ROW_MSG, th); w->row++; }
+            at++;
+        }
+    }
+}
+
+static void signals_page(const bus_setup_t *s, const char *decoder, const theme_t *th)
+{
+    char v[112], name[BLOB_NAME_LEN + 1];
+    can_dbc_t db;
+    const char *why = "";
+    const bool have = bus_data_dbc(&db, name, &why);
+    base_look_t bl;
+    base_look(&bl);
+    unsigned i = 0;
+    if (have) snprintf(v, sizeof v, "%s   database '%s'", decoder, name);
+    else      snprintf(v, sizeof v, "%s   no database: %s", decoder, why);
+    line(i++, v, have ? th->text_primary : th->warning, th);
+    second_line(i++, s, &bl, th);
+    const unsigned rows = BUS_ROWS - i;
+    sig_walk_t w = { &db, &bl, 0u, i, 0u, rows, -1, false };
+    if (have) {
+        sig_walk(&w, s->mid, s->match, false, th);          /* where the trigger's message is: kept in view */
+        if (w.sel_seen && w.sel_row >= (int)rows) w.skip = (unsigned)w.sel_row;
+        sig_walk(&w, s->mid, s->match, true, th);
+    } else {
+        line(i + w.row++, "A DBC file goes to the unit with scripts/dbc_put.py CAR.dbc", th->text_secondary, th);
+    }
+    for (; w.row < rows; w.row++) row_text(i + w.row, "", th->text_primary, th->background);
 }
 
 /* A probe's line went past the range Bus holds it on (bus_setup offscale): the warning, for every page; false: none */
@@ -957,6 +1158,7 @@ void bus_ui_draw(bool full)
         if (s.view == BUS_VIEW_EDGES) edges_page(&s, d, th);
         else                          trace_page(&s, d, th);
     }
+    else if (can && s.view == BUS_VIEW_SIGNALS) signals_page(&s, d, th);
     else if (can) can_page(&s, &st, d, th);
     else          status_page(&s, &st, d, th);
 }

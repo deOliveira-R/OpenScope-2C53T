@@ -96,11 +96,14 @@ C_SOURCES += src/dsp/bus_rec.c
 C_SOURCES += src/dsp/bus_cfg.c
 C_SOURCES += src/dsp/bus_setup.c
 C_SOURCES += src/dsp/can_catalog.c
+C_SOURCES += src/dsp/can_baseline.c
+C_SOURCES += src/drivers/bus_data.c
 C_SOURCES += src/dsp/bus_level.c
 C_SOURCES += src/dsp/bus_wave.c
 C_SOURCES += src/dsp/can_deep.c
 C_SOURCES += src/dsp/can_edge.c
 C_SOURCES += src/dsp/can_bits.c
+C_SOURCES += src/dsp/can_dbc.c
 C_SOURCES += src/ui/bus_auto.c
 C_SOURCES += src/ui/bus_trig_screen.c
 C_SOURCES += src/drivers/scope_frontend.c
@@ -164,7 +167,9 @@ C_SOURCES += src/ui/gallery_nav.c
 C_SOURCES += src/ui/gallery_ui.c
 C_SOURCES += src/ui/gallery_screen.c
 C_SOURCES += src/util/logo_store.c
+C_SOURCES += src/util/blob_store.c
 C_SOURCES += src/util/fpga_cores.c
+C_SOURCES += src/util/busdata_store.c
 C_SOURCES += src/ui/logo_ui.c
 C_SOURCES += src/ui/overlay_screens.c
 C_SOURCES += src/ui/overlay_ui.c
@@ -1637,10 +1642,23 @@ test-logo: $(BUILD_DIR)/test_logo
 # go, the boot flag on one entry, the claim, and that an upload touches nothing
 # outside its entry. Synthetic payloads only. See tests/test_fpga_cores.c.
 $(BUILD_DIR)/test_fpga_cores: tests/test_fpga_cores.c src/util/fpga_cores.c src/util/fpga_cores.h \
+                        src/util/blob_store.c src/util/blob_store.h \
                         src/drivers/flash_regions.c src/drivers/flash_regions.h src/drivers/fpga_can_regs.h \
                         src/util/cal_backup_core.c | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/util -Isrc/drivers $< \
-		src/util/fpga_cores.c src/drivers/flash_regions.c \
+		src/util/fpga_cores.c src/util/blob_store.c src/drivers/flash_regions.c \
+		src/util/cal_backup_core.c -o $@
+
+# The bus data store (busdata_store.h: CAN baselines and compiled CAN databases on
+# the blob store engine): its layout against the region, upload and save from
+# RAM, CRC refusal, AUTO keeping two of a kind, the claim, a blob of the whole
+# span and one over it. Synthetic payloads only. See tests/test_busdata_store.c.
+$(BUILD_DIR)/test_busdata_store: tests/test_busdata_store.c src/util/busdata_store.c src/util/busdata_store.h \
+                        src/util/blob_store.c src/util/blob_store.h \
+                        src/drivers/flash_regions.c src/drivers/flash_regions.h \
+                        src/util/cal_backup_core.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/util -Isrc/drivers $< \
+		src/util/busdata_store.c src/util/blob_store.c src/drivers/flash_regions.c \
 		src/util/cal_backup_core.c -o $@
 
 # The trigger edge register rule (dsp/trig_edge_reg.h): never to a design that
@@ -1781,6 +1799,32 @@ $(BUILD_DIR)/test_can_catalog: tests/test_can_catalog.c tests/bus_rec_fixture.h 
 test-can-catalog: $(BUILD_DIR)/test_can_catalog
 	$(BUILD_DIR)/test_can_catalog
 
+# A CAN database on the unit (dsp/can_dbc.c): the table scripts/dbc_compile.py makes of tests/fixtures/can_dbc_test.dbc,
+# read back, and frames decoded as cantools decodes them (tests/fixtures/can_dbc_fixture.h, made by
+# scripts/gen_can_dbc_fixture.py).
+$(BUILD_DIR)/test_can_dbc: tests/test_can_dbc.c tests/fixtures/can_dbc_fixture.h src/dsp/can_dbc.c src/dsp/can_dbc.h src/dsp/can_catalog.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers -Itests $< src/dsp/can_dbc.c -lm -o $@
+
+.PHONY: test-can-dbc
+test-can-dbc: $(BUILD_DIR)/test_can_dbc
+	$(BUILD_DIR)/test_can_dbc
+
+# The DBC tools parse with cantools, fetched by uv; pinned to the version the committed fixture was made with.
+DBC_PY = uv run --quiet --with cantools==45.3.0 python -I
+
+# tests/fixtures/can_dbc_fixture.h must be what scripts/gen_can_dbc_fixture.py makes of tests/fixtures/can_dbc_test.dbc.
+.PHONY: test-can-dbc-fixture
+test-can-dbc-fixture:
+	cd .. && $(DBC_PY) scripts/gen_can_dbc_fixture.py --check firmware/tests/fixtures/can_dbc_fixture.h
+
+# The CAN baseline (dsp/can_baseline.c: a bus learned, the live bus compared with it, its blob) over a real catalog.
+$(BUILD_DIR)/test_can_baseline: tests/test_can_baseline.c src/dsp/can_baseline.c src/dsp/can_baseline.h src/dsp/can_catalog.c src/dsp/can_catalog.h src/dsp/bus_rec.h src/drivers/fpga_bus_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< src/dsp/can_baseline.c src/dsp/can_catalog.c -o $@
+
+.PHONY: test-can-baseline
+test-can-baseline: $(BUILD_DIR)/test_can_baseline
+	$(BUILD_DIR)/test_can_baseline
+
 # drivers/fpga_core_regs.h must be what the capture core's package generates (fpga/core/rtl/core_pkg.sv).
 .PHONY: test-core-regs-header
 test-core-regs-header:
@@ -1788,6 +1832,10 @@ test-core-regs-header:
 
 .PHONY: test-fpga-cores
 test-fpga-cores: $(BUILD_DIR)/test_fpga_cores
+	$<
+
+.PHONY: test-busdata-store
+test-busdata-store: $(BUILD_DIR)/test_busdata_store
 	$<
 
 # USB Sharing (parity C16): the read-only FAT12 volume synthesised from the
@@ -2173,7 +2221,8 @@ test-stream: $(BUILD_DIR)/test_stream
 # demultiplexer and decoders against the C encoder's vectors above (protocol
 # 1.3) and the frozen 1.1 vectors (fixtures/stream/v1_1), the HELLO feature
 # mask, and the broker against a fake device that speaks 1.2 and then 1.1; the bus capture (BUSREC -> candump
-# log and CSV, losses, marks); comparing captures around marks, and SavvyCAN's CSV from them.
+# log and CSV, losses, marks); comparing captures around marks, and SavvyCAN's CSV from them; a CAN database (DBC)
+# compiled into the unit's table and read back, its upload, and captures decoded with it (these need uv: cantools).
 .PHONY: test-stream-host
 test-stream-host:
 	cd .. && python3 -I scripts/scope_stream.py --selftest
@@ -2181,6 +2230,9 @@ test-stream-host:
 	cd .. && python3 -I scripts/bus_capture.py --selftest
 	cd .. && python3 -I scripts/bus_compare.py --selftest
 	cd .. && python3 -I scripts/bus_to_savvycan.py --selftest
+	cd .. && $(DBC_PY) scripts/dbc_compile.py --selftest
+	cd .. && python3 -I scripts/dbc_put.py --selftest
+	cd .. && $(DBC_PY) scripts/bus_dbc.py --selftest
 
 # test-all: every host test, from scratch. Stale binaries are removed first so
 # a test that no longer builds cannot pass on an old executable. All tests run

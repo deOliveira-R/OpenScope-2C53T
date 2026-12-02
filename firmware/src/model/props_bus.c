@@ -31,9 +31,12 @@ const char *const lbl_bus_line[BUS_LINE_COUNT] = { "off", "canl", "canh", "uart"
 const char *const lbl_bus_parity[BUS_PARITY_EVEN + 1] = { "none", "odd", "even" };
 const char *const lbl_bus_merr[BUS_MERR_COUNT] = { "any", "clean", "error", "stuff", "crc", "form", "ack" };
 const char *const lbl_bus_capture[BUS_CAPTURE_COUNT] = { "run", "single", "stop" };
-const char *const lbl_bus_view[BUS_VIEW_COUNT] = { "trace", "ids", "edges" };
+const char *const lbl_bus_view[BUS_VIEW_COUNT] = { "trace", "ids", "edges", "signals" };
 
-_Static_assert(BUS_VIEW_COUNT == 3, "bus.view 0..2 (model_table.h)");
+_Static_assert(BUS_VIEW_COUNT == 4, "bus.view 0..3 (model_table.h)");
+
+const char *const lbl_bus_base[BUS_BASE_COUNT] = { "off", "learn", "compare" };
+_Static_assert(BUS_BASE_COUNT == 3, "bus.base 0..2 (model_table.h)");
 
 _Static_assert(BUS_CAPTURE_COUNT == 3, "bus.capture 0..2 (model_table.h)");
 
@@ -193,6 +196,25 @@ prop_status_t bus_view_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop
 {
     (void)origin; (void)note;
     bus_view_store(p, v);
+    return PS_OK;
+}
+
+/* The baseline's step: the op does it (the catalog starts again, a baseline is kept, saved or loaded); not taken, the
+ * old mode back. A load only stores (bus.base is not kept: a boot sees its default). */
+int32_t bus_base_get(const prop_desc_t *p) { (void)p; return bus_setup.base; }
+void    bus_base_store(const prop_desc_t *p, int32_t v) { (void)p; bus_setup.base = (uint8_t)v; }
+prop_status_t bus_base_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
+{
+    const int32_t old = bus_base_get(p);
+    if (v == old) return PS_OK;
+    bus_base_store(p, v);
+    const char *why = "";
+    if (origin != ORIGIN_BOOT && HW->bus_base && !HW->bus_base((uint8_t)old, &why)) {
+        p->store(p, old);
+        model_note(note, why);
+        return PS_NOT_SET;
+    }
+    if (why[0]) model_note(note, why);
     return PS_OK;
 }
 

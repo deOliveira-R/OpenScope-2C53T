@@ -29,6 +29,7 @@
 #include "bus_screen.h"
 #include "bus_auto.h"
 #include "fpga_bus.h"
+#include "bus_data.h"
 #include "meter_screen.h"
 #include "scope_screen.h"
 #include "scope_cursor.h"
@@ -76,6 +77,8 @@ bool fpga_bus_active(void)                        { return false; }
 bool fpga_bus_attached(void)                      { return false; }
 bool fpga_bus_catalog_step(bool on, uint32_t key, int dir, can_step_t *out) { (void)on; (void)key; (void)dir; (void)out; return false; }
 uint32_t fpga_bus_catalog_seq(void)               { return 0u; }
+void bus_data_base_state(bus_base_state_t *out)   { memset(out, 0, sizeof *out); }   /* no baseline */
+uint32_t bus_data_dbc_seq(void)                   { return 0u; }                     /* no database */
 bool fpga_bus_mark(uint8_t source, uint16_t *num, const char **why) { (void)source; (void)num; (void)why; return false; }
 uint16_t fpga_bus_marks(void)                     { return 0u; }
 bool fpga_bus_level(uint8_t ch, bus_level_t *out, const char **why) { (void)ch; (void)out; (void)why; return false; }

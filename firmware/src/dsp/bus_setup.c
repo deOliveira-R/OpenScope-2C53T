@@ -13,7 +13,7 @@
     .th_lo = { FPGA_BUS_RST_TH_LO, FPGA_BUS_RST_TH_LO }, .th_hi = { FPGA_BUS_RST_TH_HI, FPGA_BUS_RST_TH_HI }, \
     .run = true, .match = false, .mid = 0u, .merr = BUS_MERR_ANY, .capture = BUS_CAPTURE_RUN,                \
     .mmask = CAN_KEY_MAX, .md = { 0 },                                                                       \
-    .view = BUS_VIEW_TRACE,                                                                                  \
+    .view = BUS_VIEW_TRACE, .base = BUS_BASE_OFF,                                                            \
     .meas_front = { { BUS_FE_RANGE_NONE, 0 }, { BUS_FE_RANGE_NONE, 0 } },                                     \
     .front = { { BUS_FE_RANGE_NONE, 0 }, { BUS_FE_RANGE_NONE, 0 } },                                          \
 }

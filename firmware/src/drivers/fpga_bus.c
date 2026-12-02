@@ -169,6 +169,15 @@ static bool est_now(int64_t *ts)
     return true;
 }
 
+/* est_now for any task: the parser's 64-bit time and its tick are written by the acquisition task, so read together */
+bool fpga_bus_now(int64_t *ts)
+{
+    taskENTER_CRITICAL();
+    const bool ok = est_now(ts);
+    taskEXIT_CRITICAL();
+    return ok;
+}
+
 static bus_rec_t synth(uint8_t type, uint8_t flags, uint16_t p0, uint32_t p12, uint8_t npay)
 {
     bus_rec_t r;
@@ -1185,3 +1194,22 @@ int fpga_bus_catalog_find(uint32_t key)
 }
 
 uint32_t fpga_bus_catalog_seq(void) { return cat_seq; }
+
+typedef struct { uint32_t key; can_cat_entry_t *out; bool ok; } key_ctx_t;
+static void copy_key(const can_catalog_t *c, void *ctx)
+{
+    key_ctx_t *const x = ctx;
+    const int i = can_catalog_find(c, x->key);
+    x->ok = i >= 0;
+    if (x->ok) *x->out = c->e[i];
+}
+bool fpga_bus_catalog_entry_of(uint32_t key, can_cat_entry_t *out)
+{
+    key_ctx_t x = { key, out, false };
+    return cat_read(copy_key, &x) && x.ok;
+}
+
+static void learn(const can_catalog_t *c, void *ctx) { can_base_learn((can_base_t *)ctx, c); }
+bool fpga_bus_catalog_learn(can_base_t *b) { return cat_read(learn, b); }
+
+can_base_t *fpga_bus_base_mem(void) { return fpga_bus_attached() && req_pool ? &req_pool->base : NULL; }
