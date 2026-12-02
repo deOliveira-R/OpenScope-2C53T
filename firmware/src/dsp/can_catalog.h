@@ -4,9 +4,9 @@
  * One entry per ID (standard and extended are told apart: the key is {IDE, id}), in the order the IDs first came,
  * so a list read twice keeps its rows where they were and stepping through it (UP/DOWN moves the match trigger,
  * ui/bus_screen.c) is stable while new IDs arrive at its end. Per ID: frames, remote frames, frames that matched
- * the bus core's match registers, frames with each error kind, the period (mean of the gaps between frames, and the
- * shortest and longest: their spread is the jitter), the data length (and whether it varied), the newest data and
- * the bits that have changed since the ID was first seen.
+ * the bus core's match registers, frames with each error kind, the period (mean of the gaps between frames, the
+ * recent period (CAN_CAT_RECENT_SHIFT), the shortest and longest gap: their spread is the jitter), the data length
+ * (and whether it varied), the newest data and the bits that have changed since the ID was first seen.
  *
  * Only a frame whose CRC came and was right (the ID is the sender's) adds an ID. A frame with an error is filed
  * under its ID when that ID is already there; one that broke before its ID was whole, or whose ID no checked frame
@@ -30,6 +30,14 @@
 #define CAN_ID_EXT_MAX      0x1FFFFFFFu                   /* a 29-bit (extended) ID */
 #define CAN_KEY_MAX         (CAN_KEY_IDE | CAN_ID_EXT_MAX)
 #define CAN_ERR_KINDS       FPGA_BUS_CAN_M_ERR_KINDS      /* F_CAN_STUFF .. F_CAN_ACK */
+
+/* The recent period: an exponential moving average of the gaps, each new gap pulling it 1/2^shift of the way:
+ * recent += (gap - recent) / 2^shift, the step rounded toward the gap so a steady rate is reached exactly (no drift,
+ * no bias). It weighs about the last 2^shift = 8 gaps, so it follows a rate change in a few of the ID's own frames,
+ * whatever that rate is: from a period P to P/2 it is past a 30 % change after 7 frames (0.5 * (7/8)^7 < 0.2), and
+ * back within 4. One late frame moves it by an eighth of its lateness. A shift of 3: fast enough to show a short
+ * change, slow enough that jitter stays far below 30 %. */
+#define CAN_CAT_RECENT_SHIFT 3u
 
 /* A CAN record (FPGA_BUS_REC_CAN) read out. */
 typedef struct {
@@ -64,6 +72,8 @@ typedef struct {
     int64_t  first_ts, last_ts;                 /* 125 MHz cycles (bus_rec_t ts_ext), of the frames' SOF */
     int64_t  period_sum;                        /* the gaps counted, summed */
     uint32_t periods;                           /* ... how many */
+    uint32_t period_recent;                     /* cycles: the recent period (CAN_CAT_RECENT_SHIFT), the first gap's
+                                                 * at first */
     uint32_t period_min, period_max;            /* cycles */
     uint32_t epoch;                             /* the catalog's gap epoch at the last frame */
     uint8_t  dlc;                               /* the newest data frame's */
@@ -97,8 +107,9 @@ void can_catalog_gap(can_catalog_t *c);
 /* The entry with key, or -1. */
 int  can_catalog_find(const can_catalog_t *c, uint32_t key);
 
-/* The mean period in cycles (0: none counted yet); the spread (max - min) in cycles. */
+/* The mean period in cycles (0: none counted yet); the recent period (likewise); the spread (max - min) in cycles. */
 uint32_t can_cat_period(const can_cat_entry_t *e);
+uint32_t can_cat_period_recent(const can_cat_entry_t *e);
 uint32_t can_cat_jitter(const can_cat_entry_t *e);
 
 /* A step of the match through the catalog in arrival order: from no match (on = false) dir > 0 goes to the first

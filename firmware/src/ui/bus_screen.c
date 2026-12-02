@@ -13,7 +13,6 @@
 #include "fpga_can_regs.h"   /* FPGA_CAN_WIN_SLOTS: the edges view's choice */
 #include "bus_data.h"        /* the baseline's state and the database: what the lists show */
 
-#define MS_PER_S 1000u
 
 #define BUS_SCREEN_MIN_FRAMES  5u    /* at most one repaint per 250 ms (50 ms display ticks): counts stay readable */
 
@@ -116,6 +115,13 @@ uint32_t bus_softkeys_epoch(void) { return softkey_bar_epoch(bus_screen_bar()); 
 
 /* ── input task ────────────────────────────────────────────────────── */
 
+/* The lists (the IDs, the signals): the display task places them (bus_ui.c); the keys only say what they want: a
+ * page on (LEFT / RIGHT), the trigger's row brought into view (UP / DOWN stepped it). */
+static volatile int32_t list_pages;
+static volatile uint32_t list_jumps;
+int32_t  bus_screen_list_pages(void) { return list_pages; }
+uint32_t bus_screen_list_jumps(void) { return list_jumps; }
+
 /* UP / DOWN: the match trigger to the previous / next ID of the catalog (past either end: off); the ID is set
  * before the match is turned on, so the core never takes a stale ID. */
 static void step(int dir)
@@ -124,6 +130,15 @@ static void step(int dir)
     if (!fpga_bus_catalog_step(bus_setup.match, bus_setup.mid, dir, &to)) return;   /* no catalog */
     if (to.on && to.key != bus_setup.mid) (void)prop_set_local(P(BUS_MID), (int32_t)to.key, ORIGIN_KEY, NULL);
     if (to.on != bus_setup.match) (void)prop_set_local(P(BUS_MATCH), to.on, ORIGIN_KEY, NULL);
+    list_jumps++;
+}
+
+/* LEFT / RIGHT: the edge (edges view), a page of the list (IDs, signals), else the frame on the trace */
+static void side_step(int dir)
+{
+    if (bus_setup.view == BUS_VIEW_EDGES) edge_step(dir);
+    else if (bus_setup.view == BUS_VIEW_IDS || bus_setup.view == BUS_VIEW_SIGNALS) list_pages += dir;
+    else sel_step(dir);
 }
 
 /* AUTO: the levels of every probe, the CAN wire of every CAN probe (bus_auto); what came of it in a popup. */
@@ -147,8 +162,8 @@ static scr_res_t b_key(scr_key_t k)
         break;                                  /* the mode switch repaints */
     case BTN_UP:    step(-1); break;
     case BTN_DOWN:  step(+1); break;
-    case BTN_LEFT:  if (bus_setup.view == BUS_VIEW_EDGES) edge_step(-1); else sel_step(-1); return SCR_DRAW;
-    case BTN_RIGHT: if (bus_setup.view == BUS_VIEW_EDGES) edge_step(+1); else sel_step(+1); return SCR_DRAW;
+    case BTN_LEFT:  side_step(-1); return SCR_DRAW;
+    case BTN_RIGHT: side_step(+1); return SCR_DRAW;
     case BTN_OK:                                /* run / stop (a single taken or waiting: run) */
         (void)prop_set_local(P(BUS_CAPTURE), bus_setup.capture == BUS_CAPTURE_RUN ? BUS_CAPTURE_STOP : BUS_CAPTURE_RUN,
                              ORIGIN_KEY, NULL);
@@ -196,8 +211,9 @@ static uint32_t b_epoch(void)
     bus_base_state_t bs;
     bus_data_base_state(&bs);
     h = redraw_epoch_mix(h, bs.seq ^ ((uint32_t)bs.mode << 28) ^ ((uint32_t)bs.have << 27));
-    h = redraw_epoch_mix(h, bs.mode_ms / MS_PER_S);   /* the learn's seconds; comparing, an ID stops by time alone */
+    h = redraw_epoch_mix(h, bs.mode_ms / BUS_MS_PER_S);   /* the learn's seconds; comparing, an ID stops by time alone */
     h = redraw_epoch_mix(h, bus_data_dbc_seq());
+    h = redraw_epoch_mix(h, (uint32_t)list_pages ^ (list_jumps << 16));
     if (bus_setup.view == BUS_VIEW_IDS || bus_setup.view == BUS_VIEW_SIGNALS) {   /* the trace view does not show the
                                                                                      counts: it repaints by waveform */
         h = redraw_epoch_mix(h, fpga_bus_catalog_seq());

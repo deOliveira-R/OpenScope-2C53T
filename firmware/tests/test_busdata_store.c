@@ -413,6 +413,31 @@ static void test_clear(void)
     free(s);
 }
 
+/* A save while an upload is open (between its begin and end the upload's entry reads EMPTY): the save takes another
+ * entry, the upload still commits, a clear of the upload's entry is BUSY; a new begin replaces an upload left
+ * unfinished, whose entry is free again. */
+static void test_save_during_upload(void)
+{
+    fresh(); make_img(7);
+    blob_upload_t up; blob_info_t info;
+    CHECK(busdata_put_begin(&up, BUSDATA_ENTRY_AUTO, BUSDATA_KIND_DBC, LEN_SMALL, cal_backup_crc32(img, LEN_SMALL),
+                            "car", tick) == BLOB_OK && up.entry == 0, "upload begin");
+    CHECK(busdata_put_data(&up, 0, img, 48u) == BLOB_OK, "first chunk");
+    const int e = save(BUSDATA_KIND_BASE, LEN_BASE, "base");
+    CHECK(e >= 0 && e != (int)up.entry, "the save took the upload's entry: %d", e);
+    CHECK(busdata_clear(up.entry) == BLOB_ERR_BUSY, "a clear of the upload's entry");
+    for (uint32_t off = 48u; off < LEN_SMALL; off += 48u) {
+        const uint32_t n = LEN_SMALL - off > 48u ? 48u : LEN_SMALL - off;
+        CHECK(busdata_put_data(&up, off, img + off, n) == BLOB_OK, "chunk at %u", (unsigned)off);
+    }
+    CHECK(busdata_put_end(&up, &info, tick) == BLOB_OK && info.entry == 0, "the upload commits");
+    CHECK(count_valid(BUSDATA_KIND_BASE) == 1 && count_valid(BUSDATA_KIND_DBC) == 1, "both kept");
+    CHECK(busdata_put_begin(&up, BUSDATA_ENTRY_AUTO, BUSDATA_KIND_DBC, LEN_SMALL, 0u, "lost", tick) == BLOB_OK, "begin");
+    const uint8_t lost = up.entry;
+    CHECK(store(BUSDATA_ENTRY_AUTO, BUSDATA_KIND_DBC, LEN_SMALL, "again") == (int)lost, "the new upload takes the entry");
+    CHECK(busdata_clear(lost) == BLOB_OK, "the abandoned upload still holds its entry");
+}
+
 int main(void)
 {
     printf("=== bus data store tests ===\n");
@@ -429,6 +454,7 @@ int main(void)
     run("save from RAM", test_save);
     run("span-sized and over", test_span);
     run("clear", test_clear);
+    run("save during an upload", test_save_during_upload);
     printf("%d tests, %d failed\n", tests_run, tests_failed);
     free(mem);
     return tests_failed ? 1 : 0;

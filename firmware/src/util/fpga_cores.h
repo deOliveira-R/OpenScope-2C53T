@@ -71,6 +71,7 @@ typedef enum {
     FCORE_ERR_CRC        = BLOB_ERR_CRC,
     FCORE_ERR_NONE       = BLOB_ERR_NONE,        /* no valid core (of that entry or family) */
     FCORE_ERR_FULL       = BLOB_ERR_FULL,
+    FCORE_ERR_BUSY       = BLOB_ERR_BUSY,
     FCORE_STATUS_COUNT   = BLOB_STATUS_COUNT
 } fcore_status_t;
 

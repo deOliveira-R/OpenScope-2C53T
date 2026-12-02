@@ -13,6 +13,7 @@ static const struct { uint8_t value; const char *name; } kinds[] = {
 #define N_KINDS (sizeof kinds / sizeof kinds[0])
 #define KIND_NUM_MAX 0xFFu                /* a kind number is one header byte */
 
+static uint8_t busdata_upload = BLOB_ENTRY_AUTO;   /* blob_store_t upload: none open */
 static const blob_store_t busdata = {
     .region       = BUSDATA_REGION,
     .region_len   = BUSDATA_REGION_LEN,
@@ -22,6 +23,7 @@ static const blob_store_t busdata = {
     .keep_per_tag = BUSDATA_KEEP_PER_KIND,
     .has_boot     = false,
     .tag_known    = busdata_kind_known,
+    .upload       = &busdata_upload,
     .unclaimed_text = "the busdata region is not claimed on this unit (flash claim install CONFIRM)",
     .none_text      = "no valid bus data stored",
     .full_text      = "no free entry: the store holds other kinds' bus data (clear one or name the entry)",

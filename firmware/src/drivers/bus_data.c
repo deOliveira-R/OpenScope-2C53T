@@ -158,3 +158,29 @@ bool bus_data_dbc(can_dbc_t *out, char *name, const char **why)
 }
 
 uint32_t bus_data_dbc_seq(void) { return dbc_seq; }
+
+/* ---- the store's writes from the computer (the executor) */
+static blob_upload_t upload;
+
+void bus_data_store_run(void *req)
+{
+    bus_data_req_t *const r = req;
+    switch (r->op) {
+    case BUS_DATA_PUT_BEGIN:
+        r->st = busdata_put_begin(&upload, r->entry, r->kind, r->len, r->crc, r->name, exec_tick);
+        r->info.entry = upload.entry;
+        bus_data_dbc_reload();               /* the entry erased may have held the table in use */
+        break;
+    case BUS_DATA_PUT_END:
+        r->st = busdata_put_end(&upload, &r->info, exec_tick);
+        if (r->st == BLOB_OK && r->info.tag == BUSDATA_KIND_DBC) bus_data_dbc_reload();   /* the newest is the one */
+        break;
+    case BUS_DATA_CLEAR:
+        r->st = busdata_clear(r->entry);
+        if (r->st == BLOB_OK) bus_data_dbc_reload();
+        break;
+    }
+}
+
+blob_status_t bus_data_put_data(uint32_t off, const void *data, uint32_t n) { return busdata_put_data(&upload, off, data, n); }
+uint32_t bus_data_put_received(void) { return upload.received; }

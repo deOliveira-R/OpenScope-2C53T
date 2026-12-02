@@ -17,6 +17,7 @@ static const struct { uint8_t value; const char *name; } families[] = {
 #define N_FAMILIES (sizeof families / sizeof families[0])
 #define FAMILY_NUM_MAX 0xFFu              /* a family number is one header byte */
 
+static uint8_t cores_upload = BLOB_ENTRY_AUTO;   /* blob_store_t upload: none open */
 static const blob_store_t cores = {
     .region       = FCORE_REGION,
     .region_len   = FCORE_REGION_LEN,
@@ -26,6 +27,7 @@ static const blob_store_t cores = {
     .keep_per_tag = FCORE_KEEP_PER_FAMILY,
     .has_boot     = true,
     .tag_known    = fcore_family_known,
+    .upload       = &cores_upload,
     .unclaimed_text = "the fpgacores region is not claimed on this unit (flash claim install CONFIRM)",
     .none_text      = "no valid core stored",
     .full_text      = "no free entry: the store holds other families' cores (clear one or name the entry)",

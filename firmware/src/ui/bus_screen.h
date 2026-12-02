@@ -27,7 +27,12 @@ void bus_ui_draw(bool full);
 /* The softkey bar (status_bar.c draws it at the bottom edge through bus_softkeys_draw, bus_ui.c; main.c repaints it
  * when the epoch moves). */
 const softkey_bar_t *bus_screen_bar(void);              /* the one for the decoder in force */
-const softkey_bar_t *bus_screen_bar_for(bool can, uint8_t view);   /* CAN's for the view (bus_view_kind_t), or another bus's */
+const softkey_bar_t *bus_screen_bar_for(bool can, uint8_t view);
+/* The lists' wishes from the keys, for the display task that places them: pages asked for (LEFT -1 / RIGHT +1, a
+ * running sum) and the trigger stepped (UP / DOWN: its row into view). */
+int32_t  bus_screen_list_pages(void);
+uint32_t bus_screen_list_jumps(void);
+#define BUS_MS_PER_S  1000u        /* the page's seconds (the learn's time) */   /* CAN's for the view (bus_view_kind_t), or another bus's */
 void bus_softkeys_draw(void);
 uint32_t bus_softkeys_epoch(void);
 

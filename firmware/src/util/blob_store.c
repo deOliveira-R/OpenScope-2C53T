@@ -32,6 +32,7 @@ const char *blob_status_str(const blob_store_t *s, blob_status_t st)
     case BLOB_ERR_CRC:        return "CRC mismatch";
     case BLOB_ERR_NONE:       return s->none_text;
     case BLOB_ERR_FULL:       return s->full_text;
+    case BLOB_ERR_BUSY:       return "the upload in progress holds that entry";
     case BLOB_STATUS_COUNT:   break;
     }
     return "unknown";
@@ -188,6 +189,7 @@ blob_status_t blob_pick(const blob_store_t *s, uint8_t tag, uint8_t *entry, void
     uint8_t free_entry = 0;
     blob_info_t oldest = { 0 }, cur;
     for (uint8_t e = 0; e < blob_entries(s); e++) {
+        if (e == *s->upload) continue;                                     /* the upload's: not free, not a keep */
         if (!header_at(s, region_rd, (void *)s, e, &cur)) return BLOB_ERR_IO;
         if (cur.state != BLOB_VALID) {                                     /* holds nothing usable */
             if (!have_free) { free_entry = e; have_free = true; }
@@ -210,8 +212,20 @@ blob_status_t blob_pick(const blob_store_t *s, uint8_t tag, uint8_t *entry, void
     return BLOB_ERR_FULL;                                                     /* 3 */
 }
 
+/* Erase the entry (header sector first) and open the session: a chunked upload's (chunked: the store holds its entry
+ * until the end) or a whole-blob save's (it begins and ends inside one call). */
+static blob_status_t begin(const blob_store_t *s, blob_upload_t *up, uint8_t entry, uint8_t tag, uint32_t declared_len,
+                           uint32_t declared_crc, const char *name, void (*tick)(void), bool chunked);
+
 blob_status_t blob_put_begin(const blob_store_t *s, blob_upload_t *up, uint8_t entry, uint8_t tag,
                              uint32_t declared_len, uint32_t declared_crc, const char *name, void (*tick)(void))
+{
+    *s->upload = BLOB_ENTRY_AUTO;              /* a new upload replaces one left unfinished */
+    return begin(s, up, entry, tag, declared_len, declared_crc, name, tick, true);
+}
+
+static blob_status_t begin(const blob_store_t *s, blob_upload_t *up, uint8_t entry, uint8_t tag, uint32_t declared_len,
+                           uint32_t declared_crc, const char *name, void (*tick)(void), bool chunked)
 {
     if (up == NULL) return BLOB_ERR_BAD_ARG;
     up->active = false;
@@ -223,7 +237,8 @@ blob_status_t blob_put_begin(const blob_store_t *s, blob_upload_t *up, uint8_t e
     if (entry == BLOB_ENTRY_AUTO) {
         const blob_status_t st = blob_pick(s, tag, &entry, tick);
         if (st != BLOB_OK) return st;
-    }
+    } else if (!chunked && entry == *s->upload) return BLOB_ERR_BUSY;
+    if (chunked) *s->upload = entry;           /* held from the first erase: a save never picks it meanwhile */
     /* Header sector first: from here on this entry's old blob is gone, a power
      * cut leaves it EMPTY, never a header over a half-replaced payload. */
     const uint32_t sectors = (BLOB_DATA_OFFSET + declared_len + FLASH_REGION_SECTOR_SIZE - 1u)
@@ -232,7 +247,7 @@ blob_status_t blob_put_begin(const blob_store_t *s, blob_upload_t *up, uint8_t e
         const blob_status_t st = wr_status(flash_region_erase(s->region,
                                                               blob_entry_offset(s, entry) + i * FLASH_REGION_SECTOR_SIZE,
                                                               FLASH_REGION_SECTOR_SIZE));
-        if (st != BLOB_OK) return st;
+        if (st != BLOB_OK) { if (chunked) *s->upload = BLOB_ENTRY_AUTO; return st; }
         do_tick(tick);
     }
     up->entry = entry;
@@ -269,6 +284,7 @@ blob_status_t blob_put_end(const blob_store_t *s, blob_upload_t *up, blob_info_t
 {
     if (up == NULL || !up->active) return BLOB_ERR_BAD_ARG;
     up->active = false;
+    if (up->entry == *s->upload) *s->upload = BLOB_ENTRY_AUTO;   /* committed or not, the upload ends here */
     if (up->received != up->declared_len) return BLOB_ERR_INCOMPLETE;
     uint32_t crc;
     blob_status_t st = crc_payload(s, region_rd, (void *)s, up->entry, up->declared_len, &crc, tick);
@@ -309,7 +325,7 @@ blob_status_t blob_save(const blob_store_t *s, uint8_t tag, const char *name, bl
         crc = cal_backup_crc32_update(crc, page, n);
     }
     blob_upload_t up;
-    blob_status_t st = blob_put_begin(s, &up, BLOB_ENTRY_AUTO, tag, len, cal_backup_crc32_final(crc), name, tick);
+    blob_status_t st = begin(s, &up, BLOB_ENTRY_AUTO, tag, len, cal_backup_crc32_final(crc), name, tick, false);
     if (st != BLOB_OK) return st;
     while (up.received < len) {
         uint32_t n = len - up.received;
@@ -362,6 +378,7 @@ blob_status_t blob_clear(const blob_store_t *s, uint8_t entry)
     if (entry >= blob_entries(s)) return BLOB_ERR_BAD_ARG;
     if (!flash_regions_ready()) return BLOB_ERR_NOT_READY;
     if (!flash_regions_claimed()) return BLOB_ERR_UNCLAIMED;
+    if (entry == *s->upload) return BLOB_ERR_BUSY;
     return wr_status(flash_region_erase(s->region, blob_entry_offset(s, entry), FLASH_REGION_SECTOR_SIZE));
 }
 

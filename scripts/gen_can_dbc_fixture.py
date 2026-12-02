@@ -10,9 +10,9 @@ The table is tests/fixtures/can_dbc_test.dbc compiled by dbc_compile.py. Everyth
 cantools decoding that DBC directly, not from the table: per message its name and signal count; per signal its bit
 mask (the bits whose flip changes the signal's raw value, one at a time); per test frame and signal whether its bits
 are inside the frame, whether it is present (its multiplexor's value), its raw value and its text (the value-table
-text, or the value in exact decimals, dbc_compile.value_text). The unit computes that text from the table's float32
-factor and offset; this generator also works the text out the unit's way and stops when the two differ, so a
-fixture value never rests on float rounding.
+text, or the value as the unit works it out from the table's float32 factor and offset, dbc_compile.value_text), and
+the test wants exactly that text. Each text is first checked against the DBC itself (agree): where the table holds
+the DBC's own numbers, it must be the DBC's value in exact decimals, character for character.
 """
 import argparse
 import math
@@ -37,12 +37,14 @@ FLOAT_VALUES = (1.5, -2.25, 3.14159, 1e10, float("nan"), -0.0)
 # Keys the table must not find: a free standard ID, a standard ID asked for as extended, the largest of each.
 ABSENT_KEYS = ("0x101u", "CAN_KEY_IDE | 0x100u", "CAN_ID_STD_MAX", "CAN_KEY_IDE | CAN_ID_EXT_MAX")
 U64 = (1 << 64) - 1
-STEP_TOL, EXACT_MAX, ROUND_HALF = 1e-6, 2.0 ** 53, 0.5   # can_dbc.c's: how it tells a factor's decimal step
+# The signals whose factor or offset a float32 does not keep (the DBC's FloatSteps message): their text may drift from
+# the DBC's own value. Named here, not worked out, so the check of every other text does not rest on the code it
+# checks; the compiler's warnings must name exactly these.
+LOSSY = {("FloatSteps", "SevenDigits"), ("FloatSteps", "HugeFactor"), ("FloatSteps", "HugeOffset"),
+         ("FloatSteps", "NegHuge")}
+# cantools scales in doubles: a few roundings, each within 2^-53 of the value; 2^-50 bounds them with room.
+CANTOOLS_REL = 2.0 ** -50
 F32 = struct.Struct("<f")
-
-
-def f32(x):
-    return F32.unpack(F32.pack(x))[0]
 
 
 def lcg_bytes(state, n):
@@ -61,50 +63,39 @@ def raw_u64(sig, raw):
     return int(raw) & U64
 
 
-def unit_way(sig, raw):
-    """The text as can_dbc.c works it out (float32 factor and offset, its rounding): to check value_text against."""
-    if sig.choices and not sig.is_float:
-        return dc.value_text(sig, raw)
-    factor, offset = f32(sig.scale), f32(sig.offset)
-
-    def step(x):
-        for d in range(dc.DECIMALS_MAX + 1):
-            s = x * 10 ** d
-            if abs(s) >= EXACT_MAX:
-                return None
-            whole = float(int(s + (-ROUND_HALF if s < 0 else ROUND_HALF)))
-            if abs(s - whole) <= STEP_TOL * max(1.0, abs(s)):
-                return d
-        return None
-
-    unit = dc.clip(sig.unit)
-    tail = " " + unit if unit else ""
-    ds, do = (None, None) if sig.is_float else (step(factor), step(offset))
-    if ds is not None and do is not None:
-        d = max(ds, do)
-        scaled = int(raw) * round(Decimal(factor).scaleb(d)) + round(Decimal(offset).scaleb(d))
-        if abs(scaled) >= dc.PRINT_MAX * 10 ** d:
-            return "big" + tail
-        return dc.number_text(Decimal(scaled).scaleb(-d), d, False) + tail
-    v = (float(raw) if sig.is_float else float(int(raw))) * factor + offset
-    return dc.number_text(Decimal(v), dc.DECIMALS_MAX, sig.is_float) + tail
+def dbc_text(sig, raw):
+    """The value in the DBC's own numbers: raw * factor + offset as the DBC writes them, in exact decimals, with the
+    decimals the DBC's step needs (a float signal: up to DECIMALS_MAX, trailing zeros dropped)."""
+    scale, offset = Decimal(repr(float(sig.scale))), Decimal(repr(float(sig.offset)))
+    if sig.is_float:
+        return dc.number_text(Decimal(raw) * scale + offset, dc.DECIMALS_MAX, True)
+    ds, do = dc.step_decimals(sig.scale), dc.step_decimals(sig.offset)
+    d = dc.DECIMALS_MAX if ds is None or do is None else max(ds, do)
+    return dc.number_text(Decimal(int(raw)) * scale + offset, d, False)
 
 
 def agree(m, sig, raw, phys, text):
-    """value_text against cantools' own scaled decode: the value-table text, or a value within the last decimal
-    shown (cantools works in doubles)."""
+    """value_text (the unit's text) against the DBC itself: the value-table text; dbc_text exactly, but for a LOSSY
+    signal cantools' scaled decode within the last decimal shown plus what float32 changed of its factor and offset."""
     where = "%s.%s raw %r" % (m.name, sig.name, raw)
     if not isinstance(phys, (int, float)):                      # a value-table name
         if text != dc.clip(str(phys)):
             raise SystemExit("%s: text %r, cantools %r" % (where, text, str(phys)))
         return
+    if (m.name, sig.name) not in LOSSY:
+        want = dbc_text(sig, raw) + (" " + dc.clip(sig.unit) if dc.clip(sig.unit) else "")
+        if text != want:
+            raise SystemExit("%s: text %r, the DBC's value %r" % (where, text, want))
+        return
     num = text.split(" ")[0]
+    drift = abs(float(raw)) * abs(float(sig.scale) - dc.f32(sig.scale)) + abs(float(sig.offset) - dc.f32(sig.offset))
     if num in ("big", "nan"):
-        if (num == "nan") != math.isnan(phys) or (num == "big" and abs(phys) < dc.PRINT_MAX * (1 - 1e-12)):
+        if (num == "nan") != math.isnan(phys) or (num == "big" and abs(phys) + drift < dc.PRINT_MAX):
             raise SystemExit("%s: text %r, cantools %r" % (where, text, phys))
         return
-    step = 10.0 ** -(len(num.split(".")[1]) if "." in num else 0)
-    if abs(float(num) - phys) > step / 2 * (1 + 1e-9) + 1e-12 * abs(phys):
+    decimals = dc.DECIMALS_MAX if sig.is_float else (len(num.split(".")[1]) if "." in num else 0)
+    if abs(Decimal(num) - Decimal(phys)) > Decimal(10) ** -decimals / 2 + Decimal(drift * (1 + CANTOOLS_REL)) \
+            + Decimal(abs(phys) * CANTOOLS_REL):
         raise SystemExit("%s: text %r, cantools %r" % (where, text, phys))
 
 
@@ -160,6 +151,9 @@ def generate():
     warns = []
     db = dc.load_dbc(DBC)
     blob = dc.compile_db(db, warns.append)
+    lossy = {tuple(w.split(":")[0].split(" ")[1::2]) for w in warns if " reads as " in w}
+    if lossy != LOSSY:
+        raise SystemExit("the compiler warns of float32 factors or offsets in %r, LOSSY names %r" % (lossy, LOSSY))
     sel = dc.select(db, lambda w: None)
     state = [LCG_SEED]
     msgs, sig_rows, frame_rows, case_rows = [], [], [], []
@@ -191,9 +185,6 @@ def generate():
                     raw = dec[s.name]
                     text = dc.value_text(s, raw)
                     agree(m, s, raw, phys[s.name], text)
-                    if text != unit_way(s, raw):
-                        raise SystemExit("%s.%s raw %r: exact %r, the unit's way %r: pick another value"
-                                         % (m.name, s.name, raw, text, unit_way(s, raw)))
                     case_rows.append("    { true, true, 0x%016Xull, %s }," % (raw_u64(s, raw), c_str(text)))
                 else:
                     case_rows.append("    { %s, %s, 0, NULL }," % ("true" if inside else "false",

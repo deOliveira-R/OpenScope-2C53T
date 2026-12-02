@@ -85,6 +85,7 @@ typedef enum {
     BLOB_ERR_CRC,          /* stored payload does not match the CRC     */
     BLOB_ERR_NONE,         /* no valid blob (of that entry or tag)      */
     BLOB_ERR_FULL,         /* AUTO found no entry to take               */
+    BLOB_ERR_BUSY,         /* the upload in progress holds that entry   */
     BLOB_STATUS_COUNT
 } blob_status_t;
 
@@ -100,6 +101,12 @@ typedef struct {
     uint8_t  keep_per_tag;          /* AUTO rule 1 */
     bool     has_boot;              /* the boot flag means something in this store */
     bool   (*tag_known)(uint8_t tag);   /* tags this firmware writes and looks for */
+    uint8_t *upload;                /* the entry the chunked upload in progress holds (begun, not ended: its header
+                                       erased, it reads EMPTY), BLOB_ENTRY_AUTO for none: a whole-blob save never picks
+                                       it, a clear of it is BUSY. One chunked uploader per store: a new begin replaces
+                                       an upload left unfinished. The store's writes run in one task (the caller's
+                                       rule: begins, ends, saves and clears; chunks only
+                                       write the upload's own entry), so a plain byte holds it. */
     /* the store's own words for the statuses that name what it holds */
     const char *unclaimed_text, *none_text, *full_text;
 } blob_store_t;

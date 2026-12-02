@@ -12,13 +12,17 @@ cannot hold is left out with a warning, never silently:
   64-bit float (double) signals, signals of extended multiplexing (several multiplexors, SG_MUL_VAL_ ranges);
   value-table entries of signals wider than 32 bits whose raw value needs more than 32 bits, value tables of float
   signals.
-Names, units and value texts longer than NAME_MAX bytes are cut, with a warning.
+Names, units and value texts longer than NAME_MAX bytes are cut, with a warning. A factor or offset is held as a float32:
+when the unit cannot read the DBC's decimal back from it (12345.67891 reads as 12345.679), a warning says what it reads.
+value_text is the text the unit shows, worked out with the same arithmetic as can_dbc.c.
 """
 import argparse
+import math
 import os
 import struct
 import sys
 import tempfile
+import types
 from decimal import Decimal, ROUND_HALF_UP
 
 # The table layout (can_dbc.h: CAN_DBC_*): keep the two in step.
@@ -37,6 +41,10 @@ NAME_MAX = 31                      # CAN_DBC_NAME_MAX: the longest name the scre
 DECIMALS_MAX = 4                   # CAN_DBC_DECIMALS_MAX
 PRINT_MAX = 10 ** 9                # CAN_DBC_PRINT_MAX: a value this large or larger reads "big"
 U16_MAX, U32_MAX = 0xFFFF, 0xFFFFFFFF
+INT64_MIN, INT64_MAX = -(1 << 63), (1 << 63) - 1
+EXACT_MAX = 2 ** 53                # can_dbc.c: doubles hold every whole number below 2^53
+ROUND_HALF = 0.5
+F32 = struct.Struct("<f")
 CLASSIC_DATA_MAX = 8               # data bytes of a classic CAN frame
 FLOAT_BITS = 32                    # SIG_VALTYPE_ 1: an IEEE single
 STD_ID_MAX, EXT_ID_MAX = 0x7FF, 0x1FFFFFFF
@@ -101,6 +109,60 @@ def raw_bits(value, length):
     return int(value) & ((1 << length) - 1)
 
 
+def table_values(sig, warn=lambda w: None):
+    """The signal's value-table entries the table holds: [(raw bits, text)] sorted by raw. None for a float signal
+    (its value is not a raw count), none whose raw needs more than 32 bits; warn says what was left out."""
+    if sig.is_float:
+        if sig.choices:
+            warn("value table skipped (a float signal's value is not a raw count)")
+        return []
+    out = []
+    for k, text in sorted((sig.choices or {}).items(), key=lambda kv: raw_bits(kv[0], sig.length)):
+        r = raw_bits(k, sig.length)
+        if r > U32_MAX:
+            warn("value-table entry %d skipped (more than 32 bits)" % k)
+            continue
+        out.append((r, str(text)))
+    return out
+
+
+def f32(x):
+    """x as the table holds it: the nearest float32."""
+    return F32.unpack(F32.pack(x))[0]
+
+
+def round_half_away(v):
+    """can_dbc.c's round_half_away, for |v| < EXACT_MAX."""
+    i = int(v)
+    frac = v - float(i)
+    if frac >= ROUND_HALF:
+        i += 1
+    elif frac <= -ROUND_HALF:
+        i -= 1
+    return i
+
+
+def held_step(x):
+    """can_dbc.c's held_step: (d, w), the fewest decimals d whose whole number w = x * 10^d (rounded) stores back as
+    the same float32 x, or None (a finer step, one too large to tell, a NaN or an infinity). The same IEEE double
+    operations as the C, so the same answer."""
+    for d in range(DECIMALS_MAX + 1):
+        s = x * float(10 ** d)
+        if not abs(s) < EXACT_MAX:
+            return None
+        w = round_half_away(s)
+        if f32(float(w) / float(10 ** d)) == x:
+            return d, w
+    return None
+
+
+def held_text(x):
+    """A factor or offset as the unit reads it from its float32 (the decimal held_step finds, else the float32's own
+    value)."""
+    h = held_step(f32(x))
+    return str(Decimal(h[1]).scaleb(-h[0])) if h else repr(f32(x))
+
+
 def compile_db(db, warn):
     """cantools database -> table bytes."""
     strs = bytearray(b"\0")                                    # offset 0: the empty string
@@ -118,16 +180,15 @@ def compile_db(db, warn):
             raise SystemExit("too many signals for the table (first_sig is 16 bits)")
         first = len(sigs)
         for s in ss:
-            entries = []
-            if s.is_float and s.choices:
-                warn("message %s signal %s: value table skipped (a float signal's value is not a raw count)"
-                     % (m.name, s.name))
-            for k, text in [] if s.is_float else sorted((s.choices or {}).items(), key=lambda kv: raw_bits(kv[0], s.length)):
-                r = raw_bits(k, s.length)
-                if r > U32_MAX:
-                    warn("message %s signal %s: value-table entry %d skipped (more than 32 bits)" % (m.name, s.name, k))
-                    continue
-                entries.append((r, string(cut(str(text), "value text", warn))))
+            tag = "message %s signal %s" % (m.name, s.name)
+            entries = [(r, string(cut(text, "value text", warn)))
+                       for r, text in table_values(s, lambda w, tag=tag: warn("%s: %s" % (tag, w)))]
+            for what, x in (("factor", s.scale), ("offset", s.offset)):
+                held = held_step(f32(x))
+                if not s.is_float and (held or step_decimals(x) is not None) \
+                        and (not held or Decimal(held[1]).scaleb(-held[0]) != Decimal(repr(float(x)))):
+                    warn("%s: %s %r reads as %s on the unit (a float32 keeps about 7 digits)"
+                         % (tag, what, float(x), held_text(x)))
             if len(vals) + len(entries) > U16_MAX:
                 raise SystemExit("too many value-table entries for the table (val_first is 16 bits)")
             flags = ((SIG_BIG_ENDIAN if s.byte_order == "big_endian" else 0) | (SIG_SIGNED if s.is_signed else 0)
@@ -193,8 +254,8 @@ def read_table(blob):
 
 
 def step_decimals(x):
-    """Decimals a value of this step needs: the fewest d (at most DECIMALS_MAX) with x * 10^d whole, else None (a
-    finer step, shown with DECIMALS_MAX decimals). x as the DBC writes it (repr of the parsed float)."""
+    """Decimals the DBC's own step needs: the fewest d (at most DECIMALS_MAX) with x * 10^d whole, else None (a finer
+    step). x as the DBC writes it (repr of the parsed float); what the unit holds is held_step's."""
     d = Decimal(repr(float(x)))
     for n in range(DECIMALS_MAX + 1):
         if (d.scaleb(n)) == d.scaleb(n).to_integral_value():
@@ -220,22 +281,42 @@ def number_text(value, decimals, trim):
     return s
 
 
+def unit_number(sig, raw):
+    """raw * factor + offset as can_dbc.c's number_text works it out, from the float32 factor and offset the table
+    holds: in whole units of the last decimal when both have a decimal step (held_step), else in doubles."""
+    factor, offset = f32(sig.scale), f32(sig.offset)
+    hf, ho = (None, None) if sig.is_float else (held_step(factor), held_step(offset))
+    if hf and ho:
+        d = max(hf[0], ho[0])
+        f, o = hf[1] * 10 ** (d - hf[0]), ho[1] * 10 ** (d - ho[0])
+        if INT64_MIN <= f <= INT64_MAX and INT64_MIN <= o <= INT64_MAX:
+            scaled = int(raw) * f
+            if not INT64_MIN <= scaled <= INT64_MAX or not INT64_MIN <= scaled + o <= INT64_MAX \
+                    or abs(scaled + o) >= PRINT_MAX * 10 ** d:
+                return "big"
+            return number_text(Decimal(scaled + o).scaleb(-d), d, False)
+    v = float(raw) if sig.is_float else float(int(raw))
+    v = v * factor
+    v = v + offset
+    if math.isnan(v):
+        return "nan"
+    limit = PRINT_MAX * 10 ** DECIMALS_MAX
+    scaled = v * float(10 ** DECIMALS_MAX)
+    whole = round_half_away(scaled) if abs(scaled) < limit else limit
+    if abs(whole) >= limit:
+        return "big"
+    return number_text(Decimal(whole).scaleb(-DECIMALS_MAX), DECIMALS_MAX, sig.is_float)
+
+
 def value_text(sig, raw):
-    """The text the unit shows for a signal's raw value (cantools Signal, raw as cantools decodes it unscaled):
-    its value-table text, else raw * factor + offset in exact decimals, with the unit."""
-    if not sig.is_float and sig.choices:
-        for k, text in sig.choices.items():
-            if raw_bits(k, sig.length) == raw_bits(raw, sig.length):
-                return clip(str(text))
-    scale, offset = Decimal(repr(float(sig.scale))), Decimal(repr(float(sig.offset)))
-    if sig.is_float:
-        num = number_text(Decimal(raw) * scale + offset, DECIMALS_MAX, True)
-    else:
-        ds, do = step_decimals(sig.scale), step_decimals(sig.offset)
-        d = DECIMALS_MAX if ds is None or do is None else max(ds, do)
-        num = number_text(Decimal(int(raw)) * scale + offset, d, False)
+    """The text the unit shows for a signal's raw value (cantools Signal, raw as cantools decodes it unscaled): the
+    value-table text of an entry the table holds, else the value as the unit works it out (unit_number), with the
+    unit."""
+    for r, text in table_values(sig):
+        if r == raw_bits(raw, sig.length):
+            return clip(text)
     unit = clip(sig.unit)
-    return num + (" " + unit if unit else "")
+    return unit_number(sig, raw) + (" " + unit if unit else "")
 
 
 def table_text(t):
@@ -284,8 +365,12 @@ BO_ 300 Fd: 64 A
  SG_ X : 0|8@1+ (1,0) [0|0] "" B
 BO_ 400 NameLongerThanThirtyOneCharactersHere: 8 A
  SG_ Wide : 0|40@1+ (1,0) [0|0] "" B
+BO_ 500 Steps: 8 A
+ SG_ Odd : 0|16@1+ (12345.67891,0) [0|0] "" B
+ SG_ Sna : 16|40@1- (1,0) [0|0] "" B
 VAL_ 100 Hi -1 "minus one" 5 "five" ;
 VAL_ 400 Wide 1 "one" 4294967296 "too wide" ;
+VAL_ 500 Sna -1 "SNA" 5 "five" ;
 VAL_ 2147484160 F 0 "zero" ;
 SIG_VALTYPE_ 2147484160 F : 1;
 SIG_VALTYPE_ 2147484160 D : 2;
@@ -311,12 +396,13 @@ def selftest():
     t = read_table(blob)
     for want in ("message Fd (0x12C) skipped", "signal D skipped: a 64-bit float", "signal Inner skipped",
                  "signal Deep skipped", "'NameLongerThanThirtyOneCharactersHere' cut", "entry 4294967296 skipped",
-                 "signal F: value table skipped"):
+                 "signal F: value table skipped", "signal Sna: value-table entry -1 skipped",
+                 "signal Odd: factor 12345.67891 reads as 12345.679"):
         if not any(want in w for w in warns):
             fails.append("no warning '%s' in %r" % (want, warns))
     got = [(m["ext"], m["id"]) for m in t["msgs"]]
     msgs = by_key(db)
-    if got != [(False, 100), (False, 200), (False, 400), (True, 512)]:
+    if got != [(False, 100), (False, 200), (False, 400), (False, 500), (True, 512)]:
         fails.append("messages %r" % got)
     for m in t["msgs"]:
         cm = msgs[(m["ext"], m["id"])]
@@ -330,9 +416,7 @@ def selftest():
                 fails.append("signal %s: %r" % (cs.name, s))
             if struct.unpack("<ff", struct.pack("<ff", cs.scale, cs.offset)) != (s["factor"], s["offset"]):
                 fails.append("signal %s scaling: %r" % (cs.name, s))
-            want_vals = sorted((raw_bits(k, cs.length), str(v)) for k, v in (cs.choices or {}).items()
-                               if raw_bits(k, cs.length) <= U32_MAX and not cs.is_float)
-            if s["values"] != want_vals:
+            if s["values"] != table_values(cs):
                 fails.append("signal %s values: %r" % (cs.name, s["values"]))
             if bool(f & SIG_MUXED) and (m["mux"] is None or s["mux_val"] != cs.multiplexer_ids[0]):
                 fails.append("signal %s mux: %r" % (cs.name, s))
@@ -361,6 +445,24 @@ def selftest():
     for x, want in ((0.1, 1), (0.25, 2), (1, 0), (0.03125, None), (-40.5, 1), (100, 0)):
         if step_decimals(x) != want:
             fails.append("step_decimals(%r) = %r" % (x, step_decimals(x)))
+    # what the table's float32 holds: a step it still tells apart is never taken as whole
+    for x, want in ((0.1, (1, 1)), (1, (0, 1)), (0.03125, None), (-40.5, (1, -405)), (200000.1, (1, 2000001)),
+                    (600000.5, (1, 6000005)), (12345.67891, (3, 12345679)), (1e16, None), (float("nan"), None)):
+        if held_step(f32(x)) != want:
+            fails.append("held_step(%r) = %r" % (x, held_step(f32(x))))
+    wide, sna = msgs[(False, 400)].get_signal_by_name("Wide"), msgs[(False, 500)].get_signal_by_name("Sna")
+    for sig, raw, want in ((wide, 1, "one"), (wide, 4294967296, "big"), (wide, 2, "2"), (sna, -1, "-1"), (sna, 5, "five")):
+        if value_text(sig, raw) != want:
+            fails.append("value_text(%s, %d) = %r" % (sig.name, raw, value_text(sig, raw)))
+    # the unit's arithmetic: a decimal step exactly, past int64 the double path, "big" only for a large value
+    for scale, offset, raw, want in ((1, 600000.5, 0, "600000.5"), (1, 200000.1, 0, "200000.1"),
+                                     (600000.5, 0, 1, "600000.5"), (12345.67891, 0, 1, "12345.679"),
+                                     (0.5, 0, 3, "1.5"), (1e15, 0.0001, 0, "0.0001"), (-1e15, 0.0001, 0, "0.0001"),
+                                     (1e15, 0.0001, 1, "big"), (1e16, 0, 0, "0.0000")):
+        sig = types.SimpleNamespace(is_float=False, is_signed=False, choices=None, scale=scale, offset=offset,
+                                    unit="", length=16)
+        if value_text(sig, raw) != want:
+            fails.append("value_text(%r, %r, %d) = %r" % (scale, offset, raw, value_text(sig, raw)))
     print("dbc_compile selftest: %s" % ("FAILED\n  " + "\n  ".join(fails) if fails else "OK"))
     return 1 if fails else 0
 

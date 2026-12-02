@@ -111,8 +111,9 @@ bool can_dbc_active(const can_dbc_t *db, const can_dbc_msg_t *msg, const can_dbc
 bool can_dbc_mask(const can_dbc_sig_t *sig, uint8_t mask[CAN_DBC_DATA_MAX]);
 
 /* The value as text: the value table's text when raw is in it, else raw * factor + offset with as many decimals as
- * the factor's and offset's step needs (CAN_DBC_DECIMALS_MAX for a finer step; a float signal: up to that many, the
- * trailing zeros dropped), rounded half away from zero, then a space and the unit when it has one. "big" from
+ * the factor's and offset's decimal step needs, as far as their floats hold it (200000.1 is held as 200000.09375 and
+ * still reads one decimal; 12345.67891 reads back as 12345.679, the compiler warns), exactly; CAN_DBC_DECIMALS_MAX
+ * for a finer step (a float signal: up to that many, the trailing zeros dropped), rounded half away from zero, then a space and the unit when it has one. "big" from
  * CAN_DBC_PRINT_MAX on, "nan" for a float signal that is not a number. False when it does not fit n bytes
  * (CAN_DBC_TEXT_MAX always does) or the table cannot be read. */
 bool can_dbc_value_text(const can_dbc_t *db, const can_dbc_sig_t *sig, uint64_t raw, char *out, uint32_t n);

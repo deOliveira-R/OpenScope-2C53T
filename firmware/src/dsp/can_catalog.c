@@ -16,6 +16,7 @@
 #define FIELD_MASK    ((1u << FPGA_BUS_CAN_FIELD_W) - 1u)
 #define NWHOLE_MASK   ((1u << FPGA_BUS_CAN_W2_NWHOLE_W) - 1u)
 #define ERR_MASK      ((1u << CAN_ERR_KINDS) - 1u)    /* F_CAN_STUFF .. F_CAN_ACK are flags bits 0..3 */
+#define RECENT_ROUND  ((1u << CAN_CAT_RECENT_SHIFT) - 1u)   /* added before the shift: the step rounds away from 0 */
 
 _Static_assert(FPGA_BUS_F_CAN_STUFF == 0u && FPGA_BUS_F_CAN_ACK == CAN_ERR_KINDS - 1u, "error kinds: flags bits 0..3");
 
@@ -105,6 +106,14 @@ static can_cat_entry_t *entry_for(can_catalog_t *c, uint32_t key, bool sure, int
     return e;
 }
 
+/* The recent period moved toward a new gap: a step of the difference over 2^shift, rounded toward the gap (at least 1
+ * while they differ, never past it), so it settles on a steady gap exactly. */
+static uint32_t recent_step(uint32_t recent, uint32_t gap)
+{
+    if (gap >= recent) return recent + (uint32_t)(((uint64_t)gap - recent + RECENT_ROUND) >> CAN_CAT_RECENT_SHIFT);
+    return recent - (uint32_t)(((uint64_t)recent - gap + RECENT_ROUND) >> CAN_CAT_RECENT_SHIFT);
+}
+
 static void file_frame(can_catalog_t *c, const bus_rec_t *r, const can_frame_t *fp)
 {
     const can_frame_t f = *fp;
@@ -123,6 +132,7 @@ static void file_frame(can_catalog_t *c, const bus_rec_t *r, const can_frame_t *
             if (e->periods == 0u || g < e->period_min) e->period_min = g;
             if (e->periods == 0u || g > e->period_max) e->period_max = g;
             e->period_sum += g;
+            e->period_recent = e->periods == 0u ? g : recent_step(e->period_recent, g);
             e->periods++;
         }
     }
@@ -157,6 +167,11 @@ void can_catalog_feed(can_catalog_t *c, const bus_rec_t *r)
 uint32_t can_cat_period(const can_cat_entry_t *e)
 {
     return e->periods ? (uint32_t)(e->period_sum / e->periods) : 0u;
+}
+
+uint32_t can_cat_period_recent(const can_cat_entry_t *e)
+{
+    return e->periods ? e->period_recent : 0u;
 }
 
 uint32_t can_cat_jitter(const can_cat_entry_t *e)

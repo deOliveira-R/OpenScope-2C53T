@@ -29,20 +29,32 @@
 
 #define CAN_BASE_CYCLES_PER_MS   125000u    /* the bus core's timestamps: 125 MHz cycles */
 
-/* The RAM a baseline may take: the firmware has about 11 KB left beside the Bus instrument's buffers. */
-#define CAN_BASE_RAM_MAX         10240u
+/* The RAM a baseline may take: its room in the Bus instrument's share of the shared pool (dsp/bus_pool.h), which is
+ * 102400 bytes (the FFT's footprint with CMSIS DSP, dsp/shared_mem.h) less the 90544 the rest of that share takes
+ * (measured for the target). dsp/shared_mem.c checks the whole share against the pool; this keeps the baseline's own
+ * growth visible where it is made. */
+#define CAN_BASE_RAM_MAX         11856u
 
 /* Frames and periods are only ever compared with the small minimums below (and shown): counted to this and held. */
 #define CAN_BASE_COUNT_MAX       UINT16_MAX
 
-/* bus_compare.py RATE_CHANGE_FRACTION (0.3), as a ratio. It compares rates; the unit has mean periods, and
+/* bus_compare.py RATE_CHANGE_FRACTION (0.3), as a ratio. It compares rates; the unit has periods, and
  * |ra - rb| / max(ra, rb) is |pa - pb| / max(pa, pb) for ra = 1/pa, rb = 1/pb: the same fraction, of the longer
- * period. A mean period jitters by far less than 30 %. */
+ * period.
+ * The live side is the catalog's recent period (can_cat_period_recent, about the last 8 gaps): like the script's
+ * windows, it judges what the bus does now, not the average since comparing began (which would show a change late,
+ * keep it long after the bus came back, and miss a short one after a long compare). It is set against the band of
+ * gaps the ID showed while learning, from its shortest to its longest: an average of gaps stays inside the band of
+ * those gaps, so an ID that behaves as it did stays in it, whether its band is a cyclic ID's jitter or a bursty ID's
+ * span from its in-burst gap to its pause. The rate changed when the recent period is off the band by more than the
+ * fraction of the longer period: below shortest * (1 - fraction), or above longest / (1 - fraction).
+ * The limit: a bursty ID whose rate changes while its gaps stay inside the learned band (more or fewer frames a
+ * burst, the same spacing) is not flagged here; the script's window counts still see it. */
 #define CAN_BASE_RATE_CHANGE_FRACTION_NUM 3u
 #define CAN_BASE_RATE_CHANGE_FRACTION_DEN 10u
 /* bus_compare.py RATE_MIN_DELTA_FRAMES (3) is a window rule: a frame more or less at a window's edge moves a count,
- * so counts must differ by 3. A mean period has no edge; what it needs is enough gaps to be a mean: at least as many
- * on both sides. */
+ * so counts must differ by 3. A period has no edge; what it needs is enough gaps to stand for a rate: at least as many
+ * on both sides (on the live side, counted since comparing began). */
 #define CAN_BASE_RATE_MIN_PERIODS 3u
 /* bus_compare.py NOISE_MIN_FRAMES (3): fewer baseline frames than this cannot show a counter moving, so which bits
  * are noisy is not known (the live side needs no minimum here: its moved bits are against the baseline's data). */
@@ -57,6 +69,7 @@
 typedef struct {
     uint32_t key;                       /* {IDE, id}, as the catalog's */
     uint32_t period;                    /* mean, cycles (0: fewer than two frames in a row) */
+    uint32_t period_min;                /* the shortest gap, cycles */
     uint32_t period_max;                /* the longest gap, cycles */
     uint16_t frames;                    /* held at CAN_BASE_COUNT_MAX */
     uint16_t periods;                   /* gaps counted, held likewise */
@@ -86,7 +99,8 @@ const can_base_entry_t *can_base_find(const can_base_t *b, uint32_t key);
 /* What differs between a live entry and the baseline. */
 #define CAN_BASE_NEW       (1u << 0)    /* not in the baseline */
 #define CAN_BASE_STOPPED   (1u << 1)    /* silent for longer than the baseline's rate allows */
-#define CAN_BASE_RATE      (1u << 2)    /* the mean period moved by more than the rate fraction */
+#define CAN_BASE_RATE      (1u << 2)    /* the recent period is outside the baseline's band of gaps by more than
+                                           the rate fraction: shows within a few frames, clears when the bus is back */
 #define CAN_BASE_DLC       (1u << 3)    /* another data length, or varying now and not then (an ID whose length
                                            varied by itself while learning has no length to differ from) */
 #define CAN_BASE_LOW_CONF  (1u << 4)    /* the baseline had too few frames to tell its noisy bits */
@@ -125,10 +139,11 @@ void can_base_summary(const can_base_t *b, const can_base_src_t *src, int64_t si
  * [off, off + n) of it (off + n <= blob_len), load takes it through a reader and refuses a blob that is not exactly
  * one baseline of this version. */
 #define CAN_BASE_MAGIC        0x314C424Fu  /* "OBL1" little-endian */
-#define CAN_BASE_VERSION      1u
+#define CAN_BASE_VERSION      2u           /* 2: the shortest gap; a version-1 blob (without it) is refused: learn
+                                              again */
 #define CAN_BASE_BLOB_HEAD    16u          /* magic 4, version 2, count 2, span 8 */
-#define CAN_BASE_BLOB_ENTRY   35u          /* key 4, period 4, period_max 4, frames 2, periods 2, dlc 1, ndata 1,
-                                              flags 1, data 8, noisy 8 */
+#define CAN_BASE_BLOB_ENTRY   39u          /* key 4, period 4, period_min 4, period_max 4, frames 2, periods 2,
+                                              dlc 1, ndata 1, flags 1, data 8, noisy 8 */
 #define CAN_BASE_BLOB_MAX     (CAN_BASE_BLOB_HEAD + CAN_CATALOG_IDS * CAN_BASE_BLOB_ENTRY)
 typedef bool (*can_base_read_fn)(void *ctx, uint32_t off, void *buf, uint32_t len);
 uint32_t can_base_blob_len(const can_base_t *b);

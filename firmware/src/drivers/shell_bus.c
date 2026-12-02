@@ -40,9 +40,9 @@
 #include "bus_setup.h"
 #include "can_catalog.h"
 #include "bus_data.h"
-#include "watchdog.h"
-#include "FreeRTOS.h"
-#include "task.h"
+#include "watchdog.h"         /* HEALTH_DEADLINE_MS: how soon the executor takes a request */
+#include "input_handler.h"    /* input_call_sync: the store's writes run on the executor */
+#include "model.h"            /* prop_format: bus.base's words */
 #include <stdio.h>
 
 #define BUS_READ_DEFAULT  16u                /* records `bus read` prints when not told */
@@ -217,12 +217,14 @@ static bool set_thresholds(unsigned ch, uint8_t lo, uint8_t hi)
 #define BUS_LINE_MAX  (sizeof "data data 4294967295 " + 2u * BUS_DATA_SHELL_CHUNK)   /* the longest `bus` line */
 _Static_assert(BUS_DATA_SHELL_CHUNK <= BUSDATA_CHUNK_MAX, "a line's bytes in one store chunk");
 
-static blob_upload_t s_bd_up;
+#define BUS_DATA_CALL_START_MS  HEALTH_DEADLINE_MS   /* the executor takes a request within its own watchdog deadline */
 
-static void shell_tick(void)
+/* a write of the store, on the executor (bus_data.h: the store's one writer); false: it did not run */
+static bool store_call(bus_data_req_t *r)
 {
-    health_checkin_self();
-    vTaskDelay(1);
+    if (input_call_sync(bus_data_store_run, r, BUS_DATA_CALL_START_MS)) return true;
+    usb_send_str("bus data: err the executor did not take it (busy?)\r\n");
+    return false;
 }
 
 static int hexbyte(const char *s)
@@ -283,9 +285,10 @@ static void bus_data_cmd(char *p)
             *e != '\0' || !tc || strlen(tc) > 8u || parse_hex32(tc, &crc) != 0 || !tn || strlen(tn) > BLOB_NAME_LEN || tok(&p)) {
             usb_send_str(usage); return;
         }
-        const blob_status_t st = busdata_put_begin(&s_bd_up, entry, kind, (uint32_t)len, crc, tn, shell_tick);
-        if (st == BLOB_OK) usb_debug_printf("bus data: ok put entry %u %lu\r\n", (unsigned)s_bd_up.entry, len);
-        else usb_debug_printf("bus data: err %s\r\n", busdata_status_str(st));
+        bus_data_req_t r = { .op = BUS_DATA_PUT_BEGIN, .entry = entry, .kind = kind, .len = (uint32_t)len, .crc = crc, .name = tn };
+        if (!store_call(&r)) return;
+        if (r.st == BLOB_OK) usb_debug_printf("bus data: ok put entry %u %lu\r\n", (unsigned)r.info.entry, len);
+        else usb_debug_printf("bus data: err %s\r\n", busdata_status_str(r.st));
         return;
     }
     if (!strcmp(w, "data")) {
@@ -301,25 +304,24 @@ static void bus_data_cmd(char *p)
             b[n++] = (uint8_t)v;
         }
         if (n == 0u || *th) { usb_send_str("bus data: err bad hex\r\n"); return; }
-        const blob_status_t st = busdata_put_data(&s_bd_up, (uint32_t)off, b, n);
-        if (st == BLOB_OK) usb_debug_printf("bus data: ok %lu\r\n", (unsigned long)s_bd_up.received);
-        else usb_debug_printf("bus data: err %s (expect %lu)\r\n", busdata_status_str(st), (unsigned long)s_bd_up.received);
+        const blob_status_t st = bus_data_put_data((uint32_t)off, b, n);
+        if (st == BLOB_OK) usb_debug_printf("bus data: ok %lu\r\n", (unsigned long)bus_data_put_received());
+        else usb_debug_printf("bus data: err %s (expect %lu)\r\n", busdata_status_str(st), (unsigned long)bus_data_put_received());
         return;
     }
     if (!strcmp(w, "end") && !tok(&p)) {
-        blob_info_t in;
-        const blob_status_t st = busdata_put_end(&s_bd_up, &in, shell_tick);
-        if (st != BLOB_OK) { usb_debug_printf("bus data: err %s (nothing committed)\r\n", busdata_status_str(st)); return; }
-        if (in.tag == BUSDATA_KIND_DBC) bus_data_dbc_reload();   /* the newest table is the one the page decodes by */
-        usb_debug_printf("bus data: ok committed entry %u seq %lu\r\n", (unsigned)in.entry, (unsigned long)in.seq);
+        bus_data_req_t r = { .op = BUS_DATA_PUT_END };
+        if (!store_call(&r)) return;
+        if (r.st != BLOB_OK) { usb_debug_printf("bus data: err %s (nothing committed)\r\n", busdata_status_str(r.st)); return; }
+        usb_debug_printf("bus data: ok committed entry %u seq %lu\r\n", (unsigned)r.info.entry, (unsigned long)r.info.seq);
         return;
     }
     if (!strcmp(w, "clear")) {
         uint8_t entry;
         if (!entry_arg(tok(&p), &entry) || tok(&p)) { usb_send_str(usage); return; }
-        const blob_status_t st = busdata_clear(entry);
-        if (st != BLOB_OK) { usb_debug_printf("bus data: err %s\r\n", busdata_status_str(st)); return; }
-        bus_data_dbc_reload();
+        bus_data_req_t r = { .op = BUS_DATA_CLEAR, .entry = entry };
+        if (!store_call(&r)) return;
+        if (r.st != BLOB_OK) { usb_debug_printf("bus data: err %s\r\n", busdata_status_str(r.st)); return; }
         usb_debug_printf("bus data: ok entry %u cleared\r\n", (unsigned)entry);
         return;
     }
@@ -328,10 +330,12 @@ static void bus_data_cmd(char *p)
 
 /* ---- `bus base`: the baseline (drivers/bus_data.h; set bus.base learn|compare|off): what it holds and, comparing,
  * each ID that differs from it */
+#define US_PER_MS        1000u
+#define US_PER_CENTI_MS    10u      /* the hundredths of a millisecond shown */
 static void ms2(uint32_t cycles, char *out, size_t n)
 {
-    const uint32_t us = cycles / (CAN_BASE_CYCLES_PER_MS / 1000u);
-    snprintf(out, n, "%lu.%02lu", (unsigned long)(us / 1000u), (unsigned long)(us % 1000u / 10u));
+    const uint32_t us = cycles / (CAN_BASE_CYCLES_PER_MS / US_PER_MS);
+    snprintf(out, n, "%lu.%02lu", (unsigned long)(us / US_PER_MS), (unsigned long)(us % US_PER_MS / US_PER_CENTI_MS));
 }
 
 static void print_base(void)
@@ -339,10 +343,11 @@ static void print_base(void)
     bus_base_state_t s;
     bus_data_base_state(&s);
     const can_base_t *b = bus_data_base();
-    static const char *const mode[] = { "off", "learn", "compare" };
+    char mode[12];
+    prop_format(P(BUS_BASE), s.mode, mode, sizeof mode);
     if (s.mode == BUS_BASE_LEARN) usb_debug_printf("bus: base learn, %lu ms so far\r\n", (unsigned long)s.mode_ms);
-    if (!b) { usb_debug_printf("bus: base %s, none in memory\r\n", mode[s.mode]); return; }
-    usb_debug_printf("bus: base %s, %lu IDs over %lu ms (%s%s)\r\n", mode[s.mode], (unsigned long)b->h.n,
+    if (!b) { usb_debug_printf("bus: base %s, none in memory\r\n", mode); return; }
+    usb_debug_printf("bus: base %s, %lu IDs over %lu ms (%s%s)\r\n", mode, (unsigned long)b->h.n,
                      (unsigned long)(b->h.span / CAN_BASE_CYCLES_PER_MS), s.saved ? "saved" : "NOT saved: ", s.save_why);
     if (s.mode != BUS_BASE_COMPARE) return;
     int64_t now;
@@ -363,9 +368,11 @@ static void print_base(void)
                          r.flags & CAN_BASE_DLC ? " DLC" : "", r.flags & CAN_BASE_LOW_CONF ? " LOW-CONF" : "",
                          r.flags & CAN_BASE_MOVED ? " MOVED" : "");
         const can_base_entry_t *be = can_base_find(b, e.key);
-        if ((r.flags & CAN_BASE_RATE) && be) {
-            ms2(be->period, a, sizeof a); ms2(can_cat_period(&e), c, sizeof c);
-            usb_debug_printf(" RATE %s -> %s ms", a, c);
+        if ((r.flags & CAN_BASE_RATE) && be) {              /* the baseline's gaps, then the period now */
+            char lo[16], hi[16];
+            ms2(be->period_min, lo, sizeof lo); ms2(be->period_max, hi, sizeof hi); ms2(can_cat_period_recent(&e), c, sizeof c);
+            ms2(be->period, a, sizeof a);
+            usb_debug_printf(" RATE %s (%s..%s) -> %s ms", a, lo, hi, c);
         }
         if (r.flags & CAN_BASE_MOVED)
             for (unsigned k = 0; k < FPGA_BUS_CAN_DATA_MAX; k++) usb_debug_printf(" %02X", r.moved[k]);

@@ -205,6 +205,7 @@ static void rates(void)
     run(0x12u, d, 2, 2, 10 * MS, 50);
     run(0x13u, d, 2, 3, 10 * MS, 50);
     run(0x14u, d, 2, 4, 10 * MS, 3);                       /* two periods: too few for a rate */
+    run(0x15u, d, 2, 5, 10 * MS, 50);
     can_base_learn(&base, &cat);
     can_catalog_clear(&cat);
     const int64_t t0 = 1000 * MS;
@@ -213,6 +214,7 @@ static void rates(void)
     run(0x12u, d, 2, t0, 15 * MS, 20);                     /* 5 of 15: past it */
     for (unsigned i = 0; i < 20; i++) feed(0x13u, d, 2, t0 + (int64_t)i * 10 * MS + (i & 1u ? MS : -MS));   /* jitter */
     run(0x14u, d, 2, t0, 30 * MS, 10);
+    run(0x15u, d, 2, t0, 5 * MS, 40);                      /* twice as often */
     const int64_t now = t0 + 20 * 10 * MS;
     can_base_cmp_t c;
     can_base_compare(&base, live(0x10u), now, &c); CHECK(c.flags & CAN_BASE_RATE);
@@ -220,6 +222,90 @@ static void rates(void)
     can_base_compare(&base, live(0x12u), now, &c); CHECK(c.flags & CAN_BASE_RATE);
     can_base_compare(&base, live(0x13u), now, &c); CHECK(c.flags == 0u);
     can_base_compare(&base, live(0x14u), now, &c); CHECK(!(c.flags & CAN_BASE_RATE));
+    can_base_compare(&base, live(0x15u), now, &c); CHECK(c.flags == CAN_BASE_RATE);
+}
+
+/* A rate change while comparing, as the live bus does it: the flag follows the bus within a few of its frames, from
+ * any point in a long compare, and clears when the bus is back (the recent period, not the mean since comparing). */
+#define RM_PERIOD_MS    20                  /* the ID's rate, learned */
+#define RM_FAST_MS      10                  /* twice as often */
+#define RM_LEARN_MS     30000
+#define RM_BEFORE_MS    30000               /* compared at the learned rate first */
+#define RM_FAST_LONG_MS 60000
+#define RM_AFTER_MS     60000
+#define RM_SHORT_AT_MS  60000               /* a short change after a long compare */
+#define RM_SHORT_MS     5000
+#define RM_FRAMES_MAX   8u                  /* the recent period crosses 30 % after 7 frames of a doubled rate */
+
+/* Frames at period_ms for span_ms from *t, compared after each: the frame index (from 1) at which RATE first was
+ * want, 0 if never; *wrong counts the frames after that at which it was not want. */
+static unsigned rate_run(int64_t *t, int64_t period_ms, int64_t span_ms, bool want, unsigned *wrong)
+{
+    const uint8_t d[2] = { 1, 2 };
+    unsigned at = 0, i = 0;
+    for (const int64_t end = *t + span_ms * MS; *t < end; *t += period_ms * MS) {
+        feed(0x200u, d, 2, *t);
+        i++;
+        can_base_cmp_t c;
+        can_base_compare(&base, live(0x200u), *t, &c);
+        const bool on = (c.flags & CAN_BASE_RATE) != 0u;
+        if (on == want && at == 0u) at = i;
+        else if (at != 0u && on != want) (*wrong)++;
+    }
+    return at;
+}
+
+static void rate_mid_compare(void)
+{
+    tracking = false;
+    can_catalog_clear(&cat);
+    int64_t t = 0;
+    unsigned wrong = 0;
+    rate_run(&t, RM_PERIOD_MS, RM_LEARN_MS, false, &wrong);
+    can_base_learn(&base, &cat);
+    /* the rate doubles 30 s into the compare, for 60 s, then comes back */
+    can_catalog_clear(&cat);
+    rate_run(&t, RM_PERIOD_MS, RM_BEFORE_MS, false, &wrong);
+    const unsigned on = rate_run(&t, RM_FAST_MS, RM_FAST_LONG_MS, true, &wrong);
+    CHECK(on >= 1u && on <= RM_FRAMES_MAX);
+    const unsigned off = rate_run(&t, RM_PERIOD_MS, RM_AFTER_MS, false, &wrong);
+    CHECK(off >= 1u && off <= RM_FRAMES_MAX);
+    CHECK(wrong == 0u);                                    /* steady in between: no flicker */
+    /* 5 s at the doubled rate after 60 s of comparing */
+    can_catalog_clear(&cat);
+    rate_run(&t, RM_PERIOD_MS, RM_SHORT_AT_MS, false, &wrong);
+    const unsigned short_on = rate_run(&t, RM_FAST_MS, RM_SHORT_MS, true, &wrong);
+    CHECK(short_on >= 1u && short_on <= RM_FRAMES_MAX);
+    CHECK(wrong == 0u);
+}
+
+/* IDs sent in bursts (frames 1 ms apart, then a 1 s pause), the same pattern learned and compared: the recent period
+ * swings between the in-burst gap and the pause, inside the band the baseline learned, so no rate change is seen. */
+#define BURST_GAP_MS    1
+#define BURST_PAUSE_MS  1000
+#define BURSTS          30u
+static void bursts(void)
+{
+    static const uint8_t sizes[] = { 3, 5, 8, 10 };
+    const uint8_t d[2] = { 1, 2 };
+    tracking = false;
+    for (unsigned k = 0; k < sizeof sizes; k++) {
+        int64_t t = 0;
+        unsigned flagged = 0;
+        can_catalog_clear(&cat);
+        for (unsigned pass = 0; pass < 2u; pass++) {
+            if (pass == 1u) { can_base_learn(&base, &cat); can_catalog_clear(&cat); }
+            for (unsigned b = 0; b < BURSTS; b++)
+                for (unsigned i = 0; i < sizes[k]; i++) {
+                    feed(0x220u, d, 2, t);
+                    t += (i + 1u == sizes[k] ? BURST_PAUSE_MS : BURST_GAP_MS) * MS;
+                    can_base_cmp_t c;
+                    can_base_compare(&base, live(0x220u), t, &c);
+                    if (pass == 1u && (c.flags & CAN_BASE_RATE)) flagged++;
+                }
+        }
+        CHECK(flagged == 0u);
+    }
 }
 
 static void stopping(void)
@@ -343,7 +429,7 @@ static void blob(void)
     CHECK(base2.h.n == base.h.n && base2.h.span == base.h.span);
     for (uint32_t i = 0; i < base.h.n; i++) {
         const can_base_entry_t *a = &base.e[i], *b = &base2.e[i];
-        CHECK(a->key == b->key && a->period == b->period && a->period_max == b->period_max && a->frames == b->frames
+        CHECK(a->key == b->key && a->period == b->period && a->period_min == b->period_min && a->period_max == b->period_max && a->frames == b->frames
               && a->periods == b->periods && a->dlc == b->dlc && a->ndata == b->ndata && a->dlc_varied == b->dlc_varied
               && a->has_data == b->has_data && memcmp(a->data, b->data, 8) == 0 && memcmp(a->noisy, b->noisy, 8) == 0);
     }
@@ -353,9 +439,10 @@ static void blob(void)
     CHECK(!load(buf, len - 1u, &base2) && !load(buf, len + 1u, &base2));
     CHECK(!load(buf, CAN_BASE_BLOB_HEAD - 1u, &base2));
     const uint8_t *e0 = buf + CAN_BASE_BLOB_HEAD;
-    const unsigned at[] = { 0, 4, 6, (unsigned)(e0 - buf) + 17u, (unsigned)(e0 - buf) + 18u, (unsigned)(e0 - buf) + 1u,
-                            (unsigned)(e0 - buf) + 16u };
-    const uint8_t to[] = { 'X', 2, 4, 9, 0x04, 0x08, 0x10 };   /* magic, version, count, ndata 9, a flag, key 0x8FF, DLC 16 */
+    const unsigned at[] = { 0, 4, 6, (unsigned)(e0 - buf) + 21u, (unsigned)(e0 - buf) + 22u, (unsigned)(e0 - buf) + 1u,
+                            (unsigned)(e0 - buf) + 20u };
+    const uint8_t to[] = { 'X', 1, 4, 9, 0x04, 0x08, 0x10 };   /* magic, version 1, count, ndata 9, a flag, key 0x8FF,
+                                                                * DLC 16 */
     for (unsigned k = 0; k < sizeof at / sizeof at[0]; k++) {
         const uint8_t was = buf[at[k]];
         buf[at[k]] = to[k];
@@ -378,6 +465,8 @@ int main(void)
     scene(MID_CYCLE_MS, MIN_LEARN_MS);                     /* the shortest learn that gives the known answer */
     rates();
     held_counts();
+    rate_mid_compare();
+    bursts();
     stopping();
     lengths_and_confidence();
     blob();

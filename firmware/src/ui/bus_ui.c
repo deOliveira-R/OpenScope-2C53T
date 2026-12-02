@@ -2,9 +2,14 @@
  * OpenScope 2C53T - the Bus instrument's page, painted (display task). The screen is bus_screen.c; the values come
  * from their owners (dsp/bus_setup.h, drivers/fpga_bus.h, the CAN catalog dsp/can_catalog.h).
  *
- * CAN: the decoder in one line, the match trigger in the next, then the catalog, one ID a row in the order the IDs
- * came: frames, mean period and its spread (jitter), the newest data with the bits that have moved lit; an ID with
- * errors in the warning colour; the trigger's ID marked. Other buses: the decoder, the counts and the newest record.
+ * CAN, the IDs: the decoder in one line, the match trigger in the next (the baseline's state instead while one is in
+ * use: drivers/bus_data.h), then the catalog, one ID a row in the order the IDs came: frames, the period now
+ * (can_cat_period_recent) and the spread of every gap (jitter), the newest data with the bits that have moved lit
+ * (comparing: those beyond the baseline, a new ID lit, a rate change or a stop in the warning colour, the baseline's
+ * IDs that have not come after the live ones); an ID with errors in the warning colour; the trigger's ID marked.
+ * The signals: the database's (dsp/can_dbc.h) decode of each ID's newest data, a message's row and then its signals,
+ * a value lit when its bits moved. Both lists page with LEFT / RIGHT. Other buses: the decoder, the counts and the
+ * newest record.
  */
 #include "bus_screen.h"
 #include "model.h"
@@ -52,7 +57,6 @@
 #define NS_PER_S        1000000000ull
 #define US_PER_MS       1000u
 #define MS_SHOW_DECIMALS_BELOW  100000u   /* periods under 100 ms with 2 decimals, longer ones whole */
-#define MS_PER_S        1000u
 
 /* the signals' columns: the message's row (its ID, its name), then a row per signal (its name indented, its value) */
 #define SIG_MSG_NAME_X        74u      /* after the ID's "18DAF110x" */
@@ -77,14 +81,17 @@ static const char *family_name(bus_proto_t p)
 /* the jitter's cell holds 4 characters: 2 decimals under 10 ms, 1 under 100 ms, whole above ("9.98", "10.4", "123") */
 #define JIT_TWO_DECIMALS_BELOW_US   10000u
 #define JIT_ONE_DECIMAL_BELOW_US   100000u
+#define US_PER_HUNDREDTH_MS            10u
+#define US_PER_TENTH_MS               100u
+#define TENTHS_PER_UNIT                10u
 static void jit_text(uint32_t cycles, char *out, size_t n)
 {
     const uint32_t us = cycles / CYCLES_PER_US;
     if (us < JIT_TWO_DECIMALS_BELOW_US)
-        snprintf(out, n, "%lu.%02lu", (unsigned long)(us / US_PER_MS), (unsigned long)((us % US_PER_MS) / 10u));
+        snprintf(out, n, "%lu.%02lu", (unsigned long)(us / US_PER_MS), (unsigned long)((us % US_PER_MS) / US_PER_HUNDREDTH_MS));
     else if (us < JIT_ONE_DECIMAL_BELOW_US) {
-        const uint32_t tenths = (us + 50u) / 100u;      /* rounded to 0.1 ms */
-        snprintf(out, n, "%lu.%lu", (unsigned long)(tenths / 10u), (unsigned long)(tenths % 10u));
+        const uint32_t tenths = (us + US_PER_TENTH_MS / 2u) / US_PER_TENTH_MS;   /* rounded to 0.1 ms */
+        snprintf(out, n, "%lu.%lu", (unsigned long)(tenths / TENTHS_PER_UNIT), (unsigned long)(tenths % TENTHS_PER_UNIT));
     } else snprintf(out, n, "%lu", (unsigned long)((us + US_PER_MS / 2u) / US_PER_MS));
 }
 
@@ -204,7 +211,7 @@ static void cat_row(unsigned i, const can_cat_entry_t *e, bool selected, const b
     lit_bits(e, bl, &cmp, lit);
     can_key_text(e->key, id, sizeof id);
     snprintf(fr, sizeof fr, "%lu", (unsigned long)e->frames);
-    if (e->periods) { ms_text(can_cat_period(e), per, sizeof per); jit_text(can_cat_jitter(e), jit, sizeof jit); }
+    if (e->periods) { ms_text(can_cat_period_recent(e), per, sizeof per); jit_text(can_cat_jitter(e), jit, sizeof jit); }
     if (cmp.flags & CAN_BASE_STOPPED) snprintf(jit, sizeof jit, "stop");
     /* the ID: errors in the warning colour, a new one lit; the period: a rate change or a stop in the warning colour */
     const uint16_t id_fg = errs_of(e) ? th->warning : (cmp.flags & CAN_BASE_NEW) ? th->highlight : th->text_primary;
@@ -244,28 +251,51 @@ static void gone_row(unsigned i, const can_base_entry_t *be, const theme_t *th)
     if (end < LCD_WIDTH) row_box_al(i, end, LCD_WIDTH - end, "", th->text_primary, th->background, FONT_ALIGN_LEFT);
 }
 
-/* the catalog's rows, the trigger's ID kept in view; comparing, the baseline's IDs that have not come after them (an
- * ID that came and then stopped keeps its own row, its period lit) */
-static void catalog_rows(unsigned first_row, const bus_setup_t *s, const can_cat_head_t *h, const base_look_t *bl,
-                         const theme_t *th)
+/* Where a list (the IDs, the signals) starts on the screen: the display task's, moved by what the keys asked since the
+ * last paint (bus_screen_list_pages: a page each; bus_screen_list_jumps: the trigger's row into view), kept inside the
+ * list. A list painted after the other starts at its top. */
+typedef struct { uint32_t top; int32_t pages; uint32_t jumps; uint8_t view; } list_pos_t;
+static list_pos_t list_pos = { 0u, 0, 0u, BUS_VIEW_COUNT };
+
+static uint32_t list_place(uint8_t view, uint32_t total, int sel, unsigned rows)
 {
-    const int sel = s->match ? fpga_bus_catalog_find(s->mid) : -1;
-    uint32_t top = 0;
-    if (sel >= (int)CAT_LIST_ROWS) top = (uint32_t)sel - CAT_LIST_ROWS + 1u;
-    unsigned r = 0;
-    for (; r < CAT_LIST_ROWS && top + r < h->n; r++) {
-        can_cat_entry_t e;
-        if (fpga_bus_catalog_entry(top + r, &e)) cat_row(first_row + r, &e, (int)(top + r) == sel, bl, th);
-        else row_text(first_row + r, "", th->text_primary, th->background);
-    }
+    list_pos_t *const p = &list_pos;
+    const int32_t pages = bus_screen_list_pages();
+    const uint32_t jumps = bus_screen_list_jumps();
+    int64_t top = p->view == view ? (int64_t)p->top + (int64_t)(pages - p->pages) * (int64_t)rows : 0;
+    if (p->view == view && jumps != p->jumps && sel >= 0 && (sel < top || sel >= top + (int64_t)rows)) top = sel;
+    const int64_t last = total > rows ? (int64_t)(total - rows) : 0;
+    if (top > last) top = last;
+    if (top < 0) top = 0;
+    *p = (list_pos_t){ (uint32_t)top, pages, jumps, view };
+    return (uint32_t)top;
+}
+
+/* the catalog's rows, then, comparing, the baseline's IDs that have not come (an ID that came and then stopped keeps
+ * its own row, its period lit): one list, LEFT / RIGHT a page, the trigger's ID brought into view when it steps */
+static void catalog_rows(unsigned first_row, const bus_setup_t *s, const can_cat_head_t *h, const base_look_t *bl,
+                         const theme_t *th, uint32_t *total_out, uint32_t *top_out)
+{
+    static uint16_t gone[CAN_CATALOG_IDS];   /* display task only: off its stack */
+    uint32_t ng = 0;
     if (bl->b) {
         const can_base_src_t src = bus_data_catalog_src();
-        uint16_t idx[CAN_CATALOG_IDS];
-        const uint32_t n = can_base_gone(bl->b, &src, bl->st.since, bl->now, idx, CAN_CATALOG_IDS);
-        for (uint32_t g = 0; g < n && g < CAN_CATALOG_IDS && r < CAT_LIST_ROWS; g++)
-            if (fpga_bus_catalog_find(bl->b->e[idx[g]].key) < 0) gone_row(first_row + r++, &bl->b->e[idx[g]], th);
+        const uint32_t n = can_base_gone(bl->b, &src, bl->st.since, bl->now, gone, CAN_CATALOG_IDS);
+        for (uint32_t g = 0; g < n && g < CAN_CATALOG_IDS; g++)
+            if (fpga_bus_catalog_find(bl->b->e[gone[g]].key) < 0) gone[ng++] = gone[g];
     }
-    for (; r < CAT_LIST_ROWS; r++) row_text(first_row + r, "", th->text_primary, th->background);
+    const uint32_t total = h->n + ng;
+    const int sel = s->match ? fpga_bus_catalog_find(s->mid) : -1;
+    const uint32_t top = list_place(BUS_VIEW_IDS, total, sel, CAT_LIST_ROWS);
+    for (unsigned r = 0; r < CAT_LIST_ROWS; r++) {
+        const uint32_t i = top + r;
+        can_cat_entry_t e;
+        if (i < h->n && fpga_bus_catalog_entry(i, &e)) cat_row(first_row + r, &e, (int)i == sel, bl, th);
+        else if (i >= h->n && i - h->n < ng)       gone_row(first_row + r, &bl->b->e[gone[i - h->n]], th);
+        else row_text(first_row + r, "", th->text_primary, th->background);
+    }
+    *total_out = total;
+    *top_out = top;
 }
 
 /* The line under the decoder's while a baseline is in use: learning, for how long; comparing, what differs. False:
@@ -273,7 +303,7 @@ static void catalog_rows(unsigned first_row, const bus_setup_t *s, const can_cat
 static bool base_line(const base_look_t *bl, char *v, size_t n, uint16_t *fg, const theme_t *th)
 {
     if (bl->st.mode == BUS_BASE_LEARN) {
-        snprintf(v, n, "Learning %lu s: leave the bus alone; Base again to compare", (unsigned long)(bl->st.mode_ms / MS_PER_S));
+        snprintf(v, n, "Learning %lu s: leave the bus alone; Base again to compare", (unsigned long)(bl->st.mode_ms / BUS_MS_PER_S));
         *fg = th->highlight;
         return true;
     }
@@ -334,13 +364,18 @@ static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const cha
                th->text_secondary, th->background, FONT_ALIGN_LEFT);
     i++;
 
-    if (have) catalog_rows(i, s, &h, &bl, th);
+    uint32_t total = 0, top = 0;
+    if (have) catalog_rows(i, s, &h, &bl, th, &total, &top);
     else for (unsigned r = 0; r < CAT_LIST_ROWS; r++) row_text(i + r, "", th->text_primary, th->background);
     i += CAT_LIST_ROWS;
 
-    snprintf(v, sizeof v, "no ID (broken) %lu   full %lu   lost %lu   resyncs %lu",
+    char rows[32] = "";
+    if (total > CAT_LIST_ROWS)                 /* where the page is, when the list is longer than it */
+        snprintf(rows, sizeof rows, "   rows %lu-%lu of %lu", (unsigned long)(top + 1u),
+                 (unsigned long)(top + CAT_LIST_ROWS < total ? top + CAT_LIST_ROWS : total), (unsigned long)total);
+    snprintf(v, sizeof v, "no ID (broken) %lu   full %lu   lost %lu   resyncs %lu%s",
              have ? (unsigned long)h.malformed : 0ul, have ? (unsigned long)h.full : 0ul,
-             (unsigned long)st->lost, (unsigned long)st->desyncs);
+             (unsigned long)st->lost, (unsigned long)st->desyncs, rows);
     line(i, v, th->text_secondary, th);
 }
 
@@ -349,7 +384,7 @@ static void can_page(const bus_setup_t *s, const fpga_bus_stats_t *st, const cha
 /* One row of the signals list: a message's (its ID and name) or a signal's (its name and value, lit when its bits moved:
  * beyond the baseline while comparing, at all otherwise). k: the signal's index, SIG_ROW_MSG for the message's row. */
 #define SIG_ROW_MSG  0xFFFFu
-typedef struct { const can_dbc_t *db; const base_look_t *bl; unsigned row, first, skip, n; int sel_row; bool sel_seen; } sig_walk_t;
+typedef struct { const can_dbc_t *db; const base_look_t *bl; unsigned row, first, skip, n, total; int sel_row; } sig_walk_t;
 
 static void sig_row_paint(sig_walk_t *w, const can_cat_entry_t *e, const can_dbc_msg_t *m, uint32_t k, bool selected,
                           const theme_t *th)
@@ -390,7 +425,7 @@ static void sig_walk(sig_walk_t *w, uint32_t sel_key, bool sel_on, bool paint, c
         can_dbc_msg_t m;
         if (!e.has_data || !can_dbc_find(w->db, e.key, &m)) continue;
         const bool sel = sel_on && e.key == sel_key;
-        if (sel) { w->sel_row = (int)at; w->sel_seen = true; }
+        if (sel) w->sel_row = (int)at;
         for (uint32_t k = SIG_ROW_MSG; ; k = (k == SIG_ROW_MSG) ? 0u : k + 1u) {
             if (k != SIG_ROW_MSG && k >= m.n_sigs) break;
             if (k != SIG_ROW_MSG) {
@@ -401,6 +436,7 @@ static void sig_walk(sig_walk_t *w, uint32_t sel_key, bool sel_on, bool paint, c
             at++;
         }
     }
+    w->total = at;
 }
 
 static void signals_page(const bus_setup_t *s, const char *decoder, const theme_t *th)
@@ -417,10 +453,10 @@ static void signals_page(const bus_setup_t *s, const char *decoder, const theme_
     line(i++, v, have ? th->text_primary : th->warning, th);
     second_line(i++, s, &bl, th);
     const unsigned rows = BUS_ROWS - i;
-    sig_walk_t w = { &db, &bl, 0u, i, 0u, rows, -1, false };
+    sig_walk_t w = { &db, &bl, 0u, i, 0u, rows, 0u, -1 };
     if (have) {
-        sig_walk(&w, s->mid, s->match, false, th);          /* where the trigger's message is: kept in view */
-        if (w.sel_seen && w.sel_row >= (int)rows) w.skip = (unsigned)w.sel_row;
+        sig_walk(&w, s->mid, s->match, false, th);          /* the rows there are, and the trigger's message row */
+        w.skip = list_place(BUS_VIEW_SIGNALS, w.total, w.sel_row, rows);
         sig_walk(&w, s->mid, s->match, true, th);
     } else {
         line(i + w.row++, "A DBC file goes to the unit with scripts/dbc_put.py CAR.dbc", th->text_secondary, th);

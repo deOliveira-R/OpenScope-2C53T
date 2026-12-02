@@ -3,6 +3,7 @@
  */
 #include "can_dbc.h"
 #include "can_catalog.h"
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -43,12 +44,10 @@
 #define FLOAT_BITS    32u          /* a float signal is an IEEE single */
 #define BYTE_BITS     8u
 #define BYTE_MSB      7u           /* a byte's most significant bit, where a Motorola signal goes on in the next byte */
-/* A factor (or offset) has a decimal step when factor * 10^d is whole for some d up to CAN_DBC_DECIMALS_MAX. The
- * table holds it as a float, whose 24-bit mantissa is off by up to 6e-8 of the value (0.1 is 0.100000001); 1e-6
- * leaves a wide margin while a finer step (0.00015) misses a whole number by far more. */
-#define STEP_TOL      1e-6
-/* Doubles hold every whole number up to 2^53: a step scaled past it cannot be told from a whole number. */
+/* Doubles hold every whole number below 2^DBL_MANT_DIG = 2^53: a number at or past it has no fraction left to tell
+ * a decimal step by. Every conversion of a double to int64 here is of a number below it, so always in range. */
 #define EXACT_MAX     9007199254740992.0
+_Static_assert(DBL_MANT_DIG == 53, "EXACT_MAX is 2^DBL_MANT_DIG");
 #define ROUND_HALF    0.5
 
 static const int64_t POW10[CAN_DBC_DECIMALS_MAX + 1u] = { 1, 10, 100, 1000, 10000 };
@@ -246,23 +245,11 @@ static bool value_entry(const can_dbc_t *db, const can_dbc_sig_t *sig, uint64_t 
     return false;
 }
 
-/* The decimals a step needs (see STEP_TOL), or -1: a finer one, or one too large to tell. */
-static int step_decimals(float x)
-{
-    for (unsigned d = 0; d <= CAN_DBC_DECIMALS_MAX; d++) {
-        const double s = (double)x * (double)POW10[d];
-        if (fabs(s) >= EXACT_MAX) return -1;
-        const double whole = (double)(int64_t)(s + (s < 0.0 ? -ROUND_HALF : ROUND_HALF));
-        const double scale = fabs(s) > 1.0 ? fabs(s) : 1.0;
-        if (fabs(s - whole) <= STEP_TOL * scale) return (int)d;
-    }
-    return -1;
-}
-
-/* v rounded half away from zero (|v| well inside int64: the caller has checked it against CAN_DBC_PRINT_MAX). */
+/* v rounded half away from zero. |v| < EXACT_MAX (every caller checks): the conversion is in range, v - i exact, and
+ * one step either way stays inside int64. */
 static int64_t round_half_away(double v)
 {
-    int64_t i = (int64_t)v;                           /* toward zero; v - i is exact at these sizes */
+    int64_t i = (int64_t)v;                           /* toward zero */
     const double frac = v - (double)i;
     if (frac >= ROUND_HALF) i++;
     else if (frac <= -ROUND_HALF) i--;
@@ -295,28 +282,51 @@ static void fixed_text(int64_t scaled, unsigned decimals, bool trim, char *out)
     *p = '\0';
 }
 
+/* The decimal step the table's float x holds: the fewest decimals d (up to CAN_DBC_DECIMALS_MAX) whose whole number
+ * w = x * 10^d, rounded, stores back as the same float. That is the DBC's own decimal as far as a float's 24-bit
+ * mantissa keeps it: 0.1 is held as 0.100000001 and 200000.1 as 200000.09375, both read back with one decimal,
+ * while 600000.5 is not a whole 600001. False for a finer step (0.03125), one too large to tell (x * 10^d at
+ * EXACT_MAX or past it), and a NaN or an infinity. */
+static bool held_step(float x, unsigned *d, int64_t *w)
+{
+    for (unsigned k = 0; k <= CAN_DBC_DECIMALS_MAX; k++) {
+        const double s = (double)x * (double)POW10[k];
+        if (!(fabs(s) < EXACT_MAX)) return false;     /* a NaN fails here too */
+        const int64_t i = round_half_away(s);
+        if ((float)((double)i / (double)POW10[k]) == x) {
+            *d = k;
+            *w = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* raw * factor + offset when both have a decimal step (held_step): in whole units of the last decimal, exactly (0.1
+ * times a large raw stays right). False, to take the double path, when they have none or one rescaled to the other's
+ * decimals leaves int64. */
+static bool step_text(const can_dbc_sig_t *sig, uint64_t raw, char *out)
+{
+    unsigned df, doff;
+    int64_t wf, wo, f, o, scaled;
+    if (!held_step(sig->factor, &df, &wf) || !held_step(sig->offset, &doff, &wo)) return false;
+    const unsigned d = df > doff ? df : doff;
+    if (__builtin_mul_overflow(wf, POW10[d - df], &f) || __builtin_mul_overflow(wo, POW10[d - doff], &o)) return false;
+    const bool over = (sig->flags & CAN_DBC_SIG_SIGNED) ? __builtin_mul_overflow((int64_t)raw, f, &scaled)
+                                                         : __builtin_mul_overflow(raw, f, &scaled);
+    if (over || __builtin_add_overflow(scaled, o, &scaled)
+        || scaled >= CAN_DBC_PRINT_MAX * POW10[d] || scaled <= -CAN_DBC_PRINT_MAX * POW10[d])
+        strcpy(out, "big");
+    else
+        fixed_text(scaled, d, false, out);
+    return true;
+}
+
 /* The value raw * factor + offset as a number's text (no unit). */
 static void number_text(const can_dbc_sig_t *sig, uint64_t raw, char *out)
 {
     const bool is_float = (sig->flags & CAN_DBC_SIG_FLOAT) != 0u;
-    const bool is_signed = (sig->flags & CAN_DBC_SIG_SIGNED) != 0u;
-    const int df = is_float ? -1 : step_decimals(sig->factor), doff = is_float ? -1 : step_decimals(sig->offset);
-    if (df >= 0 && doff >= 0) {
-        /* a decimal step: in whole units of the last decimal, exactly (0.1 times a large raw stays right) */
-        const unsigned d = (unsigned)(df > doff ? df : doff);
-        const int64_t f = round_half_away((double)sig->factor * (double)POW10[d]);
-        const int64_t o = round_half_away((double)sig->offset * (double)POW10[d]);
-        int64_t scaled;
-        const bool over = is_signed ? __builtin_mul_overflow((int64_t)raw, f, &scaled)
-                                    : __builtin_mul_overflow(raw, f, &scaled);
-        if (over || __builtin_add_overflow(scaled, o, &scaled)
-            || scaled >= CAN_DBC_PRINT_MAX * POW10[d] || scaled <= -CAN_DBC_PRINT_MAX * POW10[d]) {
-            strcpy(out, "big");
-            return;
-        }
-        fixed_text(scaled, d, false, out);
-        return;
-    }
+    if (!is_float && step_text(sig, raw, out)) return;
     double v;
     if (is_float) {
         const uint32_t bits = (uint32_t)raw;
@@ -324,9 +334,12 @@ static void number_text(const can_dbc_sig_t *sig, uint64_t raw, char *out)
         memcpy(&x, &bits, sizeof x);
         v = (double)x;
     } else {
-        v = is_signed ? (double)(int64_t)raw : (double)raw;
+        v = (sig->flags & CAN_DBC_SIG_SIGNED) ? (double)(int64_t)raw : (double)raw;
     }
-    v = v * (double)sig->factor + (double)sig->offset;
+    /* two roundings, as dbc_compile.py does them: written as two statements so a compiler that fuses only within one
+     * (clang's default) keeps them; the unit's FPU is single precision, so its doubles have no fused multiply-add */
+    v *= (double)sig->factor;
+    v += (double)sig->offset;
     if (isnan(v)) {
         strcpy(out, "nan");
         return;

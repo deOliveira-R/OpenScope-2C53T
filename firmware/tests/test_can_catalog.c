@@ -171,6 +171,44 @@ static void catalog(void)
     CHECK(cat.h.n == CAN_CATALOG_IDS && cat.h.full == 1);
 }
 
+/* The recent period: the first gap at first, a doubled rate past 30 % within 7 frames and reached exactly (no drift),
+ * a halved one likewise; a gap across a lost stretch, or a record with another waiting, leaves it as it was. */
+#define RECENT_FRAMES_30PC 7u            /* 0.5 * (7/8)^7 < 0.2: P/2 is within 20 % of P of it, past the 30 % change */
+#define RECENT_SETTLE      200u          /* frames: far past 32 bits of difference shrinking by 7/8 */
+static void recent_period(void)
+{
+    const uint8_t d[1] = { 0 };
+    const uint32_t p = 20u * MS;
+    can_catalog_clear(&cat);
+    int64_t t = 0;
+    bus_rec_t r = whole(0x300u, d, 1, t);          can_catalog_feed(&cat, &r);
+    const can_cat_entry_t *e = &cat.e[0];
+    CHECK(can_cat_period_recent(e) == 0u);
+    t += p + MS / 3;
+    r = whole(0x300u, d, 1, t);                    can_catalog_feed(&cat, &r);
+    CHECK(can_cat_period_recent(e) == p + MS / 3);                       /* seeded with the first gap */
+    for (unsigned i = 0; i < RECENT_SETTLE; i++) { t += p; r = whole(0x300u, d, 1, t); can_catalog_feed(&cat, &r); }
+    CHECK(can_cat_period_recent(e) == p);                                /* settled exactly */
+    for (unsigned i = 1; i <= RECENT_FRAMES_30PC; i++) {
+        t += p / 2u; r = whole(0x300u, d, 1, t); can_catalog_feed(&cat, &r);
+        const uint32_t rp = can_cat_period_recent(e);
+        CHECK(rp >= p / 2u && rp < p);                                   /* toward the gap, never past it */
+        CHECK((10u * (p - rp) > 3u * p) == (i == RECENT_FRAMES_30PC));   /* past 30 % at the 7th, not before */
+    }
+    for (unsigned i = 0; i < RECENT_SETTLE; i++) { t += p / 2u; r = whole(0x300u, d, 1, t); can_catalog_feed(&cat, &r); }
+    CHECK(can_cat_period_recent(e) == p / 2u);
+    CHECK(can_cat_period(e) != p / 2u);                                  /* the mean still carries the old rate */
+    for (unsigned i = 0; i < RECENT_SETTLE; i++) { t += 2u * p; r = whole(0x300u, d, 1, t); can_catalog_feed(&cat, &r); }
+    CHECK(can_cat_period_recent(e) == 2u * p);
+    /* across a lost stretch: not a period */
+    can_catalog_gap(&cat);
+    t += 1000u * MS; r = whole(0x300u, d, 1, t);   can_catalog_feed(&cat, &r);
+    CHECK(can_cat_period_recent(e) == 2u * p);
+    t += 2u * p; r = whole(0x300u, d, 1, t); r.ovr = true; can_catalog_feed(&cat, &r);
+    t += 1000u * MS; r = whole(0x300u, d, 1, t);   can_catalog_feed(&cat, &r);
+    CHECK(can_cat_period_recent(e) == 2u * p);
+}
+
 /* The bus core's own CAN records (its bench): every one reads as a CAN frame; a clean one ends at EOF with its ID
  * whole and vouched for; one with an error is vouched for only past a good CRC; filing them all, each lands under
  * an ID or as malformed. The bench's error cases (NAK, stuff, CRC, form) are among them. */
@@ -287,6 +325,8 @@ int main(void)
     bench_records();
     stepping();
     match();
+    recent_period();
+    printf("catalog: %u bytes of RAM, %u an entry\n", (unsigned)sizeof(can_catalog_t), (unsigned)sizeof(can_cat_entry_t));
     printf("test_can_catalog: %u checks, %u failed\n", checks, fails);
     return fails ? 1 : 0;
 }

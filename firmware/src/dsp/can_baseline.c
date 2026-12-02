@@ -28,6 +28,7 @@ void can_base_learn(can_base_t *b, const can_catalog_t *c)
         memset(e, 0, sizeof *e);
         e->key = s->key;
         e->period = can_cat_period(s);
+        e->period_min = s->period_min;
         e->period_max = s->period_max;
         e->frames = held(s->frames);
         e->periods = held(s->periods);
@@ -71,9 +72,11 @@ void can_base_compare(const can_base_t *b, const can_cat_entry_t *e, int64_t now
     }
     if (now - e->last_ts > silence_limit(b, be)) out->flags |= CAN_BASE_STOPPED;
     if (be->periods >= CAN_BASE_RATE_MIN_PERIODS && e->periods >= CAN_BASE_RATE_MIN_PERIODS) {
-        const uint64_t pa = be->period, pb = can_cat_period(e);
-        const uint64_t d = pa > pb ? pa - pb : pb - pa, longer = pa > pb ? pa : pb;
-        if (d * CAN_BASE_RATE_CHANGE_FRACTION_DEN > longer * CAN_BASE_RATE_CHANGE_FRACTION_NUM) out->flags |= CAN_BASE_RATE;
+        /* off the band of learned gaps by more than the fraction of the longer period (can_baseline.h) */
+        const uint64_t p = can_cat_period_recent(e);
+        const uint64_t keep = CAN_BASE_RATE_CHANGE_FRACTION_DEN - CAN_BASE_RATE_CHANGE_FRACTION_NUM;
+        if (p * CAN_BASE_RATE_CHANGE_FRACTION_DEN < (uint64_t)be->period_min * keep ||
+            p * keep > (uint64_t)be->period_max * CAN_BASE_RATE_CHANGE_FRACTION_DEN) out->flags |= CAN_BASE_RATE;
     }
     if (be->frames < CAN_BASE_NOISE_MIN_FRAMES) out->flags |= CAN_BASE_LOW_CONF;
     /* data on both sides, or nothing to set side by side (a remote-only or broken-only ID has no length or bits) */
@@ -146,8 +149,9 @@ static uint64_t get64(const uint8_t *p) { return get32(p) | ((uint64_t)get32(p +
 
 /* The blob's places: the header, then per entry (CAN_BASE_BLOB_HEAD, CAN_BASE_BLOB_ENTRY). */
 enum { H_MAGIC = 0, H_VERSION = 4, H_COUNT = 6, H_SPAN = 8, H_END = 16 };
-enum { E_KEY = 0, E_PERIOD = 4, E_PERIOD_MAX = 8, E_FRAMES = 12, E_PERIODS = 14, E_DLC = 16, E_NDATA = 17,
-       E_FLAGS = 18, E_DATA = 19, E_NOISY = E_DATA + FPGA_BUS_CAN_DATA_MAX, E_END = E_NOISY + FPGA_BUS_CAN_DATA_MAX };
+enum { E_KEY = 0, E_PERIOD = 4, E_PERIOD_MIN = 8, E_PERIOD_MAX = 12, E_FRAMES = 16, E_PERIODS = 18, E_DLC = 20,
+       E_NDATA = 21, E_FLAGS = 22, E_DATA = 23, E_NOISY = E_DATA + FPGA_BUS_CAN_DATA_MAX,
+       E_END = E_NOISY + FPGA_BUS_CAN_DATA_MAX };
 _Static_assert(H_END == CAN_BASE_BLOB_HEAD && E_END == CAN_BASE_BLOB_ENTRY, "the blob's layout");
 
 /* entry i's bytes (CAN_BASE_BLOB_ENTRY) */
@@ -155,6 +159,7 @@ static void entry_bytes(const can_base_entry_t *e, uint8_t *p)
 {
     put32(p + E_KEY, e->key);
     put32(p + E_PERIOD, e->period);
+    put32(p + E_PERIOD_MIN, e->period_min);
     put32(p + E_PERIOD_MAX, e->period_max);
     put16(p + E_FRAMES, e->frames);
     put16(p + E_PERIODS, e->periods);
@@ -205,6 +210,7 @@ static void entry_from(const uint8_t *p, can_base_entry_t *e)
     memset(e, 0, sizeof *e);
     e->key = get32(p + E_KEY);
     e->period = get32(p + E_PERIOD);
+    e->period_min = get32(p + E_PERIOD_MIN);
     e->period_max = get32(p + E_PERIOD_MAX);
     e->frames = (uint16_t)get16(p + E_FRAMES);
     e->periods = (uint16_t)get16(p + E_PERIODS);

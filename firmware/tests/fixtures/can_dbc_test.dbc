@@ -40,6 +40,15 @@ BO_ 2566844672 J1939Like: 8 ECU1
 BO_ 1280 AMessageNameThatIsMuchLongerThanThirtyOneChars: 7 ECU1
  SG_ ASignalNameThatIsAlsoLongerThanThirtyOne : 52|3@1+ (1,0) [0|7] "" ECU2
 
+BO_ 1536 FloatSteps: 8 ECU1
+ SG_ HalfOffset : 0|8@1+ (1,600000.5) [0|0] "" ECU2
+ SG_ TenthOffset : 8|8@1+ (1,200000.1) [0|0] "V" ECU2
+ SG_ HalfFactor : 16|10@1+ (600000.5,0) [0|0] "" ECU2
+ SG_ SevenDigits : 26|16@1+ (12345.67891,0) [0|0] "" ECU2
+ SG_ HugeFactor : 42|2@1+ (1e15,0.0001) [0|0] "" ECU2
+ SG_ HugeOffset : 44|2@1- (1,1e16) [0|0] "" ECU2
+ SG_ NegHuge : 46|2@1+ (-1e15,0.0001) [0|0] "" ECU2
+
 VAL_ 256 Flag 0 "Off" 1 "On" ;
 VAL_ 512 Gear 0 "Park" 1 "Reverse" 2 "Neutral" 3 "Drive" 7 "Error" ;
 VAL_ 512 Status9 -1 "Invalid" 0 "Idle" 255 "Max" ;

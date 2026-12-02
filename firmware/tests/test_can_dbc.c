@@ -1,6 +1,7 @@
 /* The CAN database on the unit (dsp/can_dbc.c), against what cantools decodes from tests/fixtures/can_dbc_test.dbc
  * (tests/fixtures/can_dbc_fixture.h, made by scripts/gen_can_dbc_fixture.py).
  * make test-can-dbc */
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "can_dbc.h"
@@ -202,12 +203,46 @@ static void limits(void)
     CHECK(can_dbc_value_text(&db, &g, (uint64_t)-CAN_DBC_PRINT_MAX, s, sizeof s) && strncmp(s, "big", 3) == 0);
 }
 
+/* The formatter on its own: a decimal step the float still holds is never taken as whole, and every conversion
+ * stays in range (a step rescaled past int64, a NaN or infinite factor, int64's ends: the double path or "big"). */
+static void formatter(void)
+{
+    static const struct { float factor, offset; uint8_t len, flags; uint64_t raw; const char *want; } C[] = {
+        { 1.0f, 600000.5f, 16, 0, 0, "600000.5" },
+        { 1.0f, 200000.1f, 16, 0, 0, "200000.1" },
+        { 600000.5f, 0.0f, 16, 0, 1, "600000.5" },
+        { 12345.67891f, 0.0f, 16, 0, 1, "12345.679" },      /* the float holds 7 digits: 12345.679 reads back */
+        { 0.5f, 0.0f, 16, 0, 3, "1.5" },
+        { 1e15f, 0.0001f, 16, 0, 0, "0.0001" },             /* the factor at 4 decimals leaves int64 */
+        { -1e15f, 0.0001f, 16, 0, 0, "0.0001" },
+        { 1e15f, 0.0001f, 16, 0, 1, "big" },
+        { 1e16f, 0.0f, 16, 0, 0, "0.0000" },                /* past 2^53: no step to tell, the double path */
+        { NAN, 0.0f, 16, 0, 1, "nan" },
+        { 1.0f, NAN, 16, 0, 1, "nan" },
+        { INFINITY, 0.0f, 16, 0, 1, "big" },
+        { -INFINITY, 0.0f, 16, 0, 1, "big" },
+        { 1.0f, 0.0f, 64, CAN_DBC_SIG_SIGNED, (uint64_t)INT64_MIN, "big" },
+        { -1.0f, 0.0f, 64, CAN_DBC_SIG_SIGNED, (uint64_t)INT64_MIN, "big" },
+        { 1.0f, -1.0f, 64, CAN_DBC_SIG_SIGNED, (uint64_t)INT64_MIN, "big" },
+        { 1.0f, 0.0f, 64, 0, UINT64_MAX, "big" },
+        { 0.1f, 0.0f, 64, 0, UINT64_MAX, "big" },
+        { 1.0f / 65536.0f, 0.0f, 64, CAN_DBC_SIG_SIGNED, (uint64_t)INT64_MIN, "big" },
+    };
+    for (unsigned i = 0; i < N(C); i++) {
+        const can_dbc_sig_t g = { .factor = C[i].factor, .offset = C[i].offset, .len = C[i].len, .flags = C[i].flags };
+        char s[CAN_DBC_TEXT_MAX];
+        CHECK(can_dbc_value_text(&db, &g, C[i].raw, s, sizeof s) && strcmp(s, C[i].want) == 0);
+        if (strcmp(s, C[i].want) != 0) printf("  case %u: '%s', want '%s'\n", i, s, C[i].want);
+    }
+}
+
 int main(void)
 {
     open_ok();
     messages();
     frames();
     limits();
+    formatter();
     reads();
     broken();
     printf("test_can_dbc: %u checks, %u failed\n", checks, fails);
