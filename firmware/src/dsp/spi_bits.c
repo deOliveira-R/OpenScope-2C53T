@@ -131,6 +131,7 @@ void spi_phys_measure(const bus_wave_t *w, const uint8_t *clk, const uint8_t *da
                       bus_phys_t *out)
 {
     memset(out, 0, sizeof *out);
+    out->line = w->dec_ch;
     int64_t span = 0, periods = 0;
     int32_t k0 = (int32_t)BUS_WAVE_N, k1 = 0;
     spi_word_t f;

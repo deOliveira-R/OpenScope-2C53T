@@ -72,7 +72,8 @@ enum { BUS_PHYS_EDGE_IN = 0, BUS_PHYS_EDGE_OUT, BUS_PHYS_EDGES };
 #define BUS_PHYS_FLAT_SAMPLES 1  /* a sample counts for its level when this many either side have it too: away from the
                                     edges, whose samples are between the levels */
 typedef struct {
-    bool     ok[2];                  /* both levels seen on converter c */
+    uint8_t  line;                   /* the converter the unit was decoded on (the strip's "does the line fit") */
+    bool     ok[2];                  /* both levels seen on converter c (a UART's: only its own line's) */
     int32_t  rec_q[2], dom_q[2];     /* codes x BUS_PHYS_CODE_Q */
     int32_t  bit_q;                  /* the bit time measured (1/BUS_BAND_Q sample); 0: no edge to measure it by */
     uint8_t  edge_samples[BUS_PHYS_EDGES];

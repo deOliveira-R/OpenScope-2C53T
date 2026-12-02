@@ -178,16 +178,18 @@ void uart_phys_measure(const bus_wave_t *w, const uint8_t *lv, uint8_t first, ui
     const int32_t bit = uart_bit_q(w);
     int32_t sum[2][2] = { { 0, 0 }, { 0, 0 } }, cnt[2][2] = { { 0, 0 }, { 0, 0 } };
     int64_t span = 0, nbits = 0;
-    unsigned conv = w->dec_ch;
+    /* the message's own line only: the other probe (a second UART, anything else) has its own bits, not these */
+    const unsigned conv = first < w->nrec ? uart_rec_converter(w, &w->rec[first]) : w->dec_ch;
+    out->line = (uint8_t)conv;
     uart_frame_t f;
     for (uint8_t i = first; i <= last && i < w->nrec; i++) {
         if (w->rec[i].type != w->rec[first].type) continue;       /* the other UART's (bus_units.h) */
         if (!uart_frame_on_wave(w, lv, &w->rec[i], &f) || f.brk) continue;
-        conv = uart_rec_converter(w, &w->rec[i]);
         for (uint8_t b = 0; b < f.first_bad; b++) {
             if (f.seen[b] == UART_BIT_OFF) continue;
             const int32_t k = (f.start[b] + bit / 2) / BUS_BAND_Q;
-            for (unsigned c = 0; c < 2u; c++) { sum[c][f.want[b]] += w->code[c][k]; cnt[c][f.want[b]]++; }
+            sum[conv][f.want[b]] += w->code[conv][k];
+            cnt[conv][f.want[b]]++;
         }
         if (!f.synced || f.first_bad < f.nbits) continue;
         /* the bit time: each later edge of the byte (a change between two bits) against the start edge, on the line */

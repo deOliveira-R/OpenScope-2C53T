@@ -37,6 +37,9 @@ uint32_t bus_softkeys_epoch(void);
 
 /* LEFT / RIGHT: units from the trigger's one; in the edges view, the edge window shown (0: the first). */
 int bus_screen_sel_delta(void);
+/* A new bus (applied: the lines, the rate, the family): back to the trigger's unit and the first edge (an offset
+ * counted in another bus's units means nothing there). The input task, as the keys. */
+void bus_screen_sel_reset(void);
 /* the trace's units before and after its trigger's, as last painted: LEFT / RIGHT step within them */
 void bus_screen_sel_limits(unsigned before, unsigned after);
 int bus_screen_edge_sel(void);

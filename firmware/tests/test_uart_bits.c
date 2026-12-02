@@ -9,6 +9,10 @@
 #include "bus_rec.h"
 #include "bus_line_fixture.h"
 
+#define SQUARE_HALF_SAMPLES 3u      /* the other line's square: a change every 3 samples, ... */
+#define SQUARE_LO           40u     /* ... between these codes (well apart: both levels would be seen) */
+#define SQUARE_HI           200u
+
 static int checks, fails;
 #define CHECK(c) do { checks++; if (!(c)) { printf("FAIL %s line %d: %s\n", cur, __LINE__, #c); fails++; } } while (0)
 static const char *cur = "";
@@ -83,9 +87,17 @@ static void one_case(const fxl_case_t *c)
         }
         if (bd.err) { errs++; CHECK(strcmp(bd.err_name, "parity") == 0 || strcmp(bd.err_name, "frame") == 0); }
         bus_phys_t ph;
+        /* the message's own line only: the other converter (here a busy square of its own) is not judged by these
+         * bits (it was: a second UART's levels came out as a mix of both) */
+        const unsigned other = uart_rec_converter(&w, &w.rec[us.u[k].first]) ^ 1u;
+        static uint8_t keep[BUS_WAVE_N];
+        memcpy(keep, w.code[other], sizeof keep);
+        for (uint32_t s = 0; s < BUS_WAVE_N; s++) w.code[other][s] = (s / SQUARE_HALF_SAMPLES) & 1u ? SQUARE_HI : SQUARE_LO;
         uart_phys_measure(&w, lv, us.u[k].first, us.u[k].last, &ph);
+        memcpy(w.code[other], keep, sizeof keep);
+        CHECK(ph.line == (other ^ 1u) && !ph.ok[other]);
         if (bd.n > 4u) {                                   /* a few bytes: both levels, the bit time within 1 % */
-            CHECK(ph.ok[0] && ph.rec_q[0] / BUS_PHYS_CODE_Q > ph.dom_q[0] / BUS_PHYS_CODE_Q);
+            CHECK(ph.ok[ph.line] && ph.rec_q[ph.line] / BUS_PHYS_CODE_Q > ph.dom_q[ph.line] / BUS_PHYS_CODE_Q);
             CHECK(ph.bit_q > 0 && absd(ph.bit_q, bit) <= bit / 100);
         }
     }

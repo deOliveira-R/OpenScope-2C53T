@@ -51,6 +51,7 @@
 #include "fpga_bus.h"
 #include "bus_setup.h"
 #include "bus_data.h"
+#include "bus_screen.h"   /* bus_screen_sel_reset: a new bus, the trigger's unit */
 
 bool input_inject_button(button_id_t b);   /* main.c (the `btn` shell command's mailbox) */
 
@@ -469,6 +470,7 @@ static bool op_bus_match(void);
 static bool op_bus_apply(void)
 {
     CTX();
+    bus_screen_sel_reset();
     if (!fpga_bus_attached()) { model_hw_deferred("stored: Bus not in"); return true; }
     const char *why = "";
     if (!bus_setup.run) return fpga_bus_stop(&why);

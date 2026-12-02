@@ -208,6 +208,7 @@ void i2c_phys_measure(const bus_wave_t *w, const uint8_t *scl, const uint8_t *sd
                       i2c_phys_t *out)
 {
     memset(out, 0, sizeof *out);
+    out->phys.line = w->dec_ch;
     int64_t span = 0, periods = 0;
     int32_t k0 = (int32_t)BUS_WAVE_N, k1 = 0;
     for (uint8_t i = first; i <= last && i < w->nrec; i++) {

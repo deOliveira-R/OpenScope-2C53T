@@ -145,6 +145,7 @@ can_err_mark_t can_bits_error(const can_frame_t *f, const can_bits_t *b, const c
 void can_phys_measure(const bus_wave_t *w, const can_bits_t *b, const can_place_t *p, bus_phys_t *out)
 {
     memset(out, 0, sizeof *out);
+    out->line = w->dec_ch;
     const uint8_t good = p->first_bad < b->n ? p->first_bad : b->n;   /* the bits the line agreed with */
     for (unsigned c = 0; c < 2u; c++) {
         int32_t sum[2] = { 0, 0 }, cnt[2] = { 0, 0 };

@@ -46,6 +46,12 @@ void bus_screen_sel_limits(unsigned before, unsigned after)
     sel_after = (uint8_t)after;
 }
 
+void bus_screen_sel_reset(void)
+{
+    sel_delta = 0;
+    edge_sel = 0;
+}
+
 static void sel_step(int dir)
 {
     int d = sel_delta + dir;                    /* within the units the waveform on the screen has */

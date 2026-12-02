@@ -759,7 +759,7 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
     } else if (k < (int)sizeof v && (have[0] || have[1])) {
         snprintf(v + k, sizeof v - (size_t)k, "V");                                /* the pairs' unit */
     }
-    const bool fits = ph->ok[w->dec_ch];
+    const bool fits = ph->ok[ph->line];
     if (!fits) snprintf(v, sizeof v, "line does not fit the frame: bus.rate? AUTO?");
     bool warn = !fits;
     const bool x0 = bus_setup_wire_conflict(s, 0), x1 = bus_setup_wire_conflict(s, 1);
@@ -817,7 +817,7 @@ static void i2c_rise_line(const bus_wave_t *w, const i2c_phys_t *ip, const theme
     int k = 0;
     if (ip->phys.bit_q > 0) {
         const int32_t per_ns = i2c_q_ns(w, ip->phys.bit_q);
-        if (per_ns > 0) k = snprintf(v, sizeof v, "SCL %lu kHz  ", (unsigned long)(NS_PER_S / (uint32_t)per_ns / KHZ_HZ));
+        if (per_ns > 0) k = snprintf(v, sizeof v, "%lu kHz  ", (unsigned long)(NS_PER_S / (uint32_t)per_ns / KHZ_HZ));
     }
     bool slow = false;
     const char *name[2] = { "SCL", "SDA" };
@@ -827,10 +827,10 @@ static void i2c_rise_line(const bus_wave_t *w, const i2c_phys_t *ip, const theme
         const unsigned c = conv[i];
         if (!ip->rises[c]) continue;
         const int32_t ns = i2c_q_ns(w, ip->rise_q[c]);
-        if (ns > sample_ns) { k += snprintf(v + k, sizeof v - (size_t)k, " %s %ld ns", name[i], (long)ns); slow |= ns > (int32_t)limit; }
-        else                k += snprintf(v + k, sizeof v - (size_t)k, " %s <%ld ns", name[i], (long)sample_ns);
+        if (ns > sample_ns) { k += snprintf(v + k, sizeof v - (size_t)k, " %s %ld ", name[i], (long)ns); slow |= ns > (int32_t)limit; }
+        else                k += snprintf(v + k, sizeof v - (size_t)k, " %s <%ld ", name[i], (long)sample_ns);
     }
-    if (k < (int)sizeof v) snprintf(v + k, sizeof v - (size_t)k, " (max %lu)", (unsigned long)limit);
+    if (k < (int)sizeof v) snprintf(v + k, sizeof v - (size_t)k, " max %lu ns", (unsigned long)limit);   /* one row: "100 kHz  rise SCL 1640  SDA <1024  max 1000 ns" */
     line(TR_PHYS_ROW + 1u, v, slow ? th->warning : th->text_primary, th);
 }
 

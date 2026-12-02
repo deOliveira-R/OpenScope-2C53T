@@ -33,10 +33,10 @@
 #define SPI_REC_DATA_MASK      ((1u << FPGA_BUS_SPI_WORD_BITS) - 1u)
 #define SPI_MODE_CPOL          1u      /* bus_cfg_t spi_mode: bit 1 */
 #define SPI_MODE_CPHA          0u      /* ... bit 0 */
-/* A partial word's label: its bits as the line had them, first one first, after this ("0b101": three bits). A whole
+/* A partial word's label: its bits as the line had them, first one first, after this ("0b 101": three bits). A whole
  * word's is its value in hex ("A5"); the binary tells the two apart and shows what arrived without guessing the bits
  * that did not. */
-#define SPI_PART_PREFIX        "0b"
+#define SPI_PART_PREFIX        "0b "   /* the space: a run too narrow for the whole shows the bits alone (band_paint) */
 
 typedef struct {
     uint8_t  nbits;                   /* bits the record has: SPI_WORD_MAX, fewer in a partial word */
