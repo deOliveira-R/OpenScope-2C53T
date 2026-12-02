@@ -5,7 +5,7 @@ core up, the C decoders' settings, and the truth: what the signal encodes. Share
 Stimulus lines, four integers each:  1 reg value 0 = register write;  2 0 0 0 = the signal starts here;
   3 dt_ps codeA codeB = wait dt_ps, then put these codes on the inputs;  4 dt_ps 0 0 = wait (after the signal:
   the end). Lines before the start (2) set the inputs' idle levels before the registers are written."""
-import json, os, random, sys
+import json, math, os, random, sys
 from pkg import K
 
 CLK_HZ = K['CLK_HZ']
@@ -83,12 +83,12 @@ def uart_case(name, baud, data, sh=0, parity=None, gap_bits=1.0, rate_err=0.0, f
                 t0 = ln.t
                 ln.hold(0, 13 * 1e12 / actual)                # low for longer than a frame, stop bit included
                 truth.append(dict(src=src, t_start_ps=t0, t_ps=t0 + (1.5 + data_bits + (parity is not None)) * 1e12 / actual,
-                                  byte=0, ferr=1, perr=0, brk=1))
+                                  byte=0, ferr=1, perr=0, brk=1, bit_ps=1e12 / actual, low_ps=13 * 1e12 / actual))
                 ln.hold(1, 2e12 / actual); continue
             stopv = 0 if f == 'frame' else 1
             t0, t = uart_frame(ln, b, actual, parity, f == 'parity', stopv, data_bits=data_bits)
             truth.append(dict(src=src, t_start_ps=t0, t_ps=t, byte=b & mask, ferr=int(stopv == 0), perr=int(f == 'parity'),
-                              brk=int(stopv == 0 and b & mask == 0)))
+                              brk=int(stopv == 0 and b & mask == 0), bit_ps=1e12 / actual))
             ln.hold(1, (gap_after or {}).get(i, gap_bits) * 1e12 / actual)
     send(chan, baud, data, faults, 'UA' if chan == 'A' else 'UB')
     if other: send('B', other[0], other[1], (), 'UB')
@@ -118,6 +118,83 @@ def uart_case(name, baud, data, sh=0, parity=None, gap_bits=1.0, rate_err=0.0, f
 R = random.Random(1)
 def rbytes(n): return bytes(R.randrange(256) for _ in range(n))
 
+# ---------------------------------------------------------------- LIN (ISO 17987 / LIN 2.x): frames on UART A
+# A LIN frame is UART bytes at 8N1 after a break: the commander's header (break, delimiter, sync, protected identifier),
+# then a responder's data and checksum. The core has no LIN decoder: UART A takes the break as a record of byte 0 with
+# framing error and break flags (as uart_case's break), then every byte; the truth is UART A's records, each byte also
+# carrying its part of the frame (lin) for the firmware's fixture.
+LIN_BAUD = 19200
+LIN_SYNC = 0x55                  # ISO 17987-3: the sync byte
+LIN_BREAK_BITS = 13              # the commander's break: the line low for at least 13 bit times
+LIN_BREAK_LONG_BITS = 20         # a longer break (a commander may send more)
+LIN_DELIM_BITS = 1               # the break delimiter: high for at least one bit time
+LIN_RESP_SPACE_BITS = 2          # high between the header and the response (the responder's reply time)
+LIN_IFS_BITS = 12                # high between frames
+LIN_NO_RESP_BITS = 80            # a header no responder answers: the line high this long before the next frame
+LIN_ID_DIAG = (0x3C, 0x3D)       # ISO 17987-3: diagnostic frames, always the classic checksum
+
+def lin_pid(id_):
+    """the protected identifier: the 6-bit ID, P0 = ID0 ^ ID1 ^ ID2 ^ ID4, P1 = !(ID1 ^ ID3 ^ ID4 ^ ID5)"""
+    b = [(id_ >> i) & 1 for i in range(6)]
+    return (id_ & 0x3F) | ((b[0] ^ b[1] ^ b[2] ^ b[4]) << 6) | ((1 ^ b[1] ^ b[3] ^ b[4] ^ b[5]) << 7)
+
+def lin_checksum(data, pid=None):
+    """the inverted 8-bit sum with carry wrap (a carry adds 1): classic over the data, enhanced (pid given) over PID + data"""
+    s = 0
+    for x in ([pid] if pid is not None else []) + list(data):
+        s += x
+        if s > 0xFF: s -= 0xFF
+    return s ^ 0xFF
+
+def lin_case(name, frames, baud=LIN_BAUD, sh=0):
+    """frames: dicts id, data (none: a header no responder answers), classic (the classic checksum), bad (the checksum
+    off by one), brk (break bits), gaps (bits high after each response byte but the last; default 0)"""
+    tick = ticks_hz(sh)
+    bit_ticks = round(tick / baud)
+    bt = 1e12 / baud
+    ln, other = Line(), Line()
+    ln.hold(1, SETTLE_PS + uart_sync_ps(baud, None)); other.hold(1, SETTLE_PS)
+    truth = []
+    def byte(b, part):
+        t0, t = uart_frame(ln, b, baud)
+        truth.append(dict(src='UA', t_start_ps=t0, t_ps=t, byte=b, ferr=0, perr=0, brk=0, bit_ps=bt, lin=part))
+    for k, f in enumerate(frames):
+        if k: ln.hold(1, LIN_IFS_BITS * bt)
+        t0 = ln.t
+        ln.hold(0, f.get('brk', LIN_BREAK_BITS) * bt)
+        truth.append(dict(src='UA', t_start_ps=t0, t_ps=t0 + (uart_frame_bits(None) - 0.5) * bt, byte=0, ferr=1, perr=0, brk=1,
+                          bit_ps=bt, lin='break', low_ps=f.get('brk', LIN_BREAK_BITS) * bt))
+                                                       # UART A: a frame of 0s, its stop bit (low) taken in its middle
+        ln.hold(1, LIN_DELIM_BITS * bt)
+        pid = lin_pid(f['id'])
+        byte(LIN_SYNC, 'sync'); byte(pid, 'pid')
+        if f.get('data') is None:
+            ln.hold(1, LIN_NO_RESP_BITS * bt); continue
+        ln.hold(1, LIN_RESP_SPACE_BITS * bt)
+        classic = f.get('classic') or f['id'] in LIN_ID_DIAG
+        cks = lin_checksum(f['data'], None if classic else pid) ^ (1 if f.get('bad') else 0)
+        resp = list(f['data']) + [cks]
+        for i, b in enumerate(resp):
+            byte(b, 'checksum' if i == len(resp) - 1 else 'data')
+            if i < len(resp) - 1: ln.hold(1, (f.get('gaps') or [0] * len(resp))[i] * bt)
+    end = ln.t + TAIL_PS
+    bt_reg = bit_ticks - K['TIMER_OFS']
+    regs = [reg('REG_SEN_SH', sh), reg('REG_UA_BIT_LO', bt_reg), reg('REG_UA_BIT_HI', bt_reg >> 8), reg('REG_UA_CFG', 0),
+            reg('REG_EN', 1 << K['EN_UA'])]
+    return dict(name=name, proto='uart', sh=sh, sample_hz=tick, regs=regs, stim=merge(ln, other, end), truth=truth,
+                cdec=[dict(proto='uart', chan='A', baud=baud, data_bits=8, parity=0, stop_bits=1)], at_edge=False)
+
+def lin_frames():
+    """lin_19200's frames: enhanced checksums with 2, 4 and 8 data bytes, a diagnostic frame (classic), a bad checksum,
+    a header with no response; breaks of 13 and 20 bits; response bytes back to back and with 1-3 bit gaps"""
+    return [dict(id=0x10, data=[0x12, 0x34]),
+            dict(id=0x22, data=[0xA5, 0x00, 0xFF, 0x5A], brk=LIN_BREAK_LONG_BITS, gaps=[1, 2, 3, 1]),
+            dict(id=0x05, data=list(rbytes(8)), gaps=[3, 0, 1, 0, 2, 0, 1, 3]),
+            dict(id=0x3C, data=[0x7F, 0x06, 0xB2, 0x00, 0xFF, 0xFF, 0xFF, 0xFF], brk=LIN_BREAK_LONG_BITS),
+            dict(id=0x31, data=[0x01, 0x02], bad=True),
+            dict(id=0x15, data=None),
+            dict(id=0x0A, data=list(rbytes(4)), brk=LIN_BREAK_LONG_BITS, gaps=[2, 2, 2, 2])]
+
 # ---------------------------------------------------------------- I2C (listen only)
 def i2c_case(name, rate, transactions, sh=0, scl_on_b=False, stretch=0.0, spikes=0, glitch=0):
     """transactions: lists of ('S'|'Sr'|'P') and (byte, ack) items. stretch: SCL low lengthened by up to this many
@@ -127,13 +204,14 @@ def i2c_case(name, rate, transactions, sh=0, scl_on_b=False, stretch=0.0, spikes
     scl, sda = Line(), Line()
     for ln in (scl, sda): ln.hold(1, SETTLE_PS)
     truth = []
-    rstart_next = start_next = addr_next = False; t_rise = 0.0
+    rstart_next = start_next = addr_next = False; t_rise = 0.0; t_cond = None
     spike_left = spikes
     for tr in transactions:
         for it in tr:
             if it in ('S', 'Sr'):
                 if it == 'Sr':                           # SCL low -> release SDA, SCL high, then SDA falls
                     sda.hold(1, half / 2); scl.hold(scl.lvl, half / 2); scl.hold(1, half); sda.hold(1, half)
+                t_cond = sda.t                           # the START's (or repeated START's) SDA fall
                 sda.hold(0, half); scl.hold(1, half)     # SDA falls while SCL high
                 scl.hold(0, half / 2); sda.hold(0, half / 2)
                 start_next, rstart_next, addr_next = it == 'S', it == 'Sr', True
@@ -145,7 +223,7 @@ def i2c_case(name, rate, transactions, sh=0, scl_on_b=False, stretch=0.0, spikes
             else:
                 byte, ack = it
                 bits = [(byte >> i) & 1 for i in range(7, -1, -1)] + [0 if ack else 1]
-                t_first = None
+                t_first = None; rises = []
                 for k, bv in enumerate(bits):
                     low = half * (1 + (R.random() * stretch if stretch else 0))
                     sda.hold(sda.lvl, low / 2); sda.hold(bv, low / 2)   # SDA changes in the middle of SCL low
@@ -154,12 +232,13 @@ def i2c_case(name, rate, transactions, sh=0, scl_on_b=False, stretch=0.0, spikes
                         scl.hold(0, low / 4); scl.hold(1, sp); scl.hold(0, low * 3 / 4 - sp); spike_left -= 1
                     else:
                         scl.hold(0, low)
-                    t_rise = scl.t
+                    t_rise = scl.t; rises.append(t_rise)
                     if t_first is None: t_first = t_rise
                     scl.hold(1, half); sda.hold(sda.lvl, half)
                     scl.hold(0, 0)
                 truth.append(dict(kind='byte', t_ps=t_rise, t_start_ps=t_first, byte=byte, ack=int(ack),
-                                  start=int(start_next), rstart=int(rstart_next), addr=int(addr_next)))
+                                  start=int(start_next), rstart=int(rstart_next), addr=int(addr_next), t_bits_ps=rises,
+                                  t_cond_ps=t_cond if addr_next else None, half_ps=half))
                 start_next = rstart_next = addr_next = False
     end = max(scl.t, sda.t) + TAIL_PS
     a, b = (sda, scl) if scl_on_b else (scl, sda)
@@ -203,15 +282,18 @@ def spi_case(name, rate, frames, cpol=0, cpha=0, lsb=False, sh=0, sck_on_b=False
         nfull = len(bits) // 8
         for w in range(nfull):
             v = sum(b << (7 - i) for i, b in enumerate(bits[8 * w:8 * w + 8])) if not lsb else sum(b << i for i, b in enumerate(bits[8 * w:8 * w + 8]))
-            truth.append(dict(kind='word', t_ps=edges[8 * w + 7], t_start_ps=edges[8 * w], data=v, nbits=8, first=int(w == 0), part=0))
+            truth.append(dict(kind='word', t_ps=edges[8 * w + 7], t_start_ps=edges[8 * w], data=v, nbits=8, first=int(w == 0), part=0,
+                              t_bits_ps=edges[8 * w:8 * w + 8], t_last_edge_ps=t_last))
         rest = bits[8 * nfull:]
         t_end = t_last + gap_us * 1e6                       # the frame ends when SCK has been still for the gap
         if rest:                                              # the shift register as the core leaves it
             v = 0
             for b in rest: v = (((v << 1) | b) & 0xFF) if not lsb else ((v >> 1) | (b << 7))
-            truth.append(dict(kind='word', t_ps=t_end, t_start_ps=None, data=v, nbits=len(rest), first=int(nfull == 0), part=1))
+            truth.append(dict(kind='word', t_ps=t_end, t_start_ps=None, data=v, nbits=len(rest), first=int(nfull == 0), part=1,
+                              t_bits_ps=edges[8 * nfull:], t_last_edge_ps=t_last))
         else:
-            truth.append(dict(kind='end', t_ps=t_end, t_start_ps=None, data=0, nbits=0, first=0, part=0))
+            truth.append(dict(kind='end', t_ps=t_end, t_start_ps=None, data=0, nbits=0, first=0, part=0, t_bits_ps=[],
+                              t_last_edge_ps=t_last))
         for ln in (sck, sdi): ln.hold(ln.lvl, frame_gap_us * 1e6)
     end = max(sck.t, sdi.t) + TAIL_PS
     gap_reg = round(gap_us * 1e-6 * tick) - K['TIMER_OFS']
@@ -833,7 +915,7 @@ PARTIAL_READ_WORDS = 3                        # a read that takes at most this m
 def tb_args(c):
     """tb_bench's options for case c (its reads; a waveform case: the timestamp on converter A)"""
     a = f" +drain_us={c['drain_us']}" if 'drain_us' in c else ''
-    if 'wave' in c: a += f" +ts_on_a={c['wave']['sh']}"
+    if 'wave' in c and not c['wave'].get('both'): a += f" +ts_on_a={c['wave']['sh']}"
     if 'ts_on_a' in c: a += f" +ts_on_a={c['ts_on_a']}"   # (the CAN core's window cases, gen_can.py)
     if 'start_phase_ps' in c: a += f" +start_phase_ps={c['start_phase_ps']}"
     rd = c.get('reads')
@@ -885,12 +967,12 @@ def wave_pre_samples(n):
     """REG_WAVE_PRE n -> the samples kept before the trigger (bus_pkg): the trigger sample's place in a held capture"""
     return n << K['WAVE_PRE_STEP_SH']
 
-def wave_case(c, sh, trig, reads, ops, pre=None):
+def wave_case(c, sh, trig, reads, ops, pre=None, both=False):
     """c: a case on converter B; sh: REG_WAVE_SH; trig: WTRIG_* names; reads: what each op 13 must find, in order:
     dict(held, forced, trig=(kind, truth index) or None, after_prev=True: every sample newer than the previous read,
     after_restart=True: ... than the last write of the waveform's settings (a restart),
     pre=n: REG_WAVE_PRE was written n before it); ops: (t_ps, OP_READ | OP_FORCE | 1, reg, value); pre: REG_WAVE_PRE
-    (None: not written, its reset)"""
+    (None: not written, its reset); both: the bus on both converters (line_case), no timestamp on A"""
     mask = sum(1 << K[t] for t in trig)
     en = next(v for k, r, v, _ in c['regs'] if r == K['REG_EN']) | (1 << K['EN_WAVE'])
     c['regs'] = ([x for x in c['regs'] if x[1] != K['REG_EN']] + [reg('REG_WAVE_TRIG', mask), reg('REG_WAVE_SH', sh)]
@@ -898,6 +980,7 @@ def wave_case(c, sh, trig, reads, ops, pre=None):
     lines, _ = stim_lines(c['stim'])
     c.update(wave=dict(sh=sh, trig=trig, reads=reads, line_b=lines[1], hi=HI, lo=LO,
                        pre=wave_pre_samples(K['RST_WAVE_PRE'] if pre is None else pre)), rtl_only=True)
+    if both: c['wave'].update(both=True, line_a=lines[0])
     return with_ops(c, ops)
 
 def wave_rec():
@@ -1012,6 +1095,77 @@ def wave_pre_restart():
                      pre=WAVE_PRE_RESTART)
 
 WAVE_READ_PS = 262_500_000                    # an op 13 read: 2051 bytes at 62.5 MHz SPI
+
+# ---------------------------------------------------------------- the firmware's line fixture (c_line_fixture.py)
+# Waveform captures with the bus on both converters (no timestamp on A): a UART, LIN, SPI or I2C case held at one of
+# its records, the trigger position (REG_WAVE_PRE) chosen so every unit of the case (a byte, a break, a word, a STOP)
+# lies whole in the 1024 samples. compare.py takes each sample's time from E0's (bus_pkg ST_I_WTS) and checks both
+# converters against the lines; c_line_fixture.py writes the capture, the records and the truth for the firmware.
+LINE_LEAD_SAMPLES = 16           # samples kept before the first unit's start
+LINE_TAIL_SAMPLES = 16           # ... and after the last unit's end or its record (a record comes ~12 clocks after it)
+LINE_START_PHASE_PS = 1001       # the signal starts this long after a core clock edge (tb_bench +start_phase_ps): with the
+                                 # edges' times whole ps and the bench's round rates, no edge lands on a clock edge, where
+                                 # the sample that first shows it could not be named (c_line_fixture.py checks)
+
+def unit_span(c, t):
+    """the stretch of line a truth unit takes (ps): UART a frame (a break its whole low), SPI a word's edges half a
+    period either side (a partial word or an end: to the gap's end, where its record comes), I2C from its START (or
+    its first SCL rise) to its ACK bit's end, a STOP its SDA rise"""
+    if c['proto'] == 'uart':
+        nb = uart_frame_bits(c['cdec'][0]['parity'] or None, c['cdec'][0]['data_bits'])
+        return t['t_start_ps'], t['t_start_ps'] + (t['low_ps'] if 'low_ps' in t else nb * t['bit_ps'])
+    if c['proto'] == 'spi':
+        half = c['bit_ps'] / 2
+        if t['kind'] == 'end' or t['part']: return (t['t_bits_ps'][0] - half if t['t_bits_ps'] else t['t_last_edge_ps']), t['t_ps']
+        return t['t_bits_ps'][0] - half, t['t_bits_ps'][-1] + half
+    if t['kind'] == 'stop': return t['t_ps'], t['t_ps']
+    return (t['t_cond_ps'] if t['t_cond_ps'] is not None else t['t_bits_ps'][0] - t['half_ps']), t['t_bits_ps'][-1] + t['half_ps']
+
+def line_case(c, sh, trig='WTRIG_REC', i=0):
+    """c held at truth unit i's record (WTRIG_REC) or error (WTRIG_ERR), at waveform shift sh, every unit whole in the
+    capture: PRE from the first unit's start, the samples after the trigger to the last unit's end or record"""
+    smp_ps = (1 << sh) * 1e12 / CLK_HZ
+    spans = [unit_span(c, t) for t in c['truth']]
+    t_trig = c['truth'][i]['t_ps']
+    n = math.ceil(((t_trig - min(s for s, _ in spans)) / smp_ps + LINE_LEAD_SAMPLES) / (1 << K['WAVE_PRE_STEP_SH']))
+    post = (max(max(e for _, e in spans), max(t['t_ps'] for t in c['truth'])) - t_trig) / smp_ps + LINE_TAIL_SAMPLES
+    assert wave_pre_samples(n) + post <= WAVE_SAMPLES, (c['name'], 'the units do not fit the capture', wave_pre_samples(n), post)
+    assert t_trig > wave_pre_samples(n) * smp_ps, (c['name'], 'the trigger before PRE samples are in')
+    t_read = t_trig + wave_read_after(sh, n)
+    end = stim_ps(c)
+    if end < t_read + WAVE_READ_PS + TAIL_PS:          # the signal runs on (idle) past the read
+        c['stim'][-1] = (4, c['stim'][-1][1] + round(t_read + WAVE_READ_PS + TAIL_PS - end), 0, 0)
+    kind = {'WTRIG_REC': 'rec', 'WTRIG_ERR': 'err'}[trig]
+    c['start_phase_ps'] = LINE_START_PHASE_PS
+    return wave_case(c, sh, [trig], [dict(held=True, forced=False, trig=(kind, i))], [(t_read, OP_READ, 0, 0)], pre=n, both=True)
+
+# the fixture's cases: waveform shifts for at least 8 samples a UART bit and 4 a SCK or SCL half period (LIN at 19200
+# cannot have both: a frame with 4 data bytes is ~86 bits, more than 1024 samples of 512 clocks hold, so 1024 clocks:
+# 6.4 samples a bit)
+LINE_UART_SH = 7                 # 115200: 1085 clocks a bit, 8.5 samples
+LINE_LIN_SH = 10                 # 19200: 6510 clocks a bit, 6.4 samples (1024 samples: 161 bits)
+LINE_SPI_SH = 3                  # 1 MHz: 62.5 clocks a half period, 7.8 samples
+LINE_I2C_100K_SH = 7             # 100 kHz: 625 clocks a half period, 4.9 samples
+LINE_I2C_400K_SH = 5             # 400 kHz: 156 clocks a half period, 4.9 samples
+LINE_CASES = {
+    'line_uart_8n1': lambda: line_case(uart_case('line_uart_8n1', 115200, b'\x55\x00\xff\xa5\x3c\x81', gap_after={1: 3, 3: 2}),
+                                       LINE_UART_SH),
+    'line_uart_8e1_perr': lambda: line_case(uart_case('line_uart_8e1_perr', 115200, b'\x11\x22\x33\x44\x55', parity='even',
+                                                      faults={2: 'parity'}), LINE_UART_SH, 'WTRIG_ERR', 2),
+    'line_uart_ferr': lambda: line_case(uart_case('line_uart_ferr', 115200, b'\x6b\x2d\x96\x0f\xf0', faults={2: 'frame'}, gap_bits=2),
+                                        LINE_UART_SH, 'WTRIG_ERR', 2),
+    'line_uart_break': lambda: line_case(uart_case('line_uart_break', 115200, b'\x11\x22\x00\x33', faults={2: 'break'}, gap_bits=3),
+                                         LINE_UART_SH),
+    'line_lin_19200': lambda: line_case(lin_case('line_lin_19200', [dict(id=0x22, data=[0x0F, 0x80, 0xC3, 0x01])]), LINE_LIN_SH),
+    'line_spi_mode0': lambda: line_case(spi_case('line_spi_mode0', 1e6, [[0xA5, 0x3C, 0x0F, ('bits', 0x15, 5)]]), LINE_SPI_SH),
+    'line_spi_mode3': lambda: line_case(spi_case('line_spi_mode3', 1e6, [[0x81, 0x7E, 0xC3, ('bits', 0x5, 3)]], cpol=1, cpha=1),
+                                        LINE_SPI_SH),
+    'line_i2c_100k_write': lambda: line_case(i2c_case('line_i2c_100k_write', 100000, [i2c_write(0x50, [0x00, 0x10, 0xA5])]),
+                                             LINE_I2C_100K_SH),
+    'line_i2c_400k_read': lambda: line_case(i2c_case('line_i2c_400k_read', 400000, [i2c_read_reg(0x68, 0x3B, 2)]), LINE_I2C_400K_SH),
+    'line_i2c_400k_stretch': lambda: line_case(i2c_case('line_i2c_400k_stretch', 400000, [i2c_write(0x40, [0x01, 0x80])], stretch=3.0),
+                                               LINE_I2C_400K_SH),
+}
 
 # CAN match cases: each a set of frames chosen around one filter, so some match and some miss for each reason
 MW_ID_STD = 0x7FF | (1 << K['CAN_MW_IDE'])            # a standard ID, exactly: its 11 bits and IDE (= 0)
@@ -1180,6 +1334,8 @@ CASES = {
     'uart_57600_8o1_perr': lambda: uart_case('uart_57600_8o1_perr', 57600, rbytes(10), parity='odd', faults={3: 'parity', 7: 'parity'}),
     'uart_115200_ferr': lambda: uart_case('uart_115200_ferr', 115200, rbytes(8), faults={2: 'frame', 5: 'frame'}, gap_bits=2),
     'uart_19200_break': lambda: uart_case('uart_19200_break', 19200, b'\x11\x22\x00\x33', faults={2: 'break'}, gap_bits=3),
+    'lin_19200': lambda: lin_case('lin_19200', lin_frames()),
+    'lin_19200_sh4': lambda: lin_case('lin_19200_sh4', lin_frames(), sh=4),   # the break's record time at a tick shift
     'uart_115200_fast_plus2pct': lambda: uart_case('uart_115200_fast_plus2pct', 115200, rbytes(16), rate_err=+0.02),
     'uart_115200_slow_minus2pct': lambda: uart_case('uart_115200_slow_minus2pct', 115200, rbytes(16), rate_err=-0.02),
     'uart_b2b_no_gap': lambda: uart_case('uart_b2b_no_gap', 230400, rbytes(20), gap_bits=0),
@@ -1236,6 +1392,8 @@ CASES = {
     'kline_5baud_2': lambda: kline_5baud_case('kline_5baud_2', addr=KL_ADDR_2, baud=KL_5BAUD_SLOW, stop_low=True, stray_ms=KL_STRAY_MS,
                                               rtl_only=True),
 }
+
+CASES.update(LINE_CASES)
 
 # cases that take Icarus more than a few minutes (simulated time: K-line wake-ups are tens of ms; ~10 ms a minute)
 SLOW = {'kline_fast_init_kwp', 'kline_switch', 'kline_5baud', 'kline_5baud_2'}

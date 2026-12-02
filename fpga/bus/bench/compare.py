@@ -40,6 +40,11 @@ EXPECTED = {
                                   'so it decodes a byte out of the break and loses the real next one'),
     ('uart_7n1_break', 'c UA'): ("event 3: byte = 88, truth 21 (truth {'byte': 21, 'err': 0})",
                                 'C: the same break bug as uart_19200_break, at 7 data bits'),
+    ('lin_19200', 'c UA'): ("event 1: byte = 84, truth 85 (truth {'byte': 85, 'err': 0})",
+                           'C: the same break bug as uart_19200_break: it frames a byte from the break\'s last low bits, '
+                           'the delimiter and the sync byte, so the sync byte reads 0x54'),
+    ('lin_19200_sh4', 'c UA'): ("event 1: byte = 84, truth 85 (truth {'byte': 85, 'err': 0})",
+                               'C: the same break bug as lin_19200'),
 }
 
 def rtl_records(path):
@@ -447,12 +452,13 @@ def wave(meta, recs, path, ts0):
     converter A (the timestamp >> sh, tb_bench +ts_on_a) one tick apart all round the ring from the seam (ring order,
     no sample lost), A sent first (bus_pkg), converter B the bus line at each sample's time, and the trigger sample at
     pair number PRE (bus_pkg REG_WAVE_PRE: the case's, or the read's after a write): its time against the trigger event's
-    (the record's timestamp)"""
+    (the record's timestamp). With the bus on both converters (gen.py line_case) each sample's time comes from E0's
+    (bus_pkg ST_I_WTS), and both converters are checked against their lines"""
     w = meta['wave']; sh = w['sh']; out = {}
     reads, forces = wave_reads(path)
     writes = rtl_writes(path)
     if len(reads) != len(w['reads']): return {'wave reads': (False, '%d op 13 reads, the case has %d' % (len(reads), len(w['reads'])))}
-    srcs = {K['REC_UART_A'], K['REC_UART_B'], K['REC_CAN']}
+    srcs = {K['REC_UART_A'], K['REC_UART_B'], K['REC_CAN'], K['REC_SPI_WORD'], K['REC_I2C_BYTE']}
     for i, (g, want) in enumerate(zip(reads, w['reads'])):
         leg = 'wave %d' % i
         held, forced = bool(g['s1'] & K['SEAM_VALID']), bool(g['s1'] & K['SEAM_FORCED'])
@@ -462,61 +468,80 @@ def wave(meta, recs, path, ts0):
         if forced != want['forced']: out[leg] = (False, 'forced %s, the case says %s' % (forced, want['forced'])); continue
         seam = ((g['s1'] & 3) << 8) | g['s0']
         ring = g['pairs'][seam:] + g['pairs'][:seam]
-        step = lambda xs: all((xs[k + 1] - xs[k]) % 256 == 1 for k in range(len(xs) - 1))
-        a_hi, a_lo = step([x for x, _ in ring]), step([y for _, y in ring])
-        if not (a_hi or a_lo): out[leg] = (False, 'neither byte steps by one tick round the ring from seam %d' % seam); continue
-        out[leg + ' order'] = (a_hi, 'converter A sent %s (bus_pkg: A first)' % ('first' if a_hi else 'second'))
-        a = [x if a_hi else y for x, y in ring]; b = [y if a_hi else x for x, y in ring]
         trig = want.get('trig')
         trig_index = want['pre'] << K['WAVE_PRE_STEP_SH'] if 'pre' in want else w['pre']   # the trigger sample's place
-        if trig:                                   # absolute sample ticks: anchored on the trigger event's record
-            kind, idx = trig
-            t_ev = meta['truth'][idx]['t_ps']
-            if kind == 'can_err':                  # the start of the error's bit (gen.py; the record's time is the SOF)
-                ref = ts0 + round(meta['truth'][idx]['t_err_ps'] / PS_PER_CLK)
-            elif kind == 'can_match':              # where the frame ended: its error's bit, or its last EOF bit
-                t = meta['truth'][idx]
-                t_end = t['t_err_ps'] if 't_err_ps' in t else t['t_ev_ps'] - 1e12 / meta['cdec'][0]['rate']
-                ref = ts0 + round(t_end / PS_PER_CLK)
-            else:
-                rec = min((r for r in recs if r.get('typ') in srcs), key=lambda r: abs(r['t_ps'] - t_ev))
-                ref = ts0 + round(rec['t_ps'] / PS_PER_CLK)
-            anchor = trig_index
-        else:                                      # ... or on the read: the newest sample, the last tick before it
-            ref = g['ts']; anchor = len(a) - 1
-        lag = WAVE_TRIG_LAG_CLKS[trig[0]] if trig else 0   # unwrapped about the expected sample: A's 8 bits span 256 ticks
-        n_ref = (ref + lag) >> sh
-        n_anchor = n_ref - ((n_ref - a[anchor]) % 256)
-        if trig and n_ref - n_anchor > 128: n_anchor += 256     # the trigger: the nearest
-        ticks = [n_anchor + k - anchor for k in range(len(a))]
-        line = w['line_b']; guard = ((1 << sh) + WAVE_EDGE_GUARD_CLKS) * PS_PER_CLK
-        edges = [te for te, _ in line[1:]]; bad = 0
-        for k, n in enumerate(ticks):              # converter B: the line at each sample's time (away from its edges)
-            t = ((n << sh) - ts0) * PS_PER_CLK
-            if any(abs(t - te) < guard for te in edges): continue
-            lv = line[0][1]
-            for te, v in line:
-                if te <= t: lv = v
-                else: break
-            bad += b[k] != (w['hi'] if lv else w['lo'])
-        out[leg + ' B'] = (bad == 0, '%d of %d samples differ from the line' % (bad, len(b)))
+        if w.get('both'):                          # the bus on both converters (gen.py line_case): each sample's time
+            if g.get('wts') is None: out[leg] = (False, 'no E0 time before the read'); continue    # from E0's
+            a = [x for x, _ in ring]; b = [y for _, y in ring]
+            stamps = [g['wts'] - WAVE_WTS_LAG_CLKS - ((len(ring) - 1 - k) << sh) for k in range(len(ring))]
+            ref = trig_ref(meta, recs, trig, ts0, srcs) if trig else None
+        else:
+            stamps, a, b, ref, err = ts_stamps(meta, recs, g, ring, trig, trig_index, sh, ts0, srcs, out, leg)
+            if err: out[leg] = (False, err); continue
+        lines = [('B', b, w['line_b'])] + ([('A', a, w['line_a'])] if w.get('both') else [])
+        guard = ((1 << sh) + WAVE_EDGE_GUARD_CLKS) * PS_PER_CLK
+        for name, codes, line in lines:            # each converter: the line at each sample's time (away from its edges)
+            edges = [te for te, _ in line[1:]]; bad = 0
+            for k, st in enumerate(stamps):
+                t = (st - ts0) * PS_PER_CLK
+                if any(abs(t - te) < guard for te in edges): continue
+                lv = line[0][1]
+                for te, v in line:
+                    if te <= t: lv = v
+                    else: break
+                bad += codes[k] != (w['hi'] if lv else w['lo'])
+            out[leg + ' ' + name] = (bad == 0, '%d of %d samples differ from the line' % (bad, len(codes)))
         if trig:
-            d = (ticks[trig_index] << sh) - ref
+            kind = trig[0]
+            d = stamps[trig_index] - ref
             lo_ = WAVE_TRIG_LAG_CLKS[kind]          # + the wait for the next tick: 0 .. 2^sh - 1 clocks
             out[leg + ' trigger'] = (lo_ <= d < lo_ + (1 << sh), 'sample %d is %d clocks after the %s reference (bound %d..%d)' %
                                      (trig_index, d, kind, lo_, lo_ + (1 << sh) - 1))
-        if g.get('wts') is not None:               # E0's time of the newest sample (bus_pkg ST_I_WTS)
-            d = g['wts'] - (ticks[-1] << sh)
+        if g.get('wts') is not None and not w.get('both'):   # E0's time of the newest sample (bus_pkg ST_I_WTS)
+            d = g['wts'] - stamps[-1]
             out[leg + ' time'] = (d == WAVE_WTS_LAG_CLKS, 'E0 time %d clocks after the newest sample\'s (exactly %d)' %
                                   (d, WAVE_WTS_LAG_CLKS))
         if want.get('after_prev'):
             prev = reads[i - 1]['ts']
-            out[leg + ' newer'] = ((ticks[0] << sh) >= prev, 'oldest sample %d clocks after the read before' % ((ticks[0] << sh) - prev))
+            out[leg + ' newer'] = (stamps[0] >= prev, 'oldest sample %d clocks after the read before' % (stamps[0] - prev))
         if want.get('after_restart'):              # the last restart by a write of the waveform's settings before this read
             t_w = max(ts0 + round(t / PS_PER_CLK) for t, r, _ in writes if r in WAVE_RESTART_REGS and ts0 + round(t / PS_PER_CLK) < g['ts'])
-            out[leg + ' newer'] = ((ticks[0] << sh) >= t_w, 'oldest sample %d clocks after the restart' % ((ticks[0] << sh) - t_w))
-        out[leg] = (True, 'held%s, seam %d, A one tick apart all round' % (' (forced)' if forced else '', seam))
+            out[leg + ' newer'] = (stamps[0] >= t_w, 'oldest sample %d clocks after the restart' % (stamps[0] - t_w))
+        out[leg] = (True, 'held%s, seam %d, %s' % (' (forced)' if forced else '', seam,
+                                                  'sample times from E0' if w.get('both') else 'A one tick apart all round'))
     return out
+
+def trig_ref(meta, recs, trig, ts0, srcs):
+    """the trigger event's time (the core's timestamp): a record's, a CAN error's bit, or where a matched frame ended"""
+    kind, idx = trig
+    t_ev = meta['truth'][idx]['t_ps']
+    if kind == 'can_err':                      # the start of the error's bit (gen.py; the record's time is the SOF)
+        return ts0 + round(meta['truth'][idx]['t_err_ps'] / PS_PER_CLK)
+    if kind == 'can_match':                    # where the frame ended: its error's bit, or its last EOF bit
+        t = meta['truth'][idx]
+        t_end = t['t_err_ps'] if 't_err_ps' in t else t['t_ev_ps'] - 1e12 / meta['cdec'][0]['rate']
+        return ts0 + round(t_end / PS_PER_CLK)
+    rec = min((r for r in recs if r.get('typ') in srcs), key=lambda r: abs(r['t_ps'] - t_ev))
+    return ts0 + round(rec['t_ps'] / PS_PER_CLK)
+
+def ts_stamps(meta, recs, g, ring, trig, trig_index, sh, ts0, srcs, out, leg):
+    """converter A the timestamp >> sh (tb_bench +ts_on_a): one tick apart all round the ring (ring order, nothing
+    lost), A sent first; each sample's time (the clock its code was driven), anchored on the trigger event or the read"""
+    step = lambda xs: all((xs[k + 1] - xs[k]) % 256 == 1 for k in range(len(xs) - 1))
+    a_hi, a_lo = step([x for x, _ in ring]), step([y for _, y in ring])
+    seam = ((g['s1'] & 3) << 8) | g['s0']
+    if not (a_hi or a_lo): return None, None, None, None, 'neither byte steps by one tick round the ring from seam %d' % seam
+    out[leg + ' order'] = (a_hi, 'converter A sent %s (bus_pkg: A first)' % ('first' if a_hi else 'second'))
+    a = [x if a_hi else y for x, y in ring]; b = [y if a_hi else x for x, y in ring]
+    if trig:                                   # absolute sample ticks: anchored on the trigger event's record
+        ref = trig_ref(meta, recs, trig, ts0, srcs); anchor = trig_index
+    else:                                      # ... or on the read: the newest sample, the last tick before it
+        ref = g['ts']; anchor = len(a) - 1
+    lag = WAVE_TRIG_LAG_CLKS[trig[0]] if trig else 0   # unwrapped about the expected sample: A's 8 bits span 256 ticks
+    n_ref = (ref + lag) >> sh
+    n_anchor = n_ref - ((n_ref - a[anchor]) % 256)
+    if trig and n_ref - n_anchor > 128: n_anchor += 256     # the trigger: the nearest
+    return [(n_anchor + k - anchor) << sh for k in range(len(a))], a, b, ref, None
 
 WAVE_RESTART_REGS = {K['REG_WAVE_TRIG'], K['REG_WAVE_SH'], K['REG_WAVE_PRE']}   # a write restarts the capture (bus_pkg REG_WAVE_SH)
 WAVE_EDGE_GUARD_CLKS = 4                 # converter B compared away from the line's edges (the front end's registers)

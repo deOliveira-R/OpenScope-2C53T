@@ -1,4 +1,4 @@
-C decoders: firmware 925fdca8
+C decoders: firmware 874fc860
 wave_rec_sh3                   rtl UB  PASS      5 events, time within 0.011 bit
 wave_rec_sh3                   rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 wave_rec_sh3                   wave 0  PASS      held, seam 559, A one tick apart all round
@@ -278,6 +278,12 @@ uart_115200_ferr               rtl ident PASS      bus core (tag B3, no family b
 uart_19200_break               c UA    EXPECTED  event 3: byte = 108, truth 51 (truth {'byte': 51, 'err': 0})  [C: after a break it starts the next frame at the break frame's end while the line is still low (decode_uart.c advances to end_sample and looks for any low sample, not for a falling edge), so it decodes a byte out of the break and loses the real next one]
 uart_19200_break               rtl UA  PASS      4 events, time within 0.002 bit
 uart_19200_break               rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+lin_19200                      c UA    EXPECTED  event 1: byte = 84, truth 85 (truth {'byte': 85, 'err': 0})  [C: the same break bug as uart_19200_break: it frames a byte from the break's last low bits, the delimiter and the sync byte, so the sync byte reads 0x54]
+lin_19200                      rtl UA  PASS      55 events, time within 0.002 bit
+lin_19200                      rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+lin_19200_sh4                  c UA    EXPECTED  event 1: byte = 84, truth 85 (truth {'byte': 85, 'err': 0})  [C: the same break bug as lin_19200]
+lin_19200_sh4                  rtl UA  PASS      55 events, time within 0.008 bit
+lin_19200_sh4                  rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 uart_115200_fast_plus2pct      c UA    PASS      16 events, time within 0.001 bit
 uart_115200_fast_plus2pct      rtl UA  PASS      16 events, time within 0.198 bit
 uart_115200_fast_plus2pct      rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
@@ -564,6 +570,66 @@ kline_5baud                    rtl KL  PASS      9 events, 5-baud start bit 191 
 kline_5baud                    rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
 kline_5baud_2                  rtl KL  PASS      12 events, 5-baud start bit 199 ticks, address 0xC5 (stop bit low)
 kline_5baud_2                  rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_uart_8n1                  rtl UA  PASS      6 events, time within 0.012 bit
+line_uart_8n1                  rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_uart_8n1                  wave 0  PASS      held, seam 95, sample times from E0
+line_uart_8n1                  wave 0 A PASS      0 of 1024 samples differ from the line
+line_uart_8n1                  wave 0 B PASS      0 of 1024 samples differ from the line
+line_uart_8n1                  wave 0 trigger PASS      sample 100 is 30 clocks after the rec reference (bound 3..130)
+line_uart_8e1_perr             rtl UA  PASS      5 events, time within 0.012 bit
+line_uart_8e1_perr             rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_uart_8e1_perr             wave 0  PASS      held, seam 104, sample times from E0
+line_uart_8e1_perr             wave 0 A PASS      0 of 1024 samples differ from the line
+line_uart_8e1_perr             wave 0 B PASS      0 of 1024 samples differ from the line
+line_uart_8e1_perr             wave 0 trigger PASS      sample 312 is 106 clocks after the err reference (bound -5..122)
+line_uart_ferr                 rtl UA  PASS      5 events, time within 0.012 bit
+line_uart_ferr                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_uart_ferr                 wave 0  PASS      held, seam 99, sample times from E0
+line_uart_ferr                 wave 0 A PASS      0 of 1024 samples differ from the line
+line_uart_ferr                 wave 0 B PASS      0 of 1024 samples differ from the line
+line_uart_ferr                 wave 0 trigger PASS      sample 300 is 100 clocks after the err reference (bound -5..122)
+line_uart_break                rtl UA  PASS      4 events, time within 0.011 bit
+line_uart_break                rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_uart_break                wave 0  PASS      held, seam 95, sample times from E0
+line_uart_break                wave 0 A PASS      0 of 1024 samples differ from the line
+line_uart_break                wave 0 B PASS      0 of 1024 samples differ from the line
+line_uart_break                wave 0 trigger PASS      sample 100 is 30 clocks after the rec reference (bound 3..130)
+line_lin_19200                 rtl UA  PASS      8 events, time within 0.002 bit
+line_lin_19200                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_lin_19200                 wave 0  PASS      held, seam 48, sample times from E0
+line_lin_19200                 wave 0 A PASS      0 of 1024 samples differ from the line
+line_lin_19200                 wave 0 B PASS      0 of 1024 samples differ from the line
+line_lin_19200                 wave 0 trigger PASS      sample 80 is 990 clocks after the rec reference (bound 3..1026)
+line_spi_mode0                 rtl SPI PASS      4 events, time within 1.000 clk
+line_spi_mode0                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_spi_mode0                 wave 0  PASS      held, seam 455, sample times from E0
+line_spi_mode0                 wave 0 A PASS      0 of 1024 samples differ from the line
+line_spi_mode0                 wave 0 B PASS      0 of 1024 samples differ from the line
+line_spi_mode0                 wave 0 trigger PASS      sample 136 is 3 clocks after the rec reference (bound 3..10)
+line_spi_mode3                 rtl SPI PASS      4 events, time within 0.500 clk
+line_spi_mode3                 rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_spi_mode3                 wave 0  PASS      held, seam 455, sample times from E0
+line_spi_mode3                 wave 0 A PASS      0 of 1024 samples differ from the line
+line_spi_mode3                 wave 0 B PASS      0 of 1024 samples differ from the line
+line_spi_mode3                 wave 0 trigger PASS      sample 136 is 3 clocks after the rec reference (bound 3..10)
+line_i2c_100k_write            rtl I2C PASS      5 events, time within 1.000 clk
+line_i2c_100k_write            rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_i2c_100k_write            wave 0  PASS      held, seam 12, sample times from E0
+line_i2c_100k_write            wave 0 A PASS      0 of 1024 samples differ from the line
+line_i2c_100k_write            wave 0 B PASS      0 of 1024 samples differ from the line
+line_i2c_100k_write            wave 0 trigger PASS      sample 108 is 104 clocks after the rec reference (bound 3..130)
+line_i2c_400k_read             rtl I2C PASS      6 events, time within 1.125 clk
+line_i2c_400k_read             rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_i2c_400k_read             wave 0  PASS      held, seam 101, sample times from E0
+line_i2c_400k_read             wave 0 A PASS      0 of 1024 samples differ from the line
+line_i2c_400k_read             wave 0 B PASS      0 of 1024 samples differ from the line
+line_i2c_400k_read             wave 0 trigger PASS      sample 108 is 8 clocks after the rec reference (bound 3..34)
+line_i2c_400k_stretch          rtl I2C PASS      4 events, time within 1.079 clk
+line_i2c_400k_stretch          rtl ident PASS      bus core (tag B3, no family bytes), depth 2^10 words (built for 2^10), check byte right
+line_i2c_400k_stretch          wave 0  PASS      held, seam 100, sample times from E0
+line_i2c_400k_stretch          wave 0 A PASS      0 of 1024 samples differ from the line
+line_i2c_400k_stretch          wave 0 B PASS      0 of 1024 samples differ from the line
+line_i2c_400k_stretch          wave 0 trigger PASS      sample 176 is 14 clocks after the rec reference (bound 3..34)
 BENCH PASS (0 failing)
 wave_can_sof_sh0               rtl CAN PASS      2 events, time within 0.000 clk
 wave_can_sof_sh0               rtl ident PASS      CAN core (tag C2, caps F0, caps2 03), depth 2^10 words (built for 2^10), check byte right
