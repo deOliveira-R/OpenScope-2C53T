@@ -5,8 +5,8 @@
 #   sh build.sh cells      check our simulation models of the vendor cells against the vendor's library
 #   sh build.sh lockstep   this core against core D4, pin for pin (a few minutes per seed)
 # Tools are taken from PATH unless YOSYS, NEXTPNR, GOWIN_PACK or IVERILOG say otherwise. FREQ = the target in MHz.
-# SEED = nextpnr's placement seed. The result varies a lot with it (clk 131.9..158.8 MHz over seeds 1..16, SCLK
-# 72.2..78.3 MHz); the default has the largest margin on the tighter of the two. A build that misses 125 / 62.5 MHz fails.
+# SEED = nextpnr's placement seed. The result varies a lot with it (clk 130.6..152.1 MHz over seeds 1..16, SCLK
+# 70.4..76.6 MHz); the default has the largest margin on the tighter of the two. A build that misses 125 / 62.5 MHz fails.
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
 if [ "$1" = sim ]; then
@@ -43,6 +43,10 @@ python3 -c "import re; t=re.sub(r'//[^\n]*','',open('pins.cst').read()); print('
 #   core D6:  -W 500: 12 of 16; -W 900, 1000, 1100: 15, 16, 15 of 16; -W 1000 -dff: 16 of 16, 693 LUT4 instead of 777;
 #             -W 1000 -dff -maxlut 4: 13 of 16, 584 LUT4.
 #   core D7 (trigger position):  -W 1000 -dff: 7 of 16, 1029 LUT4;  -W 1000 -dff -maxlut 4: 16 of 16, 685 LUT4.
+#   core D8 (roll extremes), -maxlut 4:  -W 1000 -dff: 16 of 16, 797 LUT4 (clk 130.6..152.1, SCLK 70.4..76.6 MHz);
+#             without -dff also 16 of 16, 821 LUT4 (clk 130.6..150.3, SCLK 72.4..80.3). A draft of D8 without the
+#             converter clock's changeover time (adc_front.sv, M50_SWITCH_CYCLES) made only 13 of 16 with -dff
+#             (16 without; -W 800..1200 and -maxlut 5 were no better): the margin is thin and moves with small changes.
 # Holds for this RTL; recheck when it changes.
 ABC9_WIRE_PS=1000
 ABC9_MAXLUT=4

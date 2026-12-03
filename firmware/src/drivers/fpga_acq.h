@@ -17,6 +17,7 @@
 #include "../dsp/rec_geom.h"
 #include "../dsp/core_ident.h"
 #include "../dsp/core_status.h"
+#include "../dsp/roll_live.h"
 
 #define FPGA_ADC_BUF_SIZE     1024   /* the record buffers' capacity, samples of one converter; a record's
                                       * own length is in its geometry (fpga_acq_record_geom) */
@@ -219,10 +220,14 @@ typedef struct {
     uint32_t reads;        /* op03 frames that pushed a point */
     uint32_t rejects;      /* op03 frames refused (SPI3 timeout inside) */
     uint32_t late;         /* ticks resynchronised after falling a period behind */
+    uint32_t opens;        /* op03 frames that only opened a step (dsp/roll_live.h: no point) */
+    uint32_t empty;        /* op03 frames whose step held no sample (in a reset: no point) */
     uint8_t  code;         /* reg-0x01 byte written by the last fpga_apply_roll() */
     uint8_t  step;         /* roll step in force */
+    bool     extremes;     /* the core gives each step's extremes (CAP_RPEAK) */
     uint32_t trig_hits;    /* roll-trigger crossings found (NORMAL/SINGLE) */
-    uint8_t  rx[5];        /* last op03 frame as received: [op, b1, CH1, b3, CH2] */
+    uint8_t  rx_len;       /* bytes in the last op03 frame: ROLL_LIVE_LEN or ROLL_LIVE_LEN_EXTREMES */
+    uint8_t  rx[ROLL_LIVE_LEN_EXTREMES];   /* the last op03 frame as received (dsp/roll_live.h) */
 } fpga_roll_stats_t;
 void    fpga_roll_stats_get(fpga_roll_stats_t *out);
 

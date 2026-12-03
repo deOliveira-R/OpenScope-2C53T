@@ -121,14 +121,15 @@ void cmd_fpga_core(const char *args)
                          fboot.core_ident[4], fboot.core_ident[5], fboot.core_ident[6], fboot.core_ident[7], fboot.core_ident[8]);
         return;
     }
-    usb_debug_printf("core: tag %02X  protocol %u  record %u samples  caps %02X:%s%s%s%s%s%s\r\n",
+    usb_debug_printf("core: tag %02X  protocol %u  record %u samples  caps %02X:%s%s%s%s%s%s%s\r\n",
                      (unsigned)id.tag, (unsigned)id.proto, 1u << id.depth_log2, (unsigned)id.caps,
                      core_ident_has(&id, FPGA_CORE_CAP_SEAM)    ? " seam"     : "",
                      core_ident_has(&id, FPGA_CORE_CAP_EDGE)    ? " edge"     : "",
                      core_ident_has(&id, FPGA_CORE_CAP_REAL50)  ? " real50"   : "",
                      core_ident_has(&id, FPGA_CORE_CAP_LOCKRST) ? " lock-rst" : "",
                      core_ident_has(&id, FPGA_CORE_CAP_FORCE)   ? " force"    : "",
-                     core_ident_has(&id, FPGA_CORE_CAP_TPOS)    ? " tpos"     : "");
+                     core_ident_has(&id, FPGA_CORE_CAP_TPOS)    ? " tpos"     : "",
+                     core_ident_has(&id, FPGA_CORE_CAP_RPEAK)   ? " rpeak"    : "");
     if (!fpga_acq_core_ok())
         usb_debug_printf("      NOT USABLE: this firmware needs caps %02X (seam edge real50 force); nothing is acquired\r\n",
                          (unsigned)CORE_IDENT_REQUIRED_CAPS);
@@ -823,9 +824,10 @@ static void fmt_roll_point(char *out, size_t n, uint8_t ch, uint8_t code)
 }
 
 /* Roll mode status: setting, step, reg 0x01, the point FIFO and read counts,
- * the last op03 frame exactly as received (so the live slots can be
- * checked), and the newest point of each channel against its expected 0 V
- * and the offset DAC last written. */
+ * whether the core gives each step's extremes, the last op03 frame exactly
+ * as received (so the live slots can be checked), and the newest point of
+ * each channel (its min and max) against its expected 0 V and the offset DAC
+ * last written. */
 static void roll_print_status(void)
 {
     const scope_state_t *ss = scope_state_get();
@@ -844,21 +846,32 @@ static void roll_print_status(void)
                      ov >= 0 ? "override 0x" : "stock 0x",
                      (unsigned)(ov >= 0 ? (unsigned)ov : scope_roll_stock_code(ss->roll_step)));
     const scope_roll_fifo_t *f = fpga_roll_fifo();
-    usb_debug_printf("fifo %u/%u points, %lu pushed; reads %lu rejects %lu late %lu\r\n",
+    usb_debug_printf("fifo %u/%u points, %lu pushed; reads %lu rejects %lu late %lu opens %lu empty %lu\r\n",
                      (unsigned)f->count, (unsigned)SCOPE_ROLL_POINTS,
                      (unsigned long)f->total, (unsigned long)st.reads,
-                     (unsigned long)st.rejects, (unsigned long)st.late);
-    usb_debug_printf("last op03 rx: %02X %02X [CH1 %02X] %02X [CH2 %02X]\r\n",
-                     st.rx[0], st.rx[1], st.rx[2], st.rx[3], st.rx[4]);
+                     (unsigned long)st.rejects, (unsigned long)st.late,
+                     (unsigned long)st.opens, (unsigned long)st.empty);
+    usb_debug_printf("extremes: core %s, fifo points %s\r\n",
+                     st.extremes ? "yes (CAP_RPEAK: min/max of each step)" : "no (one instant per point)",
+                     f->extremes ? "min/max" : "instants");
+    /* The frame as received: 80, -, A now, -, B now, then from a core with
+     * the extremes min A, max A, min B, max B (dsp/roll_live.h). */
+    usb_debug_printf("last op03 rx (%u bytes):", (unsigned)st.rx_len);
+    for (unsigned i = 0; i < st.rx_len && i < ROLL_LIVE_LEN_EXTREMES; i++)
+        usb_debug_printf(" %02X", (unsigned)st.rx[i]);
+    usb_debug_printf("\r\n");
     usb_debug_printf("trigger: mode %u (0 AUTO 1 NORM 2 SINGLE), roll hits %lu, run %u\r\n",
                      (unsigned)ss->trigger.mode, (unsigned long)st.trig_hits,
                      (unsigned)ss->running);
-    uint8_t c1, c2;
-    if (scope_roll_fifo_get(f, 0u, 0u, &c1) && scope_roll_fifo_get(f, 1u, 0u, &c2)) {
-        char a[40], b[40];
-        fmt_roll_point(a, sizeof(a), 1u, c1);
-        fmt_roll_point(b, sizeof(b), 2u, c2);
-        usb_debug_printf("newest: CH1 %s  CH2 %s\r\n", a, b);
+    scope_roll_span_t p1, p2;
+    if (scope_roll_fifo_get(f, 0u, 0u, &p1) && scope_roll_fifo_get(f, 1u, 0u, &p2)) {
+        for (uint8_t ch = 1u; ch <= 2u; ch++) {
+            const scope_roll_span_t p = (ch == 1u) ? p1 : p2;
+            char a[40], b[40];
+            fmt_roll_point(a, sizeof(a), ch, p.lo.v);
+            fmt_roll_point(b, sizeof(b), ch, p.hi.v);
+            usb_debug_printf("newest CH%u: min %s  max %s\r\n", (unsigned)ch, a, b);
+        }
         /* Where each channel's 0 V is expected and what the offset DAC was
          * last told: the zero in the lines above is the cal-page formula
          * (100 + pos), so a channel whose DAC was never written (or written
@@ -869,12 +882,12 @@ static void roll_print_status(void)
             uint8_t bk = 0, rg = 0;
             uint16_t dc = 0;
             const bool w = scope_vpos_last(ch, &bk, &rg, &dc);
-            const uint8_t c = (ch == 1u) ? c1 : c2;
-            usb_debug_printf("CH%u: en %u pos %d range %u zero %u, newest %u = %+d cnt; "
+            const scope_roll_span_t p = (ch == 1u) ? p1 : p2;
+            usb_debug_printf("CH%u: en %u pos %d range %u zero %u, newest %u..%u = %+d..%+d cnt; "
                              "dac %s",
                              (unsigned)ch, (unsigned)cs->enabled, (int)cs->position,
-                             (unsigned)cs->vdiv_idx, (unsigned)z, (unsigned)c,
-                             (int)c - (int)z, w ? "" : "never written\r\n");
+                             (unsigned)cs->vdiv_idx, (unsigned)z, (unsigned)p.lo.v, (unsigned)p.hi.v,
+                             (int)p.lo.v - (int)z, (int)p.hi.v - (int)z, w ? "" : "never written\r\n");
             if (w)
                 usb_debug_printf("bank %u range %u code %u\r\n", (unsigned)bk,
                                  (unsigned)rg, (unsigned)dc);

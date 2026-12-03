@@ -38,10 +38,14 @@ module lockstep;
       if (errs_s <= 10) $display("NETLIST MISMATCH at %0t ps: source %b, netlist %b", $time, vn, vs);
     end
   end
+  // After the last SCLK edge of an op 03 frame that stops at byte LIVE_BYTE_B, MISO already shows the first bit of
+  // byte 5, new since D8 (CAP_RPEAK; D4 sends 00 there). No reader samples it: it is left out until chip select rises.
+  reg live_tail = 1'b0;
+  wire [3:0] cmp_mask = live_tail ? 4'b0111 : 4'b1111;
   always @(vo or vn) begin
     #0.002;
     checks = checks + 1;
-    if (aligned && !fmode && vo !== vn) begin
+    if (aligned && !fmode && (vo & cmp_mask) !== (vn & cmp_mask)) begin
       errs = errs + 1;
       if (errs <= 10) $display("MISMATCH at %0t ps: old {miso,ckA,ckB,rdy} = %b, new = %b", $time, vo, vn);
     end
@@ -79,13 +83,15 @@ module lockstep;
           o = (t == 0) ? fop : (t == 1 ? fval : 8'hFF);
           for (j = 7; j >= 0; j = j - 1) begin
             if (nb == cut) disable bits;
-            sclk = 0; mosi = o[j]; #(h); sclk = 1; rx[j] = miso_o; rxn[j] = miso_n; #(h); nb = nb + 1;
+            sclk = 0; mosi = o[j]; #(h);
+            if (fop == core_pkg::OP_LIVE && nb + 1 == 8 * (core_pkg::LIVE_BYTE_B + 1)) live_tail = 1'b1;   // see cmp_mask
+            sclk = 1; rx[j] = miso_o; rxn[j] = miso_n; #(h); nb = nb + 1;
           end
           if (t == 1) begin hb1 = rx; hb1n = rxn; end
           if (($urandom(seed) % 3) == 0) #(($urandom(seed) % 60) * 1.0);    // the MCU's gaps between bytes
         end
       end
-      sclk = 1; #(2 + ($urandom(seed) % 30)); cs = 1;
+      sclk = 1; #(2 + ($urandom(seed) % 30)); cs = 1; live_tail = 1'b0;
       #(20 + ($urandom(seed) % 400));
     end
   endtask
@@ -130,12 +136,18 @@ module lockstep;
       end else if (kind < 53) frame(8'h06, $urandom(seed), 1, per, -1);
       else if (kind < 63) begin val = $urandom(seed); if (($urandom(seed) % 2) == 0) val[3:2] = 0; frame(8'h07, val, 1, per, -1); end
       else if (kind < 73) frame(8'h08, (($urandom(seed) % 3) == 0) ? $urandom(seed) : 8'h60 + ($urandom(seed) % 64), 1, per, -1);
-      else if (kind < 78) frame(8'h03, 8'hFF, 4, per, -1);
+      // op 03 to byte 4 (bytes 5-8 are new since D8); in +force runs, where D4 is not compared, to its last byte
+      else if (kind < 78) frame(8'h03, 8'hFF, fmode ? core_pkg::LIVE_I_MAX_B : core_pkg::LIVE_BYTE_B, per, -1);
       // E0 up to byte 15 only: bytes 16-17 read back the trigger position (new since D4, where byte 15 repeated)
       else if (kind < 84) frame(8'hE0, 8'hFF, core_pkg::DBG_I_NLOST, per, -1);
       else if (kind < 88) begin val = $urandom(seed); val[2:0] = val[2:0] % 5; val[6:4] = val[6:4] % 5; frame(8'hE1, val, 1, per, -1); end
       else if (kind < 92) frame(8'h02, $urandom(seed), 1, per, -1);
-      else if (kind < 96) begin op = $urandom(seed); if (op == 8'hE2 || op == 8'h09 || op == 8'h0A) op = 8'hE3; frame(op, $urandom(seed), $urandom(seed) % 8, per, -1); end   // any opcode but E2, 09 and 0A (new since D4)
+      else if (kind < 96) begin                                            // any opcode but E2, 09 and 0A (new since D4)
+        op = $urandom(seed); if (op == 8'hE2 || op == 8'h09 || op == 8'h0A) op = 8'hE3;
+        val = $urandom(seed); len = $urandom(seed) % 8;
+        if (op == core_pkg::OP_LIVE && len > core_pkg::LIVE_BYTE_B) len = core_pkg::LIVE_BYTE_B;   // op 03 bytes 5-8 are new since D8
+        frame(op, val, len, per, -1);
+      end
       else begin                                                           // a frame cut short at any bit
         r = $urandom(seed) % 6; op = (r == 0) ? 8'h04 : (r == 1) ? 8'h05 : (r == 2) ? 8'h01 : (r == 3) ? 8'h08 : (r == 4) ? 8'h07 : 8'hE0;
         frame(op, $urandom(seed), 6, per, $urandom(seed) % 40);

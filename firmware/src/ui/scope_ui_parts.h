@@ -26,6 +26,7 @@
 #include "scope_geom.h"
 #include "yt_vmap.h"
 #include "plot_pane.h"
+#include "plot_elements.h"   /* plot_trace_col_t: what persistence takes of a column */
 #include "label_place.h"
 #include "math_channel.h"
 #include "paused_view.h"
@@ -64,10 +65,6 @@
 
 #define SCOPE_DIV_PX    PLOT_PANE_DIV_PX(SCOPE_H)  /* the full plot's graticule division: 26 rows */
 
-/* A trace is this many rows thick: the sample's row and the rows under it
- * (Y-T, roll and the demo picture). */
-#define SCOPE_TRACE_ROWS 2
-
 /* The graticule's centre line: the 4th of the lines ruled every SCOPE_DIV_PX
  * rows from SCOPE_TOP. True scale puts 0 V (position 0) on it. */
 #define SCOPE_GRID_MID_Y (SCOPE_TOP + 4 * SCOPE_DIV_PX)
@@ -93,8 +90,11 @@
 #define POPUP_Y         ((LCD_HEIGHT - POPUP_H) / 2)
 
 /* The Y-T window, [channel][column]: the record code each of the 301 plot
- * columns shows this frame (view_build fills it). */
-#define yt_cols (ui_draw_scratch.yt)
+ * columns shows this frame (view_build fills it). From the roll source, the
+ * lowest code of each column's point; yt_cols_hi holds the highest (roll
+ * only: a record's column is one sample, drawn from yt_cols alone). */
+#define yt_cols    (ui_draw_scratch.win.lo)
+#define yt_cols_hi (ui_draw_scratch.win.hi)
 
 /* One channel's vertical transform, true scale or autofit (yt_vmap.h). */
 typedef yt_vmap_t autofit_t;
@@ -208,7 +208,10 @@ typedef enum {
 /* Display-task scratch for draw paths that never run at the same time. */
 typedef union {
     uint16_t          waterfall[SHMEM_FFT_WATERFALL_COLS];
-    uint8_t           yt[2][SCOPE_GEOM_COLS];
+    struct {
+        uint8_t       lo[2][SCOPE_GEOM_COLS];
+        uint8_t       hi[2][SCOPE_GEOM_COLS];
+    } win;                                      /* yt_cols, yt_cols_hi */
 } ui_draw_scratch_t;
 /* The one instance of that scratch. */
 extern ui_draw_scratch_t ui_draw_scratch;
@@ -332,9 +335,10 @@ uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
 /* Place the window and fill yt_cols and g_span for both channels. */
 void view_build(const scope_state_t *ss, const volatile uint8_t *b1,
                        const volatile uint8_t *b2);
-/* The roll FIFO as the window: fill yt_cols and g_span, no placement.
- * Returns the points shown. */
-uint16_t view_build_roll(void);
+/* The roll FIFO as the window: fill yt_cols (each point's low), yt_cols_hi
+ * (its high) and g_span, no placement. Returns the points shown; *extremes:
+ * they are each step's extremes, not one instant each (scope_roll.h). */
+uint16_t view_build_roll(bool *extremes);
 
 /* scope_yt.c */
 /* Draw the Y-T plot into pane p through its canvas: every column (all) or
@@ -381,17 +385,20 @@ void mask_overlay_off(void);
 bool mask_px_fail(int8_t ch, int x);
 /* Mask strip colour of column x, or 0; *dotted for every other pixel. */
 uint16_t mask_strip_color(int x, const theme_t *th, bool *dotted);
-/* Add trace rows prev_y..y (screen rows of pane p) at column x to the
- * persistence buffer. */
-void persist_note(const plot_pane_t *p, uint16_t x, int16_t prev_y, int16_t y);
+/* Add the rows of trace column t (screen rows of pane p: its span y..y2 and
+ * the join from `from`) at column x to the persistence buffer. */
+void persist_note(const plot_pane_t *p, uint16_t x, const plot_trace_col_t *t);
 /* Clear persistence on a geometry change (pane p's among it), then fade it
  * by wall time. */
 void persist_frame_decay(const plot_pane_t *p);
 /* A ghost's base colour at screen row y. */
 uint16_t persist_base(const scope_state_t *ss, const theme_t *th, bool lower);
 /* Prepare this frame's math trace in pane p: inputs, scale, label, cursor
- * scale. live: data is drawn this frame (yt_cols is its window). */
-void math_prepare(const scope_state_t *ss, const plot_pane_t *p, bool live, math_frame_t *mf);
+ * scale. live: data is drawn this frame (yt_cols is its window). spans: its
+ * columns are roll points' extremes, which math does not combine (a sum of
+ * two channels' extremes is a bound, not a waveform): the label says "Peak"
+ * and no trace is drawn. */
+void math_prepare(const scope_state_t *ss, const plot_pane_t *p, bool live, bool spans, math_frame_t *mf);
 /* Row of the math trace at column x. */
 int16_t math_row(const math_frame_t *mf, uint16_t x);
 

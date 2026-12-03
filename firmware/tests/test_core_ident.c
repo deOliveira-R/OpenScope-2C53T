@@ -8,13 +8,21 @@ static int fails;
 
 int main(void)
 {
-    /* what core D7 sends: D6 and the trigger position (op 0A, CAP_TPOS); the
-     * check byte is the XOR of bytes 2..7 (fpga/core/rtl/cmd.sv, ID_CHECK) */
+    /* what core D8 sends: D7 and the roll extremes of op 03 (CAP_RPEAK; bit 6
+     * stays free for peak-detect records); the check byte is the XOR of bytes
+     * 2..7 (fpga/core/rtl/cmd.sv, ID_CHECK) */
+    const uint8_t d8[CORE_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD8, 0xBF, 0x0A, 0x70 };
+    core_ident_t id = core_ident_parse(d8);
+    CHECK(id.valid && id.proto == 1 && id.tag == 0xD8 && id.caps == 0xBF && id.depth_log2 == 10);
+    CHECK(core_ident_has(&id, FPGA_CORE_CAP_TPOS) && core_ident_has(&id, FPGA_CORE_CAP_RPEAK));
+    CHECK(d8[5] == FPGA_CORE_TAG && d8[6] == FPGA_CORE_CAPS && d8[7] == FPGA_CORE_ADDR_W);
+    /* what core D7 sends: D6 and the trigger position (op 0A, CAP_TPOS); still
+     * usable (a D7 kept in the core store), its op 03 without the extremes */
     const uint8_t d7[CORE_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD7, 0x3F, 0x0A, 0xFF };
-    core_ident_t id = core_ident_parse(d7);
+    id = core_ident_parse(d7);
     CHECK(id.valid && id.proto == 1 && id.tag == 0xD7 && id.caps == 0x3F && id.depth_log2 == 10);
     CHECK(core_ident_has(&id, FPGA_CORE_CAP_FORCE) && core_ident_has(&id, FPGA_CORE_CAP_TPOS));
-    CHECK(d7[5] == FPGA_CORE_TAG && d7[6] == FPGA_CORE_CAPS && d7[7] == FPGA_CORE_ADDR_W);
+    CHECK(!core_ident_has(&id, FPGA_CORE_CAP_RPEAK));
     /* what core D6 sends (fpga/core/tb/tb.sv printed the same bytes): the same
      * protocol without op 0A; still usable (a D6 kept in the core store), with
      * the crossing where the package's reset P puts it */
@@ -55,7 +63,9 @@ int main(void)
 
     /* capabilities are acted on only for a design we loaded that identified itself */
     /* usable: loaded by us, a valid identity, every required capability */
-    CHECK(core_ident_usable(true, d7));
+    CHECK(core_ident_usable(true, d8));
+    CHECK(core_ident_usable(true, d7));                      /* the roll extremes are not required */
+    CHECK((CORE_IDENT_REQUIRED_CAPS & FPGA_CORE_CAP_RPEAK) == 0u);
     CHECK(core_ident_usable(true, d6));                      /* op 0A is not required */
     CHECK((CORE_IDENT_REQUIRED_CAPS & FPGA_CORE_CAP_TPOS) == 0u);
     CHECK(!core_ident_usable(false, d6));                    /* a design that stayed, or one we did not load */

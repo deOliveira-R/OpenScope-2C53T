@@ -494,14 +494,14 @@ uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
 _Static_assert(SCOPE_ROLL_POINTS == SCOPE_GEOM_COLS, "one roll point per plot column");
 
 /* The roll source (scope_roll.h): the FIFO the acquisition task is filling,
- * laid out in yt_cols as the time view shows it, newest at the right edge.
- * g_span is the columns that hold a point; g_place has no placement (no
- * trigger column, nothing anchored: the mask overlay stays off). Returns the
- * points shown. */
-uint16_t view_build_roll(void)
+ * laid out in yt_cols (lows) and yt_cols_hi (highs) as the time view shows
+ * it, newest at the right edge. g_span is the columns that hold a point;
+ * g_place has no placement (no trigger column, nothing anchored: the mask
+ * overlay stays off). Returns the points shown; *extremes their kind. */
+uint16_t view_build_roll(bool *extremes)
 {
     uint16_t n = 0u;
-    (void)scope_roll_fifo_columns(fpga_roll_fifo(), yt_cols, &n, NULL);
+    (void)scope_roll_fifo_columns(fpga_roll_fifo(), yt_cols, yt_cols_hi, &n, NULL, extremes);
     g_span.first = (uint16_t)(SCOPE_GEOM_COLS - n);
     g_span.end   = SCOPE_GEOM_COLS;
     g_place = (scope_placement_t){ .trig_x = -1, .anchor = VIEW_ANCHOR_NONE };

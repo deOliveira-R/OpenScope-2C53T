@@ -99,7 +99,7 @@ int main(void)
     t.stable_since = 4001u;                          /* back to the case below */
 
     /* slow timebase: the window grows with the record */
-    CHECK(ACQ_REC_SAMPLES == 1024u);                 /* the core's record (D7) */
+    CHECK(ACQ_REC_SAMPLES == 1024u);                 /* the core's record (D7, D8) */
     CHECK(acq_cfg_fill_ms(2500.0f, ACQ_REC_SAMPLES) == 410u);   /* 409.6 ms */
     CHECK(acq_cfg_fill_ms(0.0f, ACQ_REC_SAMPLES) == 1000u);
     /* the window follows the record's length, not a fixed 1024: 4096 samples

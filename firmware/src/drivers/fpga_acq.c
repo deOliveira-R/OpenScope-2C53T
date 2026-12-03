@@ -240,6 +240,22 @@ static acq_tpos_need_t   acq_tpos_need_last;
 
 static acq_tpos_rest_t   s_tpos_rest;   /* the task's: trig.x at rest (dsp/acq_tpos.h) */
 
+/* Roll's op 03 (dsp/roll_live.h). acq_core_rpeak: the loaded core gives the
+ * lowest and the highest sample of each converter since the op 03 before
+ * (CAP_RPEAK); one without (a D7 kept in the core store) gives one instant
+ * and is read with the 5-byte frame. roll_tick_armed: the roll reader's
+ * pacing runs; cleared whenever it must start again (roll entered or its
+ * step changed, a core loaded, STOP), and then the first op 03 only opens a
+ * step (fpga_roll_service). roll_stepped: the last op 03 opened the next
+ * one's step one period before it (roll_live_take). Written outside the
+ * task only while the task is off the bus (parked, or a load with the bus
+ * released). */
+static volatile bool     acq_core_rpeak = false;
+
+static bool              roll_tick_armed = false;
+
+static bool              roll_stepped = false;
+
 static volatile uint32_t acq_tpos_looks;   /* times the task worked out the wanted P: the shell waits for one */
 
 static volatile uint32_t acq_tpos_writes;  /* op 0A frames sent: a held key should add one */
@@ -252,7 +268,9 @@ void acq_core_ok_set(bool ok)
     const core_ident_t id = fpga_core_ident();
     acq_core_ok = ok;
     acq_core_tpos = ok && core_ident_has(&id, FPGA_CORE_CAP_TPOS);
+    acq_core_rpeak = ok && core_ident_has(&id, FPGA_CORE_CAP_RPEAK);
     acq_tpos = ACQ_TPOS_RESET;
+    roll_tick_armed = false;          /* the new core's first op 03 interval began at its start */
 }
 
 /* Register writes asked for while no usable core was loaded (not sent). */
@@ -869,6 +887,7 @@ bool fpga_apply_roll(void)
     acq_roll_stats.code = code;
     acq_roll_stats.step = step;
     scope_roll_fifo_reset(&acq_roll_fifo);
+    roll_tick_armed = false;      /* the next point's step starts now (fpga_roll_service) */
     acq_roll_on = on;
     /* The calibration bank follows the code (>= 5: bank 0), so a roll code
      * keeps the offset references of the slow Y-T codes. */
@@ -897,10 +916,14 @@ void fpga_roll_stats_get(fpga_roll_stats_t *out)
     out->reads   = acq_roll_stats.reads;
     out->rejects = acq_roll_stats.rejects;
     out->late    = acq_roll_stats.late;
+    out->opens   = acq_roll_stats.opens;
+    out->empty   = acq_roll_stats.empty;
     out->code    = acq_roll_stats.code;
     out->step    = acq_roll_stats.step;
+    out->extremes = acq_core_rpeak;
     out->trig_hits = acq_roll_stats.trig_hits;
-    for (unsigned i = 0; i < 5u; i++)
+    out->rx_len  = acq_roll_stats.rx_len;
+    for (unsigned i = 0; i < ROLL_LIVE_LEN_EXTREMES; i++)
         out->rx[i] = acq_roll_stats.rx[i];
     taskEXIT_CRITICAL();
 }
@@ -970,19 +993,27 @@ static void fpga_acq_read_channel(uint8_t opcode, volatile uint8_t *buf)
 }
 
 /* ─── Roll point reader ──────────────────────────────────────────────
- * One op 03 frame per point: reply byte 2 is converter A now, byte 4 is B
- * (fpga_core_regs.h). Paced from the RTOS tick at the roll step's period
- * (scope_roll.h; every stock period is a whole number of ms). All five reply
- * bytes are kept for the shell.
+ * One op 03 frame per point (dsp/roll_live.h): from a core with CAP_RPEAK
+ * the lowest and the highest sample of each converter over the step since
+ * the op 03 before, read to byte 8; from one without, converter A and B now,
+ * read to byte 4, a point with lo = hi. Paced from the RTOS tick at the roll
+ * step's period (scope_roll.h; every stock period is a whole number of ms).
+ * The frame's bytes are kept for the shell.
+ *
+ * Every drawn point stands for one step (dsp/roll_live.h, roll_live_take).
+ * When the pacing (re)starts (roll_tick_armed false: roll entered, its step
+ * changed, a core loaded, STOP) or after a refused frame, the interval since
+ * the last op 03 is of any length, so with extremes the next op 03 only
+ * opens a step and the next point comes one period later. A tick that falls more than a period behind (a
+ * park) resynchronises instead of bursting points that were never sampled
+ * on time; with extremes that one point covers the whole gap, which is what
+ * the signal did in it. An interval with no sample (wholly in a reset: the
+ * PLL lost lock) is no point; the next one is a step again.
  *
  * Returns to the task loop at least every 10 ms, so the park point still
  * acks within fpga_acq_pause()'s budget at 800 ms per point. STOP
- * (ss->running false) reads nothing and freezes the FIFO. A tick that falls
- * more than a period behind (a park, a STOP) resynchronises instead of
- * bursting points that were never sampled on time. */
+ * (ss->running false) reads nothing and freezes the FIFO. */
 static uint32_t roll_next_tick;
-
-static bool     roll_tick_armed = false;
 
 static void fpga_roll_service(void)
 {
@@ -997,6 +1028,7 @@ static void fpga_roll_service(void)
     if (!roll_tick_armed) {
         roll_next_tick = now;
         roll_tick_armed = true;
+        roll_stepped = false;
     }
     int32_t wait = (int32_t)(roll_next_tick - now);
     if (wait > 0) {
@@ -1012,26 +1044,44 @@ static void fpga_roll_service(void)
     if (acq_read_br != 0xFF)
         spi3_set_br(acq_read_br);
     uint16_t hw_to_before = acq.spi3_hw_timeouts;
-    uint8_t rx[5];
+    const bool extremes = acq_core_rpeak;
+    const unsigned len = extremes ? ROLL_LIVE_LEN_EXTREMES : ROLL_LIVE_LEN;
+    uint8_t rx[ROLL_LIVE_LEN_EXTREMES] = { 0 };
     SPI3_CS_ASSERT();
     rx[0] = spi3_xfer(FPGA_CORE_OP_LIVE);
-    for (unsigned i = 1; i < 5u; i++)
+    for (unsigned i = 1; i < len; i++)
         rx[i] = spi3_xfer(0xFF);
     SPI3_CS_DEASSERT();
-    for (unsigned i = 0; i < 5u; i++)
+    for (unsigned i = 0; i < ROLL_LIVE_LEN_EXTREMES; i++)
         acq_roll_stats.rx[i] = rx[i];
+    acq_roll_stats.rx_len = (uint8_t)len;
 
-    if (acq.spi3_hw_timeouts != hw_to_before) {
-        acq_roll_stats.rejects++;        /* a fabricated 0xFF is not a point */
+    /* A fabricated 0xFF is not a point; whether that frame ended a step
+     * is not known, so with extremes the next one only opens one. */
+    roll_live_t pt;
+    switch (roll_live_take(rx, extremes, acq.spi3_hw_timeouts != hw_to_before, &roll_stepped, &pt)) {
+    case ROLL_LIVE_REFUSED:
+        acq_roll_stats.rejects++;
         acq.spi3_total_timeouts++;
         return;
+    case ROLL_LIVE_OPENS:
+        acq_roll_stats.opens++;
+        return;
+    case ROLL_LIVE_EMPTY:
+        acq_roll_stats.empty++;
+        return;
+    case ROLL_LIVE_POINT:
+        break;
     }
     /* Record codes, the Y-T read's domain (raw + FPGA_ADC_OFFSET); the unit's
      * amplitude correction g = (m-28)/150 is applied in volts, exactly where
-     * the Y-T trace gets it (scope_roll.h). */
+     * the Y-T trace gets it (scope_roll.h). The transform keeps lo <= hi. */
     scope_roll_fifo_push(&acq_roll_fifo,
-                         scope_roll_record_code((adc_raw_t){ rx[2] }),
-                         scope_roll_record_code((adc_raw_t){ rx[4] }));
+                         scope_roll_span(scope_roll_record_code((adc_raw_t){ pt.lo[0] }),
+                                         scope_roll_record_code((adc_raw_t){ pt.hi[0] })),
+                         scope_roll_span(scope_roll_record_code((adc_raw_t){ pt.lo[1] }),
+                                         scope_roll_record_code((adc_raw_t){ pt.hi[1] })),
+                         extremes);
     acq_roll_stats.reads++;
     acq.spi3_ok_count++;                /* the display's new-data signal */
 

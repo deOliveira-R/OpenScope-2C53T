@@ -16,6 +16,12 @@
 // 50 MS/s. A converter's outputs change once per 20 ns and the capture register sees that as 2 or 3 equal
 // values in a row. Each converter has its own two cycles of the five in which its value is taken (t50a, t50b
 // choose them). The pair is complete when A's value has been taken (new_a); B's was taken one cycle before.
+//
+// Every sample. va (vb) says that cha_q (chb_q) holds a value of that converter not offered before: in every
+// cycle at 125 MHz, and at 50 MS/s in the cycle after the converter's own sample cycle (the cycle of new_a, and
+// the one in which chb_q has just taken B's value). The roll extremes (live_peak.sv) count exactly these.
+// While the converter clocks change over (m50 changed less than M50_SWITCH_CYCLES cycles ago) the input registers
+// may still hold an output of the old clock in mid-change: va and vb stay low then, no sample counts.
 `default_nettype none
 module adc_front (
   input  wire        clk,
@@ -33,7 +39,9 @@ module adc_front (
   output logic [7:0] chb_q,
   output logic [7:0] cha_s,        // the same pair one cycle later, as the memory stores it
   output logic [7:0] chb_s,
-  output logic       new_a         // 50 MS/s: this cycle holds a new sample of A
+  output logic       new_a,        // 50 MS/s: this cycle holds a new sample of A
+  output logic       va,           // cha_q holds a sample of A not offered before (any timebase)
+  output logic       vb            // chb_q holds a sample of B not offered before
 );
   // ---- data in
   wire [7:0] raw_a, raw_b;
@@ -62,7 +70,9 @@ module adc_front (
   logic [7:0] pa = 8'h80, pb = 8'h80;
   logic [2:0] t50a2 = 3'd0, t50b2 = 3'd0;              // each converter's second sample cycle
   logic       new_b = 1'b0;
-  initial begin cha_q = 8'h80; chb_q = 8'h80; cha_s = 8'h80; chb_s = 8'h80; new_a = 1'b0; end
+  logic [core_pkg::M50_SWITCH_CYCLES-1:0] m50_h = '0;   // m50 in the cycles before this one
+  wire        m50_steady = (m50_h == {core_pkg::M50_SWITCH_CYCLES{m50}});
+  initial begin cha_q = 8'h80; chb_q = 8'h80; cha_s = 8'h80; chb_s = 8'h80; new_a = 1'b0; va = 1'b0; vb = 1'b0; end
   always_ff @(posedge clk) begin
     pa <= raw_a; pb <= raw_b;
     cha_q <= pa; if (!m50 || new_b) chb_q <= pb;
@@ -71,6 +81,9 @@ module adc_front (
     t50b2 <= (t50b >= 3'd3) ? t50b - 3'd3 : t50b + 3'd2;
     new_a <= (ph == t50a) || (ph == t50a2);
     new_b <= (ph == t50b) || (ph == t50b2);
+    m50_h <= {m50_h[core_pkg::M50_SWITCH_CYCLES-2:0], m50};
+    va    <= m50_steady && (!m50 || (ph == t50a) || (ph == t50a2));   // with cha_q: !m50 or new_a
+    vb    <= m50_steady && (!m50 || new_b);                           // with chb_q: it has just been loaded
   end
 endmodule
 `default_nettype wire

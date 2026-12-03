@@ -60,6 +60,12 @@
  *  - The grid is stock's C5 geometry (scope_geom.h): 25 px per division
  *    over a 301-column window, so one point per column, 25 points per
  *    division, and the whole 301-point FIFO is on the glass.
+ *  - A point is the lowest and the highest sample of the whole step it
+ *    stands for, per channel, not one instant (NEXT §185: one instant every
+ *    4 ms of a 1 kHz square drew a false 1 Hz square). Our core keeps both
+ *    from every converter sample between two op 03 reads (CAP_RPEAK, core
+ *    D8). A core without them (a D7 kept in the core store) gives one
+ *    instant per point, stored as lo = hi.
  */
 
 #ifndef SCOPE_ROLL_H
@@ -103,31 +109,54 @@ uint8_t scope_roll_stock_code(uint8_t step);
 
 /* ── FIFO ───────────────────────────────────────────────────────────── */
 
+/* One channel of one point: the lowest and the highest record code of the
+ * step it stands for, lo <= hi; lo = hi when the point is one instant. */
 typedef struct {
-    uint8_t           pt[2][SCOPE_ROLL_POINTS];  /* [ch][ring slot], record codes */
+    rec_code_t lo, hi;
+} scope_roll_span_t;
+
+static inline scope_roll_span_t scope_roll_span(rec_code_t lo, rec_code_t hi)
+{
+    return (scope_roll_span_t){ lo, hi };
+}
+
+/* The two halves of a point are kept apart ([ch][slot] each) so the window
+ * gets them as two column arrays, the layout every column consumer reads. */
+typedef struct {
+    uint8_t           lo[2][SCOPE_ROLL_POINTS];  /* [ch][ring slot], record codes */
+    uint8_t           hi[2][SCOPE_ROLL_POINTS];
     uint16_t          head;    /* next slot to write */
     uint16_t          count;   /* valid points, saturates at SCOPE_ROLL_POINTS */
     uint32_t          total;   /* points ever pushed since the last reset */
+    bool              extremes; /* the points are each step's extremes (CAP_RPEAK), not
+                                 * one instant each; the FIFO holds one kind at a time */
     volatile uint32_t seq;     /* odd while a writer is inside push/reset */
 } scope_roll_fifo_t;
 
 void scope_roll_fifo_reset(scope_roll_fifo_t *f);
-void scope_roll_fifo_push(scope_roll_fifo_t *f, rec_code_t ch1, rec_code_t ch2);
+
+/* Push one point. extremes: what kind of point it is; a point of the other
+ * kind than those held empties the FIFO first (a core loaded in roll), so
+ * one trace never mixes instants and extremes. */
+void scope_roll_fifo_push(scope_roll_fifo_t *f, scope_roll_span_t ch1, scope_roll_span_t ch2,
+                          bool extremes);
 
 /* Point `age` of channel `ch` (0/1): age 0 = newest. False when age >= count. */
 bool scope_roll_fifo_get(const scope_roll_fifo_t *f, uint8_t ch, uint16_t age,
-                         uint8_t *out);
+                         scope_roll_span_t *out);
 
 /* Lay out a FIFO another task is writing as the columns of the 301-column
- * window, both channels: column x gets the point of age
- * scope_roll_age_at_column(x, SCOPE_ROLL_POINTS), so the newest is at the
- * right and the columns from SCOPE_ROLL_POINTS - n on hold the n points
- * shown, oldest first (the order the measurements want). The columns left of
- * them are not written. *n_out: the points laid out; *total_out: the points
- * ever pushed. Retries while a push is in flight; true when the copy is
+ * window, both channels, lows into lo and highs into hi: column x gets the
+ * point of age scope_roll_age_at_column(x, SCOPE_ROLL_POINTS), so the newest
+ * is at the right and the columns from SCOPE_ROLL_POINTS - n on hold the n
+ * points shown, oldest first (the order the measurements want). The columns
+ * left of them are not written. *n_out: the points laid out; *total_out: the
+ * points ever pushed; *extremes_out: their kind (the FIFO's flag). Any of the
+ * three may be NULL. Retries while a push is in flight; true when the copy is
  * consistent (it always is with no writer). */
-bool scope_roll_fifo_columns(const scope_roll_fifo_t *src, uint8_t cols[2][SCOPE_ROLL_POINTS],
-                             uint16_t *n_out, uint32_t *total_out);
+bool scope_roll_fifo_columns(const scope_roll_fifo_t *src, uint8_t lo[2][SCOPE_ROLL_POINTS],
+                             uint8_t hi[2][SCOPE_ROLL_POINTS], uint16_t *n_out, uint32_t *total_out,
+                             bool *extremes_out);
 
 /* Record code to store for one op03 byte: rec_from_raw() (units.h), raw -
  * ADC_REC_OFFSET clamped to 0..REC_CODE_MAX — the same transform the Y-T read
@@ -143,13 +172,20 @@ rec_code_t scope_roll_record_code(adc_raw_t raw);
  * FIFO, oldest-first indices 149 and 150 (+ the trigger column ms[0x1A]), of
  * the source channel ms[0x16] against the level, with stock's edge ms[0x18]:
  * 0 rising (a <= level < b), 1 falling (a >= level > b), 2 either. A hit
- * leaves the crossing at the centre of the 301 points, 150 of them after it. */
+ * leaves the crossing at the centre of the 301 points, 150 of them after it.
+ *
+ * Ours compares the extremes: rising when the older point's low is at or
+ * below the level and the newer one's high is above it (some sample of the
+ * older step at or below it, a later one of the newer step above it, so the
+ * signal rose through it between them), falling the mirror. With lo = hi
+ * that is stock's rule exactly. With extremes a crossing that comes and goes
+ * inside one step (a pulse shorter than a point) is no longer missed. */
 #define SCOPE_ROLL_TRIG_IDX     149u
 enum { SCOPE_ROLL_EDGE_RISING = 0, SCOPE_ROLL_EDGE_FALLING = 1, SCOPE_ROLL_EDGE_BOTH = 2 };
 
 /* True when the pair at SCOPE_ROLL_TRIG_IDX + col_shift of channel `ch` (0/1)
- * crosses `level` (record code) in `edge`. False while the FIFO is not full
- * or the pair falls outside the FIFO. */
+ * crosses `level` (record code) in `edge`, by the rule above. False while
+ * the FIFO is not full or the pair falls outside the FIFO. */
 bool scope_roll_trig_hit(const scope_roll_fifo_t *f, uint8_t ch, int col_shift,
                          rec_code_t level, uint8_t edge);
 
@@ -202,10 +238,12 @@ bool scope_roll_tb_step(uint8_t *yt_idx, bool *roll, uint8_t *step, int dir,
  * (one point per column; the window is SCOPE_GEOM_COLS = 301 wide). */
 uint16_t scope_roll_age_at_column(uint16_t x, uint16_t width);
 
-/* The code range a fitted band maps onto: min..max of the n codes, widened
- * to at least 16 counts about its middle so a quiet input is not blown up
- * into noise. false when there are none. */
-bool    scope_roll_fit_codes(const uint8_t *codes, uint16_t n, uint8_t *lo, uint8_t *hi);
+/* The code range a fitted band maps onto: the lowest of the n points' lows
+ * to the highest of their highs, widened to at least 16 counts about its
+ * middle so a quiet input is not blown up into noise. false when there are
+ * none. */
+bool    scope_roll_fit_codes(const uint8_t *lows, const uint8_t *highs, uint16_t n,
+                             uint8_t *lo, uint8_t *hi);
 
 /* ── Volts ──────────────────────────────────────────────────────────── */
 

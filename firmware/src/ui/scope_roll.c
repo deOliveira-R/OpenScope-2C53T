@@ -64,13 +64,21 @@ void scope_roll_fifo_reset(scope_roll_fifo_t *f)
     f->seq++;
 }
 
-void scope_roll_fifo_push(scope_roll_fifo_t *f, rec_code_t ch1, rec_code_t ch2)
+void scope_roll_fifo_push(scope_roll_fifo_t *f, scope_roll_span_t ch1, scope_roll_span_t ch2,
+                          bool extremes)
 {
     if (f == NULL)
         return;
     f->seq++;                                   /* odd: writing */
-    f->pt[0][f->head] = ch1.v;
-    f->pt[1][f->head] = ch2.v;
+    if (extremes != f->extremes) {              /* another kind of point: start over */
+        f->head = 0u;
+        f->count = 0u;
+        f->extremes = extremes;
+    }
+    f->lo[0][f->head] = ch1.lo.v;
+    f->hi[0][f->head] = ch1.hi.v;
+    f->lo[1][f->head] = ch2.lo.v;
+    f->hi[1][f->head] = ch2.hi.v;
     f->head = (uint16_t)((f->head + 1u) % SCOPE_ROLL_POINTS);
     if (f->count < SCOPE_ROLL_POINTS)
         f->count++;
@@ -79,13 +87,14 @@ void scope_roll_fifo_push(scope_roll_fifo_t *f, rec_code_t ch1, rec_code_t ch2)
 }
 
 bool scope_roll_fifo_get(const scope_roll_fifo_t *f, uint8_t ch, uint16_t age,
-                         uint8_t *out)
+                         scope_roll_span_t *out)
 {
     if (f == NULL || ch > 1u || age >= f->count || out == NULL)
         return false;
     /* head is one past the newest; the newest is head - 1. */
     uint32_t slot = ((uint32_t)f->head + SCOPE_ROLL_POINTS - 1u - age) % SCOPE_ROLL_POINTS;
-    *out = f->pt[ch][slot];
+    out->lo.v = f->lo[ch][slot];
+    out->hi.v = f->hi[ch][slot];
     return true;
 }
 
@@ -93,13 +102,15 @@ bool scope_roll_fifo_get(const scope_roll_fifo_t *f, uint8_t ch, uint16_t age,
  * them across either. */
 #define ROLL_COMPILER_BARRIER()  __asm__ __volatile__("" ::: "memory")
 
-bool scope_roll_fifo_columns(const scope_roll_fifo_t *src, uint8_t cols[2][SCOPE_ROLL_POINTS],
-                             uint16_t *n_out, uint32_t *total_out)
+bool scope_roll_fifo_columns(const scope_roll_fifo_t *src, uint8_t lo[2][SCOPE_ROLL_POINTS],
+                             uint8_t hi[2][SCOPE_ROLL_POINTS], uint16_t *n_out, uint32_t *total_out,
+                             bool *extremes_out)
 {
     uint16_t n = 0u;
     uint32_t total = 0u;
+    bool extremes = false;
     bool whole = false;
-    for (int attempt = 0; src != NULL && cols != NULL && attempt < 4 && !whole; attempt++) {
+    for (int attempt = 0; src != NULL && lo != NULL && hi != NULL && attempt < 4 && !whole; attempt++) {
         const uint32_t s0 = src->seq;
         if (s0 & 1u)
             continue;
@@ -108,16 +119,22 @@ bool scope_roll_fifo_columns(const scope_roll_fifo_t *src, uint8_t cols[2][SCOPE
         const uint16_t shown = (uint16_t)(scope_roll_age_at_column(0u, width) + 1u);
         n = (src->count < shown) ? src->count : shown;
         total = src->total;
+        extremes = src->extremes;
         for (uint16_t x = (uint16_t)(width - n); x < width; x++) {
             const uint16_t age = scope_roll_age_at_column(x, width);
-            for (uint8_t ch = 0u; ch < 2u; ch++)
-                (void)scope_roll_fifo_get(src, ch, age, &cols[ch][x]);
+            for (uint8_t ch = 0u; ch < 2u; ch++) {
+                scope_roll_span_t p = { { 0u }, { 0u } };
+                (void)scope_roll_fifo_get(src, ch, age, &p);
+                lo[ch][x] = p.lo.v;
+                hi[ch][x] = p.hi.v;
+            }
         }
         ROLL_COMPILER_BARRIER();
         whole = (src->seq == s0);
     }
     if (n_out) *n_out = n;
     if (total_out) *total_out = total;
+    if (extremes_out) *extremes_out = extremes;
     return whole;
 }
 
@@ -168,14 +185,15 @@ uint16_t scope_roll_age_at_column(uint16_t x, uint16_t width)
 
 #define ROLL_FIT_MIN_SPAN 16
 
-bool scope_roll_fit_codes(const uint8_t *codes, uint16_t n, uint8_t *lo_out, uint8_t *hi_out)
+bool scope_roll_fit_codes(const uint8_t *lows, const uint8_t *highs, uint16_t n,
+                          uint8_t *lo_out, uint8_t *hi_out)
 {
-    if (codes == NULL || lo_out == NULL || hi_out == NULL || n == 0u)
+    if (lows == NULL || highs == NULL || lo_out == NULL || hi_out == NULL || n == 0u)
         return false;
     uint8_t lo = 255u, hi = 0u;
     for (uint16_t i = 0u; i < n; i++) {
-        if (codes[i] < lo) lo = codes[i];
-        if (codes[i] > hi) hi = codes[i];
+        if (lows[i] < lo) lo = lows[i];
+        if (highs[i] > hi) hi = highs[i];
     }
     if ((int)hi - (int)lo < ROLL_FIT_MIN_SPAN) {
         int mid = ((int)hi + (int)lo) / 2;
@@ -209,18 +227,19 @@ bool scope_roll_trig_hit(const scope_roll_fifo_t *f, uint8_t ch, int col_shift,
     if (i < 0 || i + 1 >= (int)SCOPE_ROLL_POINTS)
         return false;
     /* oldest-first index i is age (count - 1 - i). */
-    uint8_t a, b;
+    scope_roll_span_t a, b;
     if (!scope_roll_fifo_get(f, ch, (uint16_t)(SCOPE_ROLL_POINTS - 1u - (unsigned)i), &a) ||
         !scope_roll_fifo_get(f, ch, (uint16_t)(SCOPE_ROLL_POINTS - 2u - (unsigned)i), &b))
         return false;
-    /* Stock's compare chain (0x0803EC64..0x0803ECA2): rising skips when
-     * a > level and needs b > level; falling skips when a < level and needs
-     * b < level. */
+    /* Stock's compare chain (0x0803EC64..0x0803ECA2) on the extremes
+     * (scope_roll.h): rising skips when a's low is above the level and needs
+     * b's high above it; falling skips when a's high is below the level and
+     * needs b's low below it. */
     if ((edge == SCOPE_ROLL_EDGE_RISING || edge == SCOPE_ROLL_EDGE_BOTH) &&
-        a <= level.v && b > level.v)
+        a.lo.v <= level.v && b.hi.v > level.v)
         return true;
     if ((edge == SCOPE_ROLL_EDGE_FALLING || edge == SCOPE_ROLL_EDGE_BOTH) &&
-        a >= level.v && b < level.v)
+        a.hi.v >= level.v && b.lo.v < level.v)
         return true;
     return false;
 }

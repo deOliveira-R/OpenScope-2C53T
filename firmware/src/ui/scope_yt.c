@@ -84,7 +84,7 @@ volatile uint32_t ui_scope_view_us_last;
 /* ── One frame ── */
 
 /* A frame's inputs, built once (yt_prepare) and read by every element for
- * every column. p1, p2 and mp carry the previous column's rows from one
+ * every column. ptop, pbot and mp carry the previous column's rows from one
  * column to the next, for the connecting spans. */
 typedef struct {
     const theme_t          *th;
@@ -101,7 +101,9 @@ typedef struct {
     bool         record;                    /* data is shown (else nothing, or the demo) */
     bool         demo;                      /* no record has ever arrived: the demo picture */
     uint32_t     demo_phase;
-    const volatile uint8_t *b1, *b2;        /* the window's columns (yt_cols) */
+    const volatile uint8_t *b1, *b2;        /* the window's columns (yt_cols): each one's lowest code ... */
+    const volatile uint8_t *h1, *h2;        /* ... and its highest: yt_cols_hi in roll, else b1, b2 (one sample) */
+    bool         spans;                     /* roll points are each step's extremes (scope_roll.h) */
     autofit_t    a1, a2;                    /* the two maps (yt_fits); off without a record */
     pm_set_t     pm;                        /* the edge tags */
     cur_layer_t  cl;                        /* the cursor layer */
@@ -114,12 +116,14 @@ typedef struct {
     uint16_t     pbase_top, pbase_bot;      /* ghost colours above and below pbase_mid */
     uint16_t     pbase_mid;                 /* the row that splits the fitted bands */
     /* Columns where a trace sits on a converter rail: one bit per column,
-     * per channel (plot_rail_columns). */
-    uint8_t      rail[2][PLOT_RAIL_BYTES];
+     * per channel (plot_rail_columns), for its lowest codes and for its
+     * highest (the ends of the columns' spans). */
+    uint8_t      rail_lo[2][PLOT_RAIL_BYTES];
+    uint8_t      rail_hi[2][PLOT_RAIL_BYTES];
     uint8_t      off_plot;                  /* bit per channel: a column's sample was off the plot this frame */
     int16_t      trig_y;                    /* the trigger line's row */
     uint16_t     trig_dots;                 /* its dot mask */
-    int16_t      p1, p2, mp;
+    int16_t      ptop[2], pbot[2], mp;      /* the previous column's trace spans (y, y2) and math row */
 } yt_frame_t;
 
 /* What one column shows, worked out once (yt_column) and read by the
@@ -135,6 +139,17 @@ typedef struct {
     bool     tcol;                  /* ... the trigger-position pointer */
     bool     mcol;                  /* ... the math label */
 } yt_col_t;
+
+/* The columns where each channel's trace sits on a converter rail, for the
+ * lowest codes and for the highest (plot_rail_columns): a record's are the
+ * same array twice. */
+static void yt_rails(yt_frame_t *f)
+{
+    plot_rail_columns(f->b1, g_view_first, g_view_end, f->rail_lo[0]);
+    plot_rail_columns(f->b2, g_view_first, g_view_end, f->rail_lo[1]);
+    plot_rail_columns(f->h1, g_view_first, g_view_end, f->rail_hi[0]);
+    plot_rail_columns(f->h2, g_view_first, g_view_end, f->rail_hi[1]);
+}
 
 /* Build the frame: read the sources once and work out everything that does
  * not depend on the column.
@@ -157,9 +172,16 @@ static void yt_prepare(yt_frame_t *f, const plot_pane_t *p, uint32_t frame)
     const volatile uint8_t *b1 = fpga_get_ch1_buf();
     const volatile uint8_t *b2 = fpga_get_ch2_buf();
     f->roll = ss->roll;
+    f->spans = false;
     uint16_t roll_n = 0u;
-    if (f->roll) roll_n = view_build_roll();
+    if (f->roll) roll_n = view_build_roll(&f->spans);
     f->record = f->roll ? roll_n > 0u : (fpga_data_ready() && b1 != NULL && b2 != NULL);
+    /* The columns' lowest and highest codes: a roll point's extremes, a
+     * record's one sample (the same array twice). */
+    f->b1 = yt_cols[0];
+    f->b2 = yt_cols[1];
+    f->h1 = f->roll ? yt_cols_hi[0] : yt_cols[0];
+    f->h2 = f->roll ? yt_cols_hi[1] : yt_cols[1];
 
     if (f->roll) {
         mask_overlay_off();
@@ -169,8 +191,7 @@ static void yt_prepare(yt_frame_t *f, const plot_pane_t *p, uint32_t frame)
         f->zero[1] = view_zero(ss, 1u);
         if (f->record) {
             yt_fits_roll(ss, p, &f->a1, &f->a2);
-            plot_rail_columns(yt_cols[0], g_view_first, g_view_end, f->rail[0]);
-            plot_rail_columns(yt_cols[1], g_view_first, g_view_end, f->rail[1]);
+            yt_rails(f);
         } else {
             yt_fits_none(&f->a1, &f->a2);
         }
@@ -192,8 +213,7 @@ static void yt_prepare(yt_frame_t *f, const plot_pane_t *p, uint32_t frame)
          * band_bot; a true-scale one keeps the graticule, and anything under
          * band_bot (the measurement strip) covers its last rows. */
         yt_fits(ss, p, &f->a1, &f->a2);
-        plot_rail_columns(yt_cols[0], g_view_first, g_view_end, f->rail[0]);
-        plot_rail_columns(yt_cols[1], g_view_first, g_view_end, f->rail[1]);
+        yt_rails(f);
     } else {
         mask_overlay_off();
         f->zero[0] = (uint8_t)chan_zero_code(ss, 0u);
@@ -214,8 +234,6 @@ static void yt_prepare(yt_frame_t *f, const plot_pane_t *p, uint32_t frame)
         vband_note(ch, p, a, now ? (float)chan_zero_code(ss, ch) : (float)f->zero[ch],
                    now ? scope_cal_volts_per_count((uint8_t)(ch + 1u), r) : view_vpc(ss, ch), r);
     }
-    f->b1 = yt_cols[0];
-    f->b2 = yt_cols[1];
 
     /* The demo's phase moves with the frame counter while running and holds
      * at the last running frame while stopped. */
@@ -232,7 +250,7 @@ static void yt_prepare(yt_frame_t *f, const plot_pane_t *p, uint32_t frame)
 
     /* Math: one row per column, its label as per-pixel text. */
     f->mth = math_enabled;
-    if (f->mth) math_prepare(ss, p, f->record, &f->mf);
+    if (f->mth) math_prepare(ss, p, f->record, f->spans, &f->mf);
     f->mlab_w = f->mth ? (int16_t)font_string_width(f->mf.label, &font_small) : 0;
 
     /* Persistence: the ghosts are read from the shared-pool buffer
@@ -253,7 +271,7 @@ static void yt_prepare(yt_frame_t *f, const plot_pane_t *p, uint32_t frame)
     if (f->trig_y > p->bot - TRIG_LINE_MARGIN_BOT) f->trig_y = (int16_t)(p->bot - TRIG_LINE_MARGIN_BOT);
     f->trig_dots = (key_focus_get() == KF_TRIGMOVE) ? TRIG_LINE_DOTS_FOCUS : TRIG_LINE_DOTS;
 
-    f->p1 = f->p2 = f->mp = 0;
+    f->ptop[0] = f->ptop[1] = f->pbot[0] = f->pbot[1] = f->mp = 0;
     f->off_plot = 0;
 }
 
@@ -274,16 +292,18 @@ static void yt_column(yt_frame_t *f, uint16_t x, yt_col_t *c)
      * warning colour, span and all. */
     const autofit_t *const a[2] = { &f->a1, &f->a2 };
     const volatile uint8_t *const b[2] = { f->b1, f->b2 };
-    int16_t *const prev[2] = { &f->p1, &f->p2 };
+    const volatile uint8_t *const h[2] = { f->h1, f->h2 };
     const uint16_t ch_color[2] = { th->ch1, th->ch2 };
     for (uint8_t ch = 0; ch < 2u; ch++) {
         plot_trace_col_t *const t = &c->tr[ch];
         t->on = a[ch]->on && c->trace;
         if (t->on) {
-            plot_trace_col(t, a[ch], autofit_y_raw(a[ch], b[ch][x]), joined, *prev[ch], (int)f->p.band_bot,
-                           plot_rail_at(f->rail[ch], x),
+            plot_trace_col(t, a[ch], autofit_y_raw(a[ch], h[ch][x]), autofit_y_raw(a[ch], b[ch][x]), joined,
+                           f->ptop[ch], f->pbot[ch], (int)f->p.band_bot,
+                           plot_rail_at(f->rail_hi[ch], x), plot_rail_at(f->rail_lo[ch], x),
                            mask_px_fail((int8_t)ch, (int)x) ? th->warning : ch_color[ch], th);
-            *prev[ch] = t->y;
+            f->ptop[ch] = t->y;
+            f->pbot[ch] = t->y2;
             if (t->off_plot) f->off_plot |= (uint8_t)(1u << ch);
         }
         /* The mask's bounds are dotted (every other column), through the
@@ -650,7 +670,7 @@ static void yt_paint_column(void *ctx, uint16_t x, const canvas_strip_t *s)
      * it. */
     if (f->pbuf && c.trace)
         for (uint8_t ch = 0; ch < 2u; ch++)
-            if (c.tr[ch].on) persist_note(&f->p, x, c.tr[ch].from, c.tr[ch].y);
+            if (c.tr[ch].on) persist_note(&f->p, x, &c.tr[ch]);
 }
 
 /* Draw the Y-T plot into pane p: one canvas frame in column strips over
@@ -685,7 +705,7 @@ bool scope_yt_draw(const plot_pane_t *p, bool all, uint32_t frame)
     uint8_t at_limit = 0;
     for (uint8_t ch = 0; ch < 2u; ch++)
         for (unsigned i = 0; f.record && i < PLOT_RAIL_BYTES; i++)
-            if (f.rail[ch][i]) at_limit |= (uint8_t)(1u << ch);
+            if (f.rail_lo[ch][i] | f.rail_hi[ch][i]) at_limit |= (uint8_t)(1u << ch);
     scope_ui_plot_clip_set(at_limit, f.off_plot);
     return hole;
 }

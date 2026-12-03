@@ -110,9 +110,10 @@ void yt_fits(const scope_state_t *ss, const plot_pane_t *p, autofit_t *a1, autof
     }
 }
 
-/* The two maps of the roll points view_build_roll() laid out in yt_cols, in
- * pane p: true scale as Y-T's, so a switch into roll does not move the
- * trace; else fitted to the points shown (scope_roll_fit_codes), in split
+/* The two maps of the roll points view_build_roll() laid out in yt_cols and
+ * yt_cols_hi, in pane p: true scale as Y-T's, so a switch into roll does not
+ * move the trace; else fitted to the points shown, lows and highs
+ * (scope_roll_fit_codes), in split
  * bands by the Y-T rule. A fitted channel with no point is not drawn. The
  * codes are drawn as stored: a roll point is never rescaled to the scale now
  * selected. */
@@ -132,7 +133,8 @@ void yt_fits_roll(const scope_state_t *ss, const plot_pane_t *p, autofit_t *a1, 
                          scope_cal_codes_per_div((uint8_t)(ch + 1u), ch ? ss->ch2.vdiv_idx : ss->ch1.vdiv_idx));
         } else {
             uint8_t lo = 0, hi = 0;
-            if (!scope_roll_fit_codes((const uint8_t *)&yt_cols[ch][g_view_first], n, &lo, &hi)) continue;
+            if (!scope_roll_fit_codes(&yt_cols[ch][g_view_first], &yt_cols_hi[ch][g_view_first], n, &lo, &hi))
+                continue;
             int16_t t, b;
             yt_vmap_band(p->top, p->band_bot, split, ch, &t, &b);
             yt_vmap_autofit(a[ch], lo, hi, t, b);
@@ -295,16 +297,19 @@ uint16_t mask_strip_color(int x, const theme_t *th, bool *dotted)
  * buffer holds both channels, so a ghost's colour comes from its row
  * (persist_base). */
 
-/* Add one trace column to the persistence buffer: screen rows prev_y..y of
- * pane p at column x (prev_y < 0: first column). The buffer's row 0 is the
+/* Add one trace column to the persistence buffer: the screen rows of pane p
+ * at column x from its span's top to its bottom (y..y2), and on to the row
+ * it is joined to (from; < 0: first column). The buffer's row 0 is the
  * pane's top. Called as the column is painted, so a ghost is exactly where
  * the trace was, through whichever map drew it, and needs no per-column
  * storage (RAM is tight). */
-void persist_note(const plot_pane_t *p, uint16_t x, int16_t prev_y, int16_t y)
+void persist_note(const plot_pane_t *p, uint16_t x, const plot_trace_col_t *t)
 {
+    int16_t lo = t->y, hi = t->y2;
+    if (t->from >= 0 && t->from < lo) lo = t->from;
+    if (t->from > hi) hi = t->from;
     if (persist_enabled && persist_is_initialized())
-        persist_add_column(x, prev_y < 0 ? -1 : (int)prev_y - p->top,
-                           (int)y - p->top);
+        persist_add_column(x, (int)lo - p->top, (int)hi - p->top);
 }
 
 /* Before the ghosts are read, every frame: clear them if the signal-to-screen mapping moved (persist_follow_geometry: one
@@ -356,18 +361,20 @@ uint16_t persist_base(const scope_state_t *ss, const theme_t *th, bool lower)
  *   3. the peak over the window, the 1-2-5 step that fits it, never finer
  *      than the source channel's own division;
  *   4. the label. */
-void math_prepare(const scope_state_t *ss, const plot_pane_t *p, bool live, math_frame_t *mf)
+void math_prepare(const scope_state_t *ss, const plot_pane_t *p, bool live, bool spans, math_frame_t *mf)
 {
     memset(mf, 0, sizeof(*mf));
     mf->pane = *p;
     mf->op = ((math_op_t)math_op < MATH_COUNT) ? (math_op_t)math_op : MATH_ADD;
     const math_op_t op = mf->op;
-    mf->ok = live
+    mf->ok = live && !spans
         && (!math_op_uses_a(op) || (ss->ch1.enabled && view_has_ch(ss, 0u)))
         && (!math_op_uses_b(op) || (ss->ch2.enabled && view_has_ch(ss, 1u)));
     if (!mf->ok) {
-        /* No record, or a channel the op reads is off: say so, draw nothing. */
-        snprintf(mf->label, sizeof(mf->label), "M:%s --", math_channel_name(op));
+        /* No record, or a channel the op reads is off: say so, draw nothing.
+         * Roll extremes: say what is there instead of a trace (item 1
+         * proposal E.2). */
+        snprintf(mf->label, sizeof(mf->label), (live && spans) ? "M:%s Peak" : "M:%s --", math_channel_name(op));
         return;
     }
     mf->in.zero_a = view_zero(ss, 0u);

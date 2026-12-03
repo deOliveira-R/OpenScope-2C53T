@@ -147,7 +147,7 @@ static void garbage(void)
     printf("test_inflate: %u garbage runs, %u refused, %u unbounded\n", GARBAGE_RUNS, errors, unbounded);
 
     /* A changed byte must show (an error or another CRC) unless the output does not depend on it: a stream can
-     * be changed and still decode to the same bytes (capcore_d7: byte 226 of 16620, XOR 3C, decodes to the
+     * be changed and still decode to the same bytes (the D7 stream had one: byte 226 of 16620, XOR 3C, decoded to the
      * same 74678 bytes; why was not looked into). What may never happen: other bytes out with no error and
      * the right CRC. */
     static uint8_t clean[FPGA_BITSTREAM_CORE_SIZE], got[FPGA_BITSTREAM_CORE_SIZE];

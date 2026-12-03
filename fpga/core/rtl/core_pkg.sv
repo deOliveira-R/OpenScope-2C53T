@@ -5,7 +5,7 @@ package core_pkg;
   // ---- opcodes (first byte of a frame)
   localparam logic [7:0] OP_TIMEBASE = 8'h01;   // 01 vv  timebase code
   localparam logic [7:0] OP_LEGACY02 = 8'h02;   // 02 vv  accepted, no effect (the firmware's arm burst sends 02 03)
-  localparam logic [7:0] OP_LIVE     = 8'h03;   // 03     byte 2 = converter A now, byte 4 = converter B now
+  localparam logic [7:0] OP_LIVE     = 8'h03;   // 03     byte 2 = converter A now, byte 4 = B now; 5..8 extremes since the op 03 before
   localparam logic [7:0] OP_REC_A    = 8'h04;   // 04     record of converter A
   localparam logic [7:0] OP_REC_B    = 8'h05;   // 05     record of converter B
   localparam logic [7:0] OP_SOURCE   = 8'h06;   // 06 vv  trigger source, bit 0: 0 = A, 1 = B
@@ -42,6 +42,15 @@ package core_pkg;
   localparam int REC_FIRST_SAMPLE = 3;            // reply byte of sample 0
   localparam int LIVE_BYTE_A = 2;                 // op 03: reply byte of converter A
   localparam int LIVE_BYTE_B = 4;                 // op 03: reply byte of converter B
+  // op 03 from D8 on (CAP_RPEAK): the minimum and maximum of every sample of each converter since the op 03 before
+  // (live_peak.sv says which samples those are). An op 03 starts a new interval whether or not these bytes are read.
+  localparam int LIVE_I_MIN_A = 5;                // op 03: reply byte of converter A's minimum
+  localparam int LIVE_I_MAX_A = 6;                // ... A's maximum
+  localparam int LIVE_I_MIN_B = 7;                // ... B's minimum
+  localparam int LIVE_I_MAX_B = 8;                // ... B's maximum: the last byte of op 03
+  // An interval without a sample (it lay wholly in a reset: PLL not locked) reads min > max: these two.
+  localparam logic [7:0] LIVE_EMPTY_MIN = 8'hFF;  // the highest code: every sample is at or below it
+  localparam logic [7:0] LIVE_EMPTY_MAX = 8'h00;  // the lowest code
 
   // ---- op E0: reply bytes of the status block
   localparam int DBG_I_HEAD = 3;                  // B5
@@ -83,7 +92,9 @@ package core_pkg;
   localparam logic [7:0] CAP_LOCKRST = 8'h08;   // capture held until the PLL has locked; E0 byte 15 counts losses
   localparam logic [7:0] CAP_FORCE   = 8'h10;   // op 09 holds a record without a trigger; byte 1 bit 3 of ops 04/05 marks it
   localparam logic [7:0] CAP_TPOS    = 8'h20;   // op 0A sets the trigger position; E0 bytes 16-17 read it back
-  localparam logic [7:0] CAPS        = CAP_SEAM | CAP_EDGE | CAP_REAL50 | CAP_LOCKRST | CAP_FORCE | CAP_TPOS;
+  // 8'h40 is kept for peak-detect records (planned as D9), which leaves CAP_RPEAK the last free bit of this byte.
+  localparam logic [7:0] CAP_RPEAK   = 8'h80;   // op 03 bytes 5-8: each converter's min and max since the op 03 before
+  localparam logic [7:0] CAPS        = CAP_SEAM | CAP_EDGE | CAP_REAL50 | CAP_LOCKRST | CAP_FORCE | CAP_TPOS | CAP_RPEAK;
 
   // ---- SPI framing
   // The SPI slave tells reply bytes 0 .. 2^BYTE_I_W - 1 apart; later ones count as the last. It must reach the
@@ -104,6 +115,11 @@ package core_pkg;
   localparam logic [ADDR_W-1:0] RST_TPOS = DEPTH / 2;   // until op 0A: the crossing in the middle, as in D6 and before
   localparam int TRIG_INDEX = DEPTH - RST_TPOS;  // a held record's trigger crossing, counted from the seam, until op 0A
   localparam int READY_PULSE_CYCLES = 1023;      // PC0 low for this many core clock cycles (8.2 us) when a pair starts
+  // After the converter clocks change between 125 and 50 MHz, the input registers hold no sample for this many cycles
+  // (adc_front.sv va/vb). In tb/tb.sv (converter output delay 2..4 ns, outputs in mid-change for 4 ns after each
+  // 50 MHz period) an output in mid-change reached cha_q/chb_q up to 9 cycles after m50 fell (the last 50 MHz edges
+  // and the first 125 MHz one); 10 keeps every one out; one more for margin.
+  localparam int M50_SWITCH_CYCLES = 11;
   localparam int LOCK_OK_CYCLES = 255;           // the PLL must stay locked this many cycles (2 us) before the capture runs
 
   // ---- capture state, as the E0 block shows it

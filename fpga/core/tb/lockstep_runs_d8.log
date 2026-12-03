@@ -1,0 +1,20 @@
+# Core D8 (roll extremes, op 03 bytes 5-8) against D4 (ref/capcore_d4.v with its two 'always @*' made always_comb, simulation only), D4 aligned once at the start (see tb/lockstep.sv).
+# Op 03 is read to byte 4 only where D4 is compared (bytes 5-8 are new since D8; D4 sends 00): the random-opcode frames cap an op 03 there, and MISO between the last SCLK edge of such a frame and chip select rising (already byte 5's first bit, which no reader samples) is left out of the comparison. In the '+force' run, where D4 is not compared, op 03 is read to byte 8.
+# Op 0A is new since D7 and op 09 since D6: both are left out of the traffic (op 09 except in the '+force' run, where only the netlist is compared with the source). E0 is read to byte 15 only.
+# Seed 5 is the first seed in which byte 5's first bit was 1 at the end of a 5-byte op 03 (mismatches there, on MISO only, before that bit was left out).
+# Netlist run: the build.sh synthesis (abc9 -maxlut 4 -W 1000 -dff) with TAG D4, simulated on Yosys's Gowin cell models (gowin/cells_sim.v) with sim/cells_sim.sv for PLLO, IDDRC, ODDRC, SDPB and GSR.
+source, our cell models: lockstep seed 1: 400 frames, 120 record reads, 15 held pairs, 3917379 comparisons, 0 mismatches
+source, our cell models: LOCKSTEP PASS
+source, our cell models: lockstep seed 2: 400 frames, 111 record reads, 22 held pairs, 3761443 comparisons, 0 mismatches
+source, our cell models: LOCKSTEP PASS
+source, our cell models: lockstep seed 3: 400 frames, 126 record reads, 14 held pairs, 4666703 comparisons, 0 mismatches
+source, our cell models: LOCKSTEP PASS
+source, our cell models: lockstep seed 5: 400 frames, 124 record reads, 20 held pairs, 5299479 comparisons, 0 mismatches
+source, our cell models: LOCKSTEP PASS
+netlist, Yosys cell models: lockstep seed 1: 400 frames, 120 record reads, 15 held pairs, 3917379 comparisons, 0 mismatches
+netlist, Yosys cell models: netlist against source: 0 mismatches
+netlist, Yosys cell models: LOCKSTEP PASS
+netlist, Yosys cell models, +force: lockstep seed 4: 300 frames, 142 record reads, 50 held pairs, 6490818 comparisons, 0 mismatches
+netlist, Yosys cell models, +force: netlist against source: 0 mismatches
+netlist, Yosys cell models, +force: (+force: 87 op 09 frames, 50 forced records read; core D4 not compared)
+netlist, Yosys cell models, +force: LOCKSTEP PASS

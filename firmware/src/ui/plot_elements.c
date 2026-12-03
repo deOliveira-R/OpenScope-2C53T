@@ -3,7 +3,9 @@
  */
 
 #include "plot_elements.h"
-#include "scope_ui_parts.h"
+#include <string.h>
+#include "scope_geom.h"
+#include "../util/units.h"     /* REC_CODE_MAX, REC_RAIL_RUN_MIN */
 
 _Static_assert(PLOT_RAIL_COLS == SCOPE_GEOM_COLS, "one rail bit per graticule column");
 
@@ -30,48 +32,65 @@ bool plot_grid_px(const theme_t *th, const plot_pane_t *p, uint16_t x, int y, ui
     return false;
 }
 
-void plot_trace_col(plot_trace_col_t *t, const yt_vmap_t *map, int landed, bool joined, int16_t prev,
-                    int seen_end, bool at_rail, uint16_t color, const theme_t *th)
+/* One end of a column's span: the row kept on the band, the first of the
+ * rows its tip covers and their colour; true when it is off the plot and not
+ * at the converter's limit. A tip at or under seen_bot would paint nothing:
+ * it is drawn on the last rows that can be seen. */
+static bool trace_end(const yt_vmap_t *map, int landed, int seen_bot, bool at_rail, uint16_t color,
+                      const theme_t *th, int16_t *y, int16_t *tip_lo, uint16_t *tip)
 {
-    /* The row kept on the band. What can be seen of the band ends at
-     * seen_end. */
-    const int seen_bot = (map->y_bot < seen_end) ? map->y_bot : seen_end;
     const bool off = landed < map->y_top || landed >= seen_bot;
-    const int16_t y = yt_vmap_clip(map, landed);
-
-    t->on = true;
-    t->y = y;
-    t->from = joined ? prev : -1;
-    t->lo = y;
-    t->hi = (int16_t)(y + SCOPE_TRACE_ROWS - 1);
-    if (joined) {
-        if (prev < t->lo) t->lo = prev;
-        if (prev > t->hi) t->hi = prev;
-    }
-    /* The sample's own rows. One at or under seen_end would paint nothing:
-     * it is drawn on the last rows that can be seen. */
-    t->tip_lo = y;
-    if (landed >= seen_bot) {
-        t->tip_lo = (int16_t)(seen_bot - SCOPE_TRACE_ROWS);
-        if (t->lo > t->tip_lo) t->lo = t->tip_lo;
-    }
-    t->tip_hi = (int16_t)(t->tip_lo + SCOPE_TRACE_ROWS - 1);
-    t->color = color;
-    t->tip = at_rail ? th->clip_converter : off ? th->clip_screen : color;
-    t->off_plot = off && !at_rail;
+    *y = yt_vmap_clip(map, landed);
+    *tip_lo = (landed >= seen_bot) ? (int16_t)(seen_bot - SCOPE_TRACE_ROWS) : *y;
+    *tip = at_rail ? th->clip_converter : off ? th->clip_screen : color;
+    return off && !at_rail;
 }
 
+void plot_trace_col(plot_trace_col_t *t, const yt_vmap_t *map, int landed_top, int landed_bot, bool joined,
+                    int16_t prev_top, int16_t prev_bot, int seen_end, bool rail_top, bool rail_bot,
+                    uint16_t color, const theme_t *th)
+{
+    /* What can be seen of the band ends at seen_end. */
+    const int seen_bot = (map->y_bot < seen_end) ? map->y_bot : seen_end;
+    const bool off_top = trace_end(map, landed_top, seen_bot, rail_top, color, th, &t->y, &t->tip_lo, &t->tip);
+    const bool off_bot = trace_end(map, landed_bot, seen_bot, rail_bot, color, th, &t->y2, &t->tip2_lo, &t->tip2);
+
+    t->on = true;
+    t->lo = t->y;
+    t->hi = (int16_t)(t->y2 + SCOPE_TRACE_ROWS - 1);
+    /* The join: to the previous column's span where the two do not meet,
+     * from its nearer end; where they overlap there is nothing to add. */
+    t->from = -1;
+    if (joined) {
+        t->from = (prev_bot < t->y) ? prev_bot : (prev_top > t->y2) ? prev_top : t->y;
+        if (t->from < t->lo) t->lo = t->from;
+        if (t->from > t->hi) t->hi = t->from;
+    }
+    if (t->lo > t->tip_lo) t->lo = t->tip_lo;
+    if (t->lo > t->tip2_lo) t->lo = t->tip2_lo;
+    t->tip_hi = (int16_t)(t->tip_lo + SCOPE_TRACE_ROWS - 1);
+    t->tip2_hi = (int16_t)(t->tip2_lo + SCOPE_TRACE_ROWS - 1);
+    t->color = color;
+    t->off_plot = off_top || off_bot;
+}
+
+/* The span, then the bottom end's tip, then the top end's over it (where the
+ * two meet, as for one sample, the top end's colour shows). */
 void plot_trace_paint(const plot_trace_col_t *t, const canvas_strip_t *s)
 {
     if (!t->on) return;
     strip_span(s, t->lo, t->hi, t->color);
+    if (t->tip2 != t->color) strip_span(s, t->tip2_lo, t->tip2_hi, t->tip2);
     if (t->tip != t->color) strip_span(s, t->tip_lo, t->tip_hi, t->tip);
 }
 
+/* As painted: a tip in the trace's colour is not painted, so where the two
+ * tips meet, the one with a clip colour shows. */
 bool plot_trace_px(const plot_trace_col_t *t, int y, uint16_t *c)
 {
     if (!t->on) return false;
-    if (y >= t->tip_lo && y <= t->tip_hi) { *c = t->tip; return true; }
+    if (t->tip != t->color && y >= t->tip_lo && y <= t->tip_hi) { *c = t->tip; return true; }
+    if (t->tip2 != t->color && y >= t->tip2_lo && y <= t->tip2_hi) { *c = t->tip2; return true; }
     if (y >= t->lo && y <= t->hi) { *c = t->color; return true; }
     return false;
 }

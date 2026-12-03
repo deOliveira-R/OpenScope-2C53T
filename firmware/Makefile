@@ -874,6 +874,20 @@ $(BUILD_DIR)/test_yt_vmap: tests/test_yt_vmap.c src/ui/yt_vmap.h src/ui/plot_pan
 test-yt-vmap: $(BUILD_DIR)/test_yt_vmap
 	$<
 
+# The trace element (plot_elements.c), the functions the Y-T and roll columns
+# are drawn and livechecked with: one sample per column drawn exactly as the
+# former element; a span (a roll point's extremes) painted == its pixel rule,
+# drawn whole, joined from the nearer end, a tip per end; the bench's CAN bus
+# through the roll FIFO and its columns is a solid band.
+PLOT_ELEMENTS_TEST_SRCS = src/ui/plot_elements.c src/ui/scope_geom.c src/dsp/sinc_interp.c src/ui/scope_roll.c
+$(BUILD_DIR)/test_plot_elements: tests/test_plot_elements.c $(PLOT_ELEMENTS_TEST_SRCS) src/ui/plot_elements.h \
+                                 src/ui/yt_vmap.h src/ui/canvas.h src/ui/scope_roll.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/dsp $< $(PLOT_ELEMENTS_TEST_SRCS) -lm -o $@
+
+.PHONY: test-plot-elements
+test-plot-elements: $(BUILD_DIR)/test_plot_elements
+	$<
+
 # Where a plot's label may go (label_place.h): the first candidate inside the
 # plot that meets no label placed before it; the spectrum's header, cursor
 # labels and harmonic tags.
@@ -1592,12 +1606,16 @@ test-icons: $(BUILD_DIR)/test_icons
 # geometry, and the amplitude correction at /150 with no m >= 221 gate.
 # Also: the roll trigger (stock 0x0803EC2E..0x0803ED18, pair 149/150 of a full
 # FIFO, mode and edge rules), the time-ordered FIFO, and the 12 measurements
-# on the roll point rate (scope_roll_meas.c).
+# on the roll point rate (scope_roll_meas.c). Points as each step's extremes
+# (core D8): op 03's 9-byte reply, the empty interval and a 5-byte core
+# without them (dsp/roll_live.h), the FIFO and its columns in pairs, the
+# trigger on a dip inside one step, the measurements' thin-envelope rule.
 $(BUILD_DIR)/test_scope_roll: tests/test_scope_roll.c src/ui/scope_roll.c src/ui/scope_roll.h \
                               src/ui/scope_roll_meas.c src/ui/scope_roll_meas.h \
                               src/ui/scope_measure.c src/ui/scope_cursor.c src/ui/scope_timebase.c \
-                              src/ui/scope_cal.c src/ui/scope_cal.h src/ui/scope_measure.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui $< \
+                              src/ui/scope_cal.c src/ui/scope_cal.h src/ui/scope_measure.h \
+                              src/dsp/roll_live.h src/drivers/fpga_core_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/dsp -Isrc/drivers $< \
 		src/ui/scope_roll.c src/ui/scope_roll_meas.c src/ui/scope_measure.c \
 		src/ui/scope_cursor.c src/ui/scope_timebase.c src/ui/scope_cal.c -lm -o $@
 

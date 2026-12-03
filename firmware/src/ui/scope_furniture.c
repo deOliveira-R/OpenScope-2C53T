@@ -24,8 +24,8 @@ void scope_ui_strip_refresh(void)
     draw_measurement_badges(ss, theme_get(), true);
 }
 
-/* The 12 measurements over the roll points the time view shows (yt_cols from
- * g_view_first, oldest first; scope_roll_meas.h) into the cells of L: the
+/* The 12 measurements over the roll points the time view shows (yt_cols and
+ * yt_cols_hi from g_view_first, oldest first; scope_roll_meas.h) into the cells of L: the
  * same slots, order and units as the record's, the time base being the roll
  * point rate. Zero and scale are the window's (view_zero, view_vpc: the
  * settings in force, the points were taken with them). refresh: repaint the
@@ -35,11 +35,11 @@ static void draw_roll_cells(const scope_state_t *ss, const mstrip_layout_t *L, c
     const uint16_t n = (uint16_t)(g_view_end - g_view_first);
     scope_params_t p1, p2;
     const bool have1 = ss->ch1.enabled &&
-        scope_roll_measure(&yt_cols[0][g_view_first], n, ss->roll_step,
+        scope_roll_measure(&yt_cols[0][g_view_first], &yt_cols_hi[0][g_view_first], n, ss->roll_step,
                            (volts_per_count_t){ view_vpc(ss, 0u) },
                            (rec_code_t){ view_zero(ss, 0u) }, &p1, NULL);
     const bool have2 = ss->ch2.enabled &&
-        scope_roll_measure(&yt_cols[1][g_view_first], n, ss->roll_step,
+        scope_roll_measure(&yt_cols[1][g_view_first], &yt_cols_hi[1][g_view_first], n, ss->roll_step,
                            (volts_per_count_t){ view_vpc(ss, 1u) },
                            (rec_code_t){ view_zero(ss, 1u) }, &p2, NULL);
     draw_strip_cells(L, have1 ? &p1 : NULL, have2 ? &p2 : NULL, th, refresh);

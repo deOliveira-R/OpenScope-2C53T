@@ -2,7 +2,43 @@
 #include "scope_roll_meas.h"
 #include <string.h>
 
-bool scope_roll_measure(const uint8_t *codes, uint16_t n,
+/* Top and base of the envelope: the most common high above the half-way
+ * level and the most common low at or below it, ties as scope_measure.c
+ * breaks them (the top to the higher code, the base to the lower). The two
+ * halves share one histogram: a high above the half-way level and a low at or
+ * below it never land in the same bin. A function of its own, never inlined,
+ * so its histogram is not on the stack while scope_measure_record has its
+ * own. */
+static __attribute__((noinline)) void roll_top_base(const uint8_t *lows, const uint8_t *highs, uint16_t n,
+                                                    uint8_t vmin, uint8_t vmax, uint8_t *top, uint8_t *base)
+{
+    uint16_t hist[256];
+    memset(hist, 0, sizeof(hist));
+    const uint16_t mid2 = (uint16_t)vmin + (uint16_t)vmax;
+    for (uint16_t i = 0; i < n; i++) {
+        if ((uint16_t)(2u * highs[i]) > mid2) hist[highs[i]]++;
+        if ((uint16_t)(2u * lows[i]) <= mid2) hist[lows[i]]++;
+    }
+    uint16_t bt = 0, bb = 0;
+    *top = vmax;
+    *base = vmin;
+    for (uint16_t v = vmin; v <= vmax; v++) {
+        if (hist[v] == 0u) continue;
+        if ((uint16_t)(2u * v) > mid2) {
+            if (hist[v] >= bt) { bt = hist[v]; *top = (uint8_t)v; }
+        } else {
+            if (hist[v] > bb) { bb = hist[v]; *base = (uint8_t)v; }
+        }
+    }
+}
+
+/* The cells measured on the midpoints, refused while the envelope is wide. */
+static const uint8_t roll_mid_only[] = {
+    SCOPE_PRM_FREQ, SCOPE_PRM_PERI, SCOPE_PRM_DUTY_POS, SCOPE_PRM_DUTY_NEG,
+    SCOPE_PRM_WID_POS, SCOPE_PRM_WID_NEG, SCOPE_PRM_VRMS, SCOPE_PRM_AVG,
+};
+
+bool scope_roll_measure(const uint8_t *lows, const uint8_t *highs, uint16_t n,
                         uint8_t step, volts_per_count_t volts_per_count, rec_code_t zero,
                         scope_params_t *out, scope_measure_t *raw)
 {
@@ -10,9 +46,32 @@ bool scope_roll_measure(const uint8_t *codes, uint16_t n,
     if (out != NULL)
         memset(out, 0, sizeof(*out));
     const uint32_t period_ms = scope_roll_period_ms(step).ms;
-    if (codes == NULL || out == NULL || period_ms == 0u || n < 2u)
+    if (lows == NULL || highs == NULL || out == NULL || period_ms == 0u || n < 2u || n > SCOPE_ROLL_POINTS)
         return false;
-    scope_measure_record(codes, n, &m);
+
+    /* The extremes, then the midpoints and how many points are thin. */
+    uint8_t vmin = 255u, vmax = 0u;
+    for (uint16_t i = 0; i < n; i++) {
+        if (lows[i] < vmin) vmin = lows[i];
+        if (highs[i] > vmax) vmax = highs[i];
+    }
+    const uint8_t vpp = (uint8_t)(vmax - vmin);
+    uint8_t mid[SCOPE_ROLL_POINTS];
+    uint16_t thin = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        const uint8_t span = (uint8_t)(highs[i] - lows[i]);
+        thin += (span < SCOPE_MEASURE_MIN_PP || (uint16_t)span * SCOPE_ROLL_THIN_DIV < vpp) ? 1u : 0u;
+        mid[i] = (uint8_t)(((uint16_t)lows[i] + highs[i]) / 2u);
+    }
+    const bool thin_env = 2u * thin > n;
+
+    scope_measure_record(mid, n, &m);
+    m.min = m.rob_min = vmin;
+    m.max = m.rob_max = vmax;
+    m.pp = m.pp_robust = vpp;
+    roll_top_base(lows, highs, n, vmin, vmax, &m.top, &m.base);
+    if (!thin_env)
+        m.level_valid = vpp >= SCOPE_MEASURE_MIN_PP;   /* Amp; the cells it also gates are refused below */
     if (raw != NULL)
         *raw = m;
 
@@ -25,5 +84,8 @@ bool scope_roll_measure(const uint8_t *codes, uint16_t n,
     ctx.freq_hz = (m.level_valid && m.cycles_valid && m.period_valid && m.period_samples > 0.0f)
                       ? rate / m.period_samples : 0.0f;
     scope_params_compute(&m, &ctx, out);
+    if (!thin_env)
+        for (unsigned k = 0; k < sizeof(roll_mid_only); k++)
+            out->v[roll_mid_only[k]] = (scope_prm_t){ SCOPE_PRM_UNIT_NONE, 0.0f };
     return m.valid;
 }

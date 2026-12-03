@@ -32,7 +32,7 @@ int ok(scope_roll_fifo_t *f, const uint8_t *rec, interleave_corr_t *c, lcd_healt
     ctx.sample_rate = fs;
     ctx.volts_per_count = k;
     ctx.zero_count = zero;
-    scope_roll_fifo_push(f, code, code);
+    scope_roll_fifo_push(f, scope_roll_span(code, code), scope_roll_span(code, code), true);
     const volts_t v = scope_roll_point_volts(code, zero, k);
     const ms_t period = scope_roll_period_ms(0);
     scope_cursor_axes_t ax = { 0 };
@@ -47,9 +47,9 @@ int ok(scope_roll_fifo_t *f, const uint8_t *rec, interleave_corr_t *c, lcd_healt
          + lcd_health_step(h, 0x9C, ms_from_ticks(ticks), 0);
 }
 #elif CASE == 1   /* a raw ADC byte pushed into the roll FIFO (record codes) */
-void bad(scope_roll_fifo_t *f, adc_raw_t raw) { scope_roll_fifo_push(f, raw, raw); }
+void bad(scope_roll_fifo_t *f, adc_raw_t raw) { scope_roll_fifo_push(f, scope_roll_span(raw, raw), scope_roll_span(raw, raw), true); }
 #elif CASE == 2   /* a bare byte pushed into the roll FIFO */
-void bad(scope_roll_fifo_t *f, uint8_t b) { scope_roll_fifo_push(f, b, b); }
+void bad(scope_roll_fifo_t *f, uint8_t b) { scope_roll_fifo_push(f, scope_roll_span(b, b), scope_roll_span(b, b), true); }
 #elif CASE == 3   /* the ADC offset passed as a parameter (roll) */
 rec_code_t bad(adc_raw_t raw) { return scope_roll_record_code(raw, -28); }
 #elif CASE == 4   /* the ADC offset passed as a parameter (0 V code) */

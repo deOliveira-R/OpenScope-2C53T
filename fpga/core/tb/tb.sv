@@ -15,15 +15,44 @@ module tb;
   reg clk=0; always #20 clk=~clk;
   reg sclk=1, cs=1, mosi=1; wire miso, ca, cb, pc0;
   reg [7:0] a=8'h40, b=8'h68, ai=8'h40; reg up=1;
+  localparam [7:0] TRI_LO = 8'h30, TRI_HI = 8'hD0;   // the triangle on pins 18..27 (converter B)
+  localparam [7:0] TRI_OFS = 8'd40;                  // ... and pins 39..46 (converter A) carry it plus this
+  // The pattern: the triangle for the record tests; for the roll extremes of op 03 (end of this file) a ramp (from
+  // 00 at ramp_t one code up per sample to FF, then FF) or a flat line with single-sample spikes on request (spike_at).
+  localparam integer PAT_TRIANGLE = 0, PAT_RAMP = 1, PAT_FLAT = 2;
+  localparam [7:0] FLAT_CODE = 8'h80;          // the flat line
+  localparam [7:0] JUNK_CODE = 8'h3C;          // what a converter output shows while it changes (junk = 1), never a sample
+  localparam real JUNK_NS = 4.0;               // ... for this long after TCO: 20 % of a 50 MS/s period
+  localparam real JUNK_PERIOD_NS = 12.0;       // ... after a clock period longer than this (50 MHz, not 125 MHz)
+  integer pat = PAT_TRIANGLE; reg junk = 1'b0; real ramp_t = 0.0;
+  // a spike: the first sample each converter takes at or after spk_t is spk_v; spk_ta/spk_tb = when it was taken
+  real spk_t = 0.0, spk_ta = 0.0, spk_tb = 0.0; reg [7:0] spk_v = FLAT_CODE; reg spk_pa = 1'b0, spk_pb = 1'b0;
+  integer n_spk_a = 0, n_spk_b = 0;            // spikes produced so far, per converter
+  real last_ca = 0.0, last_cb = 0.0; reg junk_a = 1'b0, junk_b = 1'b0;   // the last clock edges; junk after this one
   always @(posedge ca) begin                    // triangle 0x30..0xD0, one code per sample
-    if (up) begin if (ai == 8'hD0) up = 0; else ai = ai + 1; end
-    else    begin if (ai == 8'h30) up = 1; else ai = ai - 1; end
-    a <= #(`TCO) ai;
+    if (pat == PAT_TRIANGLE) begin
+      if (up) begin if (ai == TRI_HI) up = 0; else ai = ai + 1; end
+      else    begin if (ai == TRI_LO) up = 1; else ai = ai - 1; end
+    end else if (pat == PAT_RAMP) begin if ($realtime >= ramp_t && ai != 8'hFF) ai = ai + 1; end
+    else begin
+      ai = FLAT_CODE;
+      if (spk_pb && $realtime >= spk_t) begin ai = spk_v; spk_pb = 1'b0; spk_tb = $realtime; n_spk_b = n_spk_b + 1; end
+    end
+    junk_b = junk && ($realtime - last_ca > JUNK_PERIOD_NS); last_ca = $realtime;
+    if (junk_b) begin a <= #(`TCO) JUNK_CODE; a <= #(`TCO + JUNK_NS) ai; end else a <= #(`TCO) ai;
   end
   // Converter A (pins 39..46): samples as its clock rises, its outputs change after the clock FALLS (bench).
   reg [7:0] bi = 8'h68;
-  always @(posedge cb) bi = ai + 8'd40;        // (the value before this edge's step when both clocks rise together)
-  always @(negedge cb) b <= #(`TCO) bi;
+  always @(posedge cb) begin                   // (the value before this edge's step when both clocks rise together)
+    junk_a = junk && ($realtime - last_cb > JUNK_PERIOD_NS); last_cb = $realtime;
+    if (pat == PAT_TRIANGLE) bi = ai + TRI_OFS;
+    else if (pat == PAT_RAMP) begin if ($realtime >= ramp_t && bi != 8'hFF) bi = bi + 1; end
+    else begin
+      bi = FLAT_CODE;
+      if (spk_pa && $realtime >= spk_t) begin bi = spk_v; spk_pa = 1'b0; spk_ta = $realtime; n_spk_a = n_spk_a + 1; end
+    end
+  end
+  always @(negedge cb) if (junk_a) begin b <= #(`TCO) JUNK_CODE; b <= #(`TCO + JUNK_NS) bi; end else b <= #(`TCO) bi;
   GSR GSR(.GSRI(1'b1));
   // in this testbench "a"/"ca" are the converter on pins 18..27 (the core's converter B), "b"/"cb" the one on 39..46
   top #(.T50A(`TA), .T50B(`TB)) dut(.clk25(clk), .chb_clk(ca), .cha_clk(cb), .chb_d(a), .cha_d(b), .spi_miso(miso),
@@ -185,9 +214,267 @@ module tb;
         begin $display("  FAIL a record forced %0d samples after the restart (request early: %0d)", nsince, req_early); errs = errs + 1; end
     end
   end
+
+  // ---- op 03: the roll extremes (live_peak.sv). Every converter sample must land in exactly one op 03's interval.
+  // Frames as fast as the firmware can make them: SCLK at 62.5 MHz (the clock constraint; the firmware runs 60),
+  // no gap between bytes, chip select high for only LIVE_CS_MIN between two frames.
+  localparam real LIVE_HALF = 8.0;              // SCLK half period, ns
+  localparam real LIVE_CS_SETUP = 20.0;         // chip select low -> first SCLK edge, ns
+  localparam real LIVE_CS_HOLD = 20.0;          // last SCLK edge -> chip select high, ns
+  localparam real LIVE_CS_MIN = 200.0;          // chip select high between two frames ("a few hundred ns")
+  localparam real LIVE_OPC = LIVE_CS_SETUP + 15 * LIVE_HALF;   // chip select low -> the SCLK edge completing the opcode
+  localparam integer LIVE_LEN = core_pkg::LIVE_I_MAX_B + 1;    // bytes of a whole op 03
+  localparam integer LIVE_ALL = 8 * LIVE_LEN;  // ... its SCLK edges
+  localparam real CLK_NS = 1.0e9 / core_pkg::CLK_HZ;           // core clock period: one sample at 125 MHz
+  localparam real S50_NS = 1.0e9 / core_pkg::RATE50_HZ;        // one sample at 50 MS/s
+  localparam [7:0] SPIKE_HI = 8'hF0, SPIKE_LO = 8'h10;         // spikes on the flat line, up and down
+  localparam real SWEEP_SPAN = 64.0;            // spike positions swept: +-this around the opcode's edge, ns (the cut is 20..40 ns before it)
+  localparam integer RAMP_READS = 12;           // reads after a ramp starts: enough for 256 samples at 50 MS/s
+  localparam real SETTLE_NS = 64.0;
+  localparam real RST_END_NS = 2600.0;          // lock back -> reset over: LOCK_OK_CYCLES (2.04 us) and the synchroniser, with margin             // a spike this long before an opcode's edge is surely in its interval
+  integer rseed = 7;                            // the roll tests' own random sequence
+  real t_op = 0.0;                              // when the last op 03's opcode was complete (its 8th rising SCLK edge)
+  reg [7:0] lv [0:LIVE_LEN-1];                  // the last op 03's reply
+  integer lj, lt, lnb; reg [7:0] lo8, lr8;
+  task live(input real cs_high, input integer nbits);   // chip select high for cs_high, then an op 03 of nbits edges
+    begin
+      #(cs_high); cs = 0; #(LIVE_CS_SETUP); lnb = 0;
+      for (lt = 0; lt < LIVE_LEN; lt = lt + 1) begin
+        lo8 = (lt == 0) ? core_pkg::OP_LIVE : 8'hFF; lr8 = 8'h00;
+        for (lj = 7; lj >= 0; lj = lj - 1) if (lnb < nbits) begin
+          sclk = 0; mosi = lo8[lj]; #(LIVE_HALF); sclk = 1; lr8[lj] = miso; lnb = lnb + 1;
+          if (lnb == 8) t_op = $realtime;
+          #(LIVE_HALF);
+        end
+        lv[lt] = lr8;
+      end
+      #(LIVE_CS_HOLD); cs = 1;
+    end
+  endtask
+  // one converter's extremes on the flat line: 0 = flat only, 1 = flat and one spike, -1 = anything else
+  function integer flat_hit(input [7:0] mn, input [7:0] mx);
+    if (mn == FLAT_CODE && mx == FLAT_CODE) flat_hit = 0;
+    else if ((mn == FLAT_CODE && mx == SPIKE_HI) || (mn == SPIKE_LO && mx == FLAT_CODE)) flat_hit = 1;
+    else flat_hit = -1;
+  endfunction
+  // "A now" and "B now" (bytes 2, 4: the latest samples before the frame) lie in the interval this op 03 ends
+  task now_in_range(input [255:0] what);
+    begin
+      if (lv[core_pkg::LIVE_BYTE_A] < lv[core_pkg::LIVE_I_MIN_A] || lv[core_pkg::LIVE_BYTE_A] > lv[core_pkg::LIVE_I_MAX_A]
+          || lv[core_pkg::LIVE_BYTE_B] < lv[core_pkg::LIVE_I_MIN_B] || lv[core_pkg::LIVE_BYTE_B] > lv[core_pkg::LIVE_I_MAX_B]) begin
+        $display("  FAIL %0s: A now %h outside %h..%h or B now %h outside %h..%h", what, lv[core_pkg::LIVE_BYTE_A],
+                 lv[core_pkg::LIVE_I_MIN_A], lv[core_pkg::LIVE_I_MAX_A], lv[core_pkg::LIVE_BYTE_B], lv[core_pkg::LIVE_I_MIN_B], lv[core_pkg::LIVE_I_MAX_B]);
+        errs = errs + 1;
+      end
+    end
+  endtask
+  task show_live(input [255:0] what);
+    $display("  %0s: A now %h, min %h max %h; B now %h, min %h max %h", what, lv[core_pkg::LIVE_BYTE_A], lv[core_pkg::LIVE_I_MIN_A],
+             lv[core_pkg::LIVE_I_MAX_A], lv[core_pkg::LIVE_BYTE_B], lv[core_pkg::LIVE_I_MIN_B], lv[core_pkg::LIVE_I_MAX_B]);
+  endtask
+  task expect_live(input [255:0] what, input [7:0] mna, input [7:0] mxa, input [7:0] mnb, input [7:0] mxb);
+    if (lv[core_pkg::LIVE_I_MIN_A] !== mna || lv[core_pkg::LIVE_I_MAX_A] !== mxa || lv[core_pkg::LIVE_I_MIN_B] !== mnb || lv[core_pkg::LIVE_I_MAX_B] !== mxb) begin
+      $display("  FAIL %0s: A %h..%h B %h..%h, expected A %h..%h B %h..%h", what, lv[core_pkg::LIVE_I_MIN_A], lv[core_pkg::LIVE_I_MAX_A],
+               lv[core_pkg::LIVE_I_MIN_B], lv[core_pkg::LIVE_I_MAX_B], mna, mxa, mnb, mxb);
+      errs = errs + 1;
+    end
+  endtask
+  task spike_at(input real t, input [7:0] v);
+    begin spk_t = t; spk_v = v; spk_pa = 1'b1; spk_pb = 1'b1; end
+  endtask
+
+  // (a) The boundary. Read, then put one spike at an offset swept across the next read's opcode edge, read twice
+  //     more, back to back: exactly one of the two must report it, for both converters. Where the cut falls (the
+  //     spike's sample instant relative to the opcode's edge) is measured; with the core clock at any phase it may
+  //     move by one core clock, no more.
+  task roll_sweep(input [255:0] what, input integer ntr);
+    integer i, ha1, hb1, ha2, hb2, njnow; real d, ra, rb, t1, a_l1, a_f2, b_l1, b_f2; integer na1, na2, nb1, nb2;
+    begin
+      pat = PAT_FLAT; njnow = 0; a_l1 = -1.0e9; b_l1 = -1.0e9; a_f2 = 1.0e9; b_f2 = 1.0e9; na1 = 0; na2 = 0; nb1 = 0; nb2 = 0;
+      live(LIVE_CS_MIN, LIVE_ALL); live(LIVE_CS_MIN, LIVE_ALL);
+      for (i = 0; i < ntr; i = i + 1) begin
+        d = -SWEEP_SPAN + 2.0 * SWEEP_SPAN * i / ntr;
+        live(LIVE_CS_MIN, LIVE_ALL);
+        if (flat_hit(lv[core_pkg::LIVE_I_MIN_A], lv[core_pkg::LIVE_I_MAX_A]) != 0 || flat_hit(lv[core_pkg::LIVE_I_MIN_B], lv[core_pkg::LIVE_I_MAX_B]) != 0)
+          begin show_live("FAIL sweep: not flat before the spike"); errs = errs + 1; end
+        #(($urandom(rseed) % 800) * 0.01);                      // the frames at any phase of the core clock
+        spike_at($realtime + LIVE_CS_MIN + LIVE_OPC + d, (i % 2) ? SPIKE_LO : SPIKE_HI);
+        live(LIVE_CS_MIN, LIVE_ALL); t1 = t_op;
+        ha1 = flat_hit(lv[core_pkg::LIVE_I_MIN_A], lv[core_pkg::LIVE_I_MAX_A]); hb1 = flat_hit(lv[core_pkg::LIVE_I_MIN_B], lv[core_pkg::LIVE_I_MAX_B]);
+        // "A now" / "B now" are D7's: the latest value in the input register, at 50 MS/s possibly one in mid-change
+        if (!junk) now_in_range("sweep");
+        else if (lv[core_pkg::LIVE_BYTE_A] == JUNK_CODE || lv[core_pkg::LIVE_BYTE_B] == JUNK_CODE) njnow = njnow + 1;
+        live(LIVE_CS_MIN, LIVE_ALL);
+        ha2 = flat_hit(lv[core_pkg::LIVE_I_MIN_A], lv[core_pkg::LIVE_I_MAX_A]); hb2 = flat_hit(lv[core_pkg::LIVE_I_MIN_B], lv[core_pkg::LIVE_I_MAX_B]);
+        ra = spk_ta - t1; rb = spk_tb - t1;
+        if (spk_pa || spk_pb || ha1 < 0 || ha2 < 0 || hb1 < 0 || hb2 < 0 || ha1 + ha2 != 1 || hb1 + hb2 != 1) begin
+          $display("  FAIL %0s, spike %0.2f ns from the opcode: A's (at %0.2f) reported %0d + %0d times, B's (at %0.2f) %0d + %0d", what, d, ra, ha1, ha2, rb, hb1, hb2);
+          errs = errs + 1;
+        end
+        if (ha1 == 1) begin na1 = na1 + 1; if (ra > a_l1) a_l1 = ra; end else if (ha2 == 1) begin na2 = na2 + 1; if (ra < a_f2) a_f2 = ra; end
+        if (hb1 == 1) begin nb1 = nb1 + 1; if (rb > b_l1) b_l1 = rb; end else if (hb2 == 1) begin nb2 = nb2 + 1; if (rb < b_f2) b_f2 = rb; end
+      end
+      $display("%0s, %0d spikes swept over +-%0.0f ns: A's sampled up to %0.2f ns after the opcode edge counted in that op 03 (%0d), from %0.2f ns on in the next (%0d); B's up to %0.2f (%0d), from %0.2f (%0d)",
+               what, ntr, SWEEP_SPAN, a_l1, na1, a_f2, na2, b_l1, nb1, b_f2, nb2);
+      if (junk) $display("  (bytes 2/4, A now / B now, showed an output in mid-change in %0d of the %0d reads: unchanged from D7)", njnow, ntr);
+      if (na1 == 0 || na2 == 0 || nb1 == 0 || nb2 == 0) begin $display("  FAIL the sweep did not cross the boundary"); errs = errs + 1; end
+      if (a_l1 - a_f2 >= CLK_NS || b_l1 - b_f2 >= CLK_NS) begin $display("  FAIL the cut moves by a core clock or more"); errs = errs + 1; end
+    end
+  endtask
+
+  // (b) A ramp: from 00 up one code per sample to FF, then FF (each converter its own; RAMP_PAT). The pattern
+  //     never goes down, so an interval reads min = its first sample and max = its last: where the ramp runs
+  //     through a boundary, the interval after it must start exactly one code above where the one before ended
+  //     (a sample lost or counted twice there would show). An interval inside the ramp also holds the codes
+  //     min..max, as many as the samples between the two opcode edges (one core clock of synchroniser either end).
+  task roll_ramp(input [255:0] what, input integer ntr, input real ts, input integer extra);
+    integer i, k, ok, ntile, nwidth, wda, wdb; reg [7:0] pxa, pxb; real pt, expn, tol;
+    begin
+      pat = PAT_RAMP; tol = 1.0 + CLK_NS / ts; ntile = 0; nwidth = 0;
+      for (i = 0; i < ntr; i = i + 1) begin
+        ramp_t = 1.0e18; ai = 8'h00; bi = 8'h00;
+        live(LIVE_CS_MIN, LIVE_ALL); live(LIVE_CS_MIN, LIVE_ALL);
+        expect_live("ramp: before it starts", 8'h00, 8'h00, 8'h00, 8'h00);
+        ramp_t = $realtime + ($urandom(rseed) % 1500); pxa = 8'h00; pxb = 8'h00; pt = t_op;
+        for (k = 0; k < RAMP_READS && !(pxa == 8'hFF && pxb == 8'hFF); k = k + 1) begin
+          live(LIVE_CS_MIN + ($urandom(rseed) % extra), LIVE_ALL); expn = (t_op - pt) / ts; ok = 1;
+          wda = lv[core_pkg::LIVE_I_MAX_A] - lv[core_pkg::LIVE_I_MIN_A] + 1; wdb = lv[core_pkg::LIVE_I_MAX_B] - lv[core_pkg::LIVE_I_MIN_B] + 1;
+          if (pxa != 8'h00 && pxa != 8'hFF) begin ntile = ntile + 1; if (lv[core_pkg::LIVE_I_MIN_A] !== 8'(pxa + 1)) ok = 0; end
+          if (pxb != 8'h00 && pxb != 8'hFF) begin ntile = ntile + 1; if (lv[core_pkg::LIVE_I_MIN_B] !== 8'(pxb + 1)) ok = 0; end
+          if (lv[core_pkg::LIVE_I_MIN_A] != 8'h00 && lv[core_pkg::LIVE_I_MAX_A] != 8'hFF) begin nwidth = nwidth + 1; if (wda - expn > tol || expn - wda > tol) ok = 0; end
+          if (lv[core_pkg::LIVE_I_MIN_B] != 8'h00 && lv[core_pkg::LIVE_I_MAX_B] != 8'hFF) begin nwidth = nwidth + 1; if (wdb - expn > tol || expn - wdb > tol) ok = 0; end
+          if (!ok) begin
+            $display("  FAIL %0s, ramp %0d read %0d (%0.1f samples since the last): A %h..%h B %h..%h after A ..%h B ..%h", what, i, k, expn,
+                     lv[core_pkg::LIVE_I_MIN_A], lv[core_pkg::LIVE_I_MAX_A], lv[core_pkg::LIVE_I_MIN_B], lv[core_pkg::LIVE_I_MAX_B], pxa, pxb);
+            errs = errs + 1;
+          end
+          if (ts == CLK_NS) now_in_range(what);
+          pxa = lv[core_pkg::LIVE_I_MAX_A]; pxb = lv[core_pkg::LIVE_I_MAX_B]; pt = t_op;
+        end
+        if (pxa != 8'hFF || pxb != 8'hFF) begin $display("  FAIL %0s: ramp %0d did not reach FF", what, i); errs = errs + 1; end
+      end
+      $display("%0s, %0d ramps: %0d boundaries inside a ramp, each interval starting one code above where the one before ended; %0d intervals inside a ramp as wide as their time",
+               what, ntr, ntile, nwidth);
+      if (ntile < ntr) begin $display("  FAIL too few boundaries checked"); errs = errs + 1; end
+    end
+  endtask
+
+  // (c) Random spacing, other ops in between. At most one spike in flight: the next is put somewhere ahead only
+  //     once the last has been read. In the end every spike must have been reported exactly once.
+  integer rr_hits_a, rr_hits_b, rr_held, rr_long;
+  task roll_random(input integer nrd);
+    integer i, r, ha, hb, out, sa0, sb0, cls; real csh;
+    begin
+      pat = PAT_FLAT; rr_hits_a = 0; rr_hits_b = 0; rr_held = 0; rr_long = 0; out = 0;
+      live(LIVE_CS_MIN, LIVE_ALL); sa0 = n_spk_a; sb0 = n_spk_b;
+      for (i = 0; i <= nrd; i = i + 1) begin
+        cls = $urandom(rseed) % 100;
+        csh = (cls < 40) ? LIVE_CS_MIN : (cls < 70) ? LIVE_CS_MIN + ($urandom(rseed) % 2000) :
+              (cls < 92) ? LIVE_CS_MIN + ($urandom(rseed) % 20000) : LIVE_CS_MIN + ($urandom(rseed) % 200000);
+        if (i % 100 == 50) begin csh = 3.0e6; rr_long = rr_long + 1; end           // a roll step of 3 ms
+        if (i == nrd) csh = LIVE_CS_MIN + 1000.0;                                 // the last read collects the last spike
+        if (!out && i < nrd - 1 && ($urandom(rseed) % 2) == 0) begin
+          spike_at($realtime + ($urandom(rseed) % 1000) * csh / 1000.0, (($urandom(rseed) % 2) == 0) ? SPIKE_HI : SPIKE_LO); out = 1;
+        end
+        if (i < nrd && ($urandom(rseed) % 3) == 0) begin                          // another op first
+          #(LIVE_CS_MIN); r = $urandom(rseed) % 9;
+          case (r)
+            0: begin frame(8'h04, 8'hFF, 2); frame(8'h05, 8'hFF, 2); end
+            1: begin frame(8'h04, 8'hFF, 1026); frame(8'h05, 8'hFF, 1026); end
+            2: frame(8'hE0, 8'hFF, core_pkg::DBG_I_TPOS_LO);
+            3: frame2(core_pkg::OP_TPOS, 8'h00, 8'd2 + ($urandom(rseed) % 200), 2);
+            4: frame(core_pkg::OP_FORCE, 8'hFF, 0);
+            5: frame(core_pkg::OP_TIMEBASE, $urandom(rseed) % core_pkg::TB_CODES, 1);   // 05 (50 MS/s) among them
+            6: frame(core_pkg::OP_SOURCE, $urandom(rseed) % 2, 1);
+            7: frame(core_pkg::OP_EDGE, core_pkg::EDGE_RISING, 1);
+            default: frame(core_pkg::OP_LEVEL, 8'h90, 1);
+          endcase
+        end
+        live(csh, LIVE_ALL);
+        if (dut.u_cap.st == core_pkg::ST_HELD) rr_held = rr_held + 1;            // (coverage only)
+        ha = flat_hit(lv[core_pkg::LIVE_I_MIN_A], lv[core_pkg::LIVE_I_MAX_A]); hb = flat_hit(lv[core_pkg::LIVE_I_MIN_B], lv[core_pkg::LIVE_I_MAX_B]);
+        if (ha < 0 || hb < 0) begin show_live("FAIL random spacing: not the flat line and one spike"); errs = errs + 1; end
+        else begin rr_hits_a = rr_hits_a + ha; rr_hits_b = rr_hits_b + hb; end
+        now_in_range("random spacing");
+        if (out && !spk_pa && !spk_pb && spk_ta < t_op - SETTLE_NS && spk_tb < t_op - SETTLE_NS) out = 0;
+      end
+      $display("random spacing, %0d reads (%0d of them 3 ms apart, %0d with the record held), other ops between them: A %0d spikes, %0d reported; B %0d, %0d",
+               nrd + 1, rr_long, rr_held, n_spk_a - sa0, rr_hits_a, n_spk_b - sb0, rr_hits_b);
+      if (rr_hits_a != n_spk_a - sa0 || rr_hits_b != n_spk_b - sb0) begin $display("  FAIL a spike lost or counted twice"); errs = errs + 1; end
+      if (rr_held == 0) begin $display("  FAIL no read while a record was held"); errs = errs + 1; end
+    end
+  endtask
+
+  localparam integer SWITCHES = 40;             // changes of the converter clock in (h)
+  integer sw, nsw_junk = 0;
+  task roll_tests;
+    begin
+      $display("op 03, roll extremes:");
+      #(LIVE_CS_MIN); frame(core_pkg::OP_TIMEBASE, 8'h04, 1); frame(core_pkg::OP_LEVEL, 8'h90, 1); frame(core_pkg::OP_EDGE, core_pkg::EDGE_RISING, 1);
+      roll_sweep("125 MHz", 384);
+      roll_ramp("ramp, 125 MHz", 300, CLK_NS, 400);
+      // (d) an op 03 cut before its opcode is complete is no op 03; one of only its opcode (or of the 5 bytes a
+      //     firmware for D7 reads) ends the interval like any other
+      pat = PAT_FLAT; live(LIVE_CS_MIN, LIVE_ALL);
+      spike_at($realtime + 100.0, SPIKE_HI); #300; live(LIVE_CS_MIN, 7); live(LIVE_CS_MIN, LIVE_ALL);
+      expect_live("after an op 03 cut at 7 bits", FLAT_CODE, SPIKE_HI, FLAT_CODE, SPIKE_HI);
+      spike_at($realtime + 100.0, SPIKE_LO); #300; live(LIVE_CS_MIN, 8); live(LIVE_CS_MIN, LIVE_ALL);
+      expect_live("after an op 03 of only its opcode", FLAT_CODE, FLAT_CODE, FLAT_CODE, FLAT_CODE);
+      spike_at($realtime + 100.0, SPIKE_LO); #300; live(LIVE_CS_MIN, 8 * (core_pkg::LIVE_BYTE_B + 1)); live(LIVE_CS_MIN, LIVE_ALL);
+      expect_live("after a 5-byte op 03", FLAT_CODE, FLAT_CODE, FLAT_CODE, FLAT_CODE);
+      // (e) a long interval: 3 ms of the triangle, then 3 ms of the flat line with a spike each way somewhere in it
+      pat = PAT_TRIANGLE; live(LIVE_CS_MIN, LIVE_ALL); live(3.0e6, LIVE_ALL);
+      expect_live("3 ms of the triangle", TRI_LO + TRI_OFS, TRI_HI + TRI_OFS, TRI_LO, TRI_HI);
+      pat = PAT_FLAT; live(LIVE_CS_MIN, LIVE_ALL);
+      spike_at($realtime + 1.0e3 * ($urandom(rseed) % 1400), SPIKE_HI); #1.5e6;
+      spike_at($realtime + 1.0e3 * ($urandom(rseed) % 1400), SPIKE_LO); #1.5e6;
+      live(LIVE_CS_MIN, LIVE_ALL); expect_live("3 ms of flat line with a spike each way", SPIKE_LO, SPIKE_HI, SPIKE_LO, SPIKE_HI);
+      live(LIVE_CS_MIN, LIVE_ALL); expect_live("right after it", FLAT_CODE, FLAT_CODE, FLAT_CODE, FLAT_CODE);
+      // (f) random spacing, the capture held or not, other ops between the reads
+      roll_random(300);
+      // (g) 50 MS/s: the converters' outputs show JUNK_CODE while they change; only the converters' own samples count
+      junk = 1'b1; #(LIVE_CS_MIN); frame(core_pkg::OP_TIMEBASE, core_pkg::TB_50MS, 1); #2000;
+      roll_sweep("50 MS/s, junk between", 384);
+      junk = 1'b0; roll_ramp("ramp, 50 MS/s", 150, S50_NS, 400);
+      // (h) the converter clocks change over, with outputs in mid-change after every 50 MHz period (junk): for
+      //     M50_SWITCH_CYCLES after each change no sample counts, so no junk may reach an interval
+      junk = 1'b1; pat = PAT_FLAT; live(LIVE_CS_MIN, LIVE_ALL);
+      for (sw = 0; sw < SWITCHES; sw = sw + 1) begin
+        #(LIVE_CS_MIN); frame(core_pkg::OP_TIMEBASE, (sw % 2) ? core_pkg::TB_50MS : 8'h04, 1);
+        live(LIVE_CS_MIN + ($urandom(rseed) % 3000), LIVE_ALL);
+        if (lv[core_pkg::LIVE_I_MIN_A] != FLAT_CODE || lv[core_pkg::LIVE_I_MAX_A] != FLAT_CODE
+            || lv[core_pkg::LIVE_I_MIN_B] != FLAT_CODE || lv[core_pkg::LIVE_I_MAX_B] != FLAT_CODE) nsw_junk = nsw_junk + 1;
+      end
+      $display("converter clocks changed over %0d times on a flat line, junk between the 50 MS/s samples: %0d intervals saw a junk code",
+               SWITCHES, nsw_junk);
+      if (nsw_junk != 0) begin $display("  FAIL an output in mid-change counted at a change of the converter clocks"); errs = errs + 1; end
+      junk = 1'b0;
+      // (i) back from 50 MS/s, and a reset (PLL lock lost): no sample counts in it; an op 03 in it reads empty;
+      //     the first interval after it starts when it ends
+      #(LIVE_CS_MIN); frame(core_pkg::OP_TIMEBASE, 8'h04, 1); pat = PAT_FLAT; live(LIVE_CS_MIN, LIVE_ALL); live(LIVE_CS_MIN, LIVE_ALL);
+      expect_live("back at 125 MHz", FLAT_CODE, FLAT_CODE, FLAT_CODE, FLAT_CODE);
+      force dut.u_clk.lock = 1'b0; #300;
+      spike_at($realtime, SPIKE_HI); #100;
+      live(LIVE_CS_MIN, LIVE_ALL); expect_live("op 03 in reset", core_pkg::LIVE_EMPTY_MIN, core_pkg::LIVE_EMPTY_MAX, core_pkg::LIVE_EMPTY_MIN, core_pkg::LIVE_EMPTY_MAX);
+      spike_at($realtime, SPIKE_LO); #100;
+      release dut.u_clk.lock; #(RST_END_NS);
+      if (dut.rst !== 1'b0) begin $display("  FAIL reset not over"); errs = errs + 1; end
+      spike_at($realtime + 100.0, SPIKE_HI); #400;
+      live(LIVE_CS_MIN, LIVE_ALL); expect_live("first op 03 after the reset", FLAT_CODE, SPIKE_HI, FLAT_CODE, SPIKE_HI);
+      //     a reset with no op 03 in it: the first op 03 after it sees only the samples since it ended
+      force dut.u_clk.lock = 1'b0; #300; spike_at($realtime, SPIKE_LO); #100; release dut.u_clk.lock; #(RST_END_NS);
+      spike_at($realtime + 100.0, SPIKE_HI); #400;
+      live(LIVE_CS_MIN, LIVE_ALL); expect_live("first op 03 after a reset without one", FLAT_CODE, SPIKE_HI, FLAT_CODE, SPIKE_HI);
+      live(LIVE_CS_MIN, LIVE_ALL); expect_live("the next", FLAT_CODE, FLAT_CODE, FLAT_CODE, FLAT_CODE);
+      pat = PAT_TRIANGLE; #(LIVE_CS_MIN);
+    end
+  endtask
   integer h, m, racev, racen, racenh; reg [9:0] wpx;
   initial begin
     #300000;
+    // the first op 03 after power-up: every sample since the reset ended, the triangle's whole range (A = B + 40)
+    live(LIVE_CS_MIN, LIVE_ALL); show_live("first op 03");
+    expect_live("first op 03", TRI_LO + TRI_OFS, TRI_HI + TRI_OFS, TRI_LO, TRI_HI); now_in_range("first op 03"); #(LIVE_CS_MIN);
     frame(8'hE0, 8'hFF, 19); $display("E0: %h %h state=%h tb=%h src=%h lvl=%h wp=%h%h held=%h end=%h, P %h%h, then %h %h", rx[3],rx[4],rx[5],rx[6],rx[7],rx[8],rx[9],rx[10],rx[11],rx[12],rx[16],rx[17],rx[18],rx[19]);
     if (rx[3] !== 8'hB5 || rx[12] !== 8'h5B || rx[5][7] !== 1'b1) begin $display("FAIL E0/lock"); errs=errs+1; end
     //     no op 0A yet: P reads back as its reset value, bytes 1-2 stay 00 (the firmware checks them), the rest is 00
@@ -271,7 +558,7 @@ module tb;
     // identity
     frame(8'hE2, 8'hFF, 9);
     $display("E2: %h %h | %h %h ver %h tag %h caps %h depth %h check %h | %h", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7], rx[8], rx[9]);
-    if (rx[0] !== 8'h80 || rx[1] !== 8'h00 || rx[2] !== 8'h4F || rx[3] !== 8'h53 || rx[4] !== 8'h01 || rx[5] !== 8'hD7 || rx[6] !== 8'h3F || rx[7] !== 8'h0A
+    if (rx[0] !== 8'h80 || rx[1] !== 8'h00 || rx[2] !== 8'h4F || rx[3] !== 8'h53 || rx[4] !== core_pkg::PROTO_VER || rx[5] !== dut.TAG || rx[6] !== core_pkg::CAPS || rx[7] !== 8'(core_pkg::ADDR_W)
         || rx[8] !== (rx[2] ^ rx[3] ^ rx[4] ^ rx[5] ^ rx[6] ^ rx[7]) || rx[9] !== 8'h00) begin $display("FAIL identity"); errs=errs+1; end
     frame(8'h04, 8'hFF, 2); if (rx[1][7] !== 1'b0) begin $display("FAIL byte 1 bit 7 after E2"); errs=errs+1; end
     frame(8'h05, 8'hFF, 2);
@@ -377,6 +664,7 @@ module tb;
     if (h) begin check_record(8'h91); check_dir(8'h91, 1); end else begin $display("  FAIL expected a held record"); errs=errs+1; end
     tpos_readback(1000);
     $display("records held by op 09: %0d; requested early: %0d, held exactly 1024 samples after the restart unless a FAIL says otherwise", forced_holds, exact_holds);
+    roll_tests;
     if (errs == 0) $display("ALL CHECKS PASSED"); else $display("CHECKS FAILED: %0d", errs);
     $finish;
   end

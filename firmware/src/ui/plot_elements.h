@@ -17,6 +17,10 @@
 #include "yt_vmap.h"
 #include "plot_pane.h"
 
+/* A trace is this many rows thick: the sample's row and the rows under it
+ * (Y-T, roll and the demo picture). */
+#define SCOPE_TRACE_ROWS 2
+
 /* The graticule of the time views in pane p (scope_geom.h, plot_pane.h):
  * dotted lines every division, a solid centre cross, in the 301 columns from
  * 0. Columns right of them carry none. */
@@ -24,34 +28,46 @@ void plot_grid_paint(const theme_t *th, const plot_pane_t *p, uint16_t x, const 
 /* The same as a rule for one pixel: its colour into *c, or false. */
 bool plot_grid_px(const theme_t *th, const plot_pane_t *p, uint16_t x, int y, uint16_t *c);
 
-/* What one column of one trace shows. */
+/* What one column of one trace shows. A column stands for a span of codes,
+ * its lowest to its highest: one sample (both the same), or a roll point's
+ * extremes (scope_roll.h). Each end has its own tip. */
 typedef struct {
     bool     on;                /* the trace has a sample in this column */
-    int16_t  y;                 /* its row, kept on the map's band */
-    int16_t  from;              /* the previous column's row, -1 when there is none */
-    int16_t  lo, hi;            /* rows drawn in `color`: the sample's and the span to the previous column's */
-    int16_t  tip_lo, tip_hi;    /* the rows of the sample alone ... */
+    int16_t  y, y2;             /* the rows of its highest and its lowest code (y <= y2), kept on the band */
+    int16_t  from;              /* the row of the previous column's span it is joined to, -1 when there is none */
+    int16_t  lo, hi;            /* rows drawn in `color`: the span, its thickness and the join */
+    int16_t  tip_lo, tip_hi;    /* the rows of the top end (the highest code) ... */
+    uint16_t tip;               /* ... and their colour: a clip colour when that end is cut off, else `color` */
+    int16_t  tip2_lo, tip2_hi;  /* the same for the bottom end (the lowest code) */
+    uint16_t tip2;
     uint16_t color;
-    uint16_t tip;               /* ... and their colour: a clip colour when the sample is cut off, else `color` */
-    bool     off_plot;          /* the sample is valid but off the plot (and not at the converter's limit) */
+    bool     off_plot;          /* an end is valid but off the plot (and not at the converter's limit) */
 } plot_trace_col_t;
 
 /* Work out one column of a trace.
  *   map       the band the trace is drawn in (yt_vmap.h);
- *   landed    the row the column's sample lands on through the caller's
- *             own code-to-row transform, on or off that band;
- *   joined    there is a previous column to join to, whose row is prev;
+ *   landed_top, landed_bot
+ *             the rows the column's highest and lowest code land on through
+ *             the caller's own code-to-row transform, on or off that band
+ *             (landed_top <= landed_bot; equal for one sample);
+ *   joined    there is a previous column to join to, whose span covered
+ *             rows prev_top..prev_bot (its y and y2);
  *   seen_end  the first row that cannot be seen (the measurement strip's
- *             top): a sample that lands there or beyond the map's band is
+ *             top): an end that lands there or beyond the map's band is
  *             off the plot and is drawn on the last rows that can be seen;
- *   at_rail   the trace sits at the converter's limit here
- *             (plot_rail_columns);
+ *   rail_top, rail_bot
+ *             that end sits at the converter's limit here
+ *             (plot_rail_columns over the highest codes, over the lowest);
  *   color     the trace's colour in this column.
- * A trace is SCOPE_TRACE_ROWS thick. A cut-off sample colours its own rows
- * only, the converter's limit before off the plot; the span to the previous
- * column keeps `color`. */
-void plot_trace_col(plot_trace_col_t *t, const yt_vmap_t *map, int landed, bool joined, int16_t prev,
-                    int seen_end, bool at_rail, uint16_t color, const theme_t *th);
+ * A trace is SCOPE_TRACE_ROWS thick: the span covers y..y2 and the rows
+ * under y2. Where the previous column's span does not meet this one, the
+ * join runs from its nearer end; one sample per column is drawn exactly as a
+ * sample joined to the one before. A cut-off end colours its own rows only,
+ * the converter's limit before off the plot; the span and the join keep
+ * `color`. */
+void plot_trace_col(plot_trace_col_t *t, const yt_vmap_t *map, int landed_top, int landed_bot, bool joined,
+                    int16_t prev_top, int16_t prev_bot, int seen_end, bool rail_top, bool rail_bot,
+                    uint16_t color, const theme_t *th);
 
 /* Paint the column; nothing when !on. */
 void plot_trace_paint(const plot_trace_col_t *t, const canvas_strip_t *s);

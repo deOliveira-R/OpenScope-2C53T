@@ -253,6 +253,7 @@ _ezw_record = .;
     */scope_cal.o(.rodata.mv_per_count .rodata.stock_nominal_mv .rodata.tier_by_range)
     */scope_furniture.o(.rodata.CSWTCH.* .rodata.view_table)
     */scope_measure.o(.rodata.prm_labels)
+    */scope_roll_meas.o(.rodata.roll_mid_only)
     */scope_screen.o(.rodata.view_table)
     */scope_spectrum.o(.rodata.wn.*)
     */scope_split.o(.rodata.k_half_draw .rodata.view_table)

@@ -4,12 +4,12 @@
 #ifndef FPGA_CORE_REGS_H
 #define FPGA_CORE_REGS_H
 
-#define FPGA_CORE_TAG                0xD7u   /* the build this header was made with */
+#define FPGA_CORE_TAG                0xD8u   /* the build this header was made with */
 
 /* opcodes (first byte of a frame) */
 #define FPGA_CORE_OP_TIMEBASE        0x01u   /* 01 vv  timebase code */
 #define FPGA_CORE_OP_LEGACY02        0x02u   /* 02 vv  accepted, no effect (the firmware's arm burst sends 02 03) */
-#define FPGA_CORE_OP_LIVE            0x03u   /* 03     byte 2 = converter A now, byte 4 = converter B now */
+#define FPGA_CORE_OP_LIVE            0x03u   /* 03     byte 2 = converter A now, byte 4 = B now; 5..8 extremes since the op 03 before */
 #define FPGA_CORE_OP_REC_A           0x04u   /* 04     record of converter A */
 #define FPGA_CORE_OP_REC_B           0x05u   /* 05     record of converter B */
 #define FPGA_CORE_OP_SOURCE          0x06u   /* 06 vv  trigger source, bit 0: 0 = A, 1 = B */
@@ -42,6 +42,12 @@
 #define FPGA_CORE_REC_FIRST_SAMPLE   3u      /* reply byte of sample 0 */
 #define FPGA_CORE_LIVE_BYTE_A        2u      /* op 03: reply byte of converter A */
 #define FPGA_CORE_LIVE_BYTE_B        4u      /* op 03: reply byte of converter B */
+#define FPGA_CORE_LIVE_I_MIN_A       5u      /* op 03: reply byte of converter A's minimum */
+#define FPGA_CORE_LIVE_I_MAX_A       6u      /* ... A's maximum */
+#define FPGA_CORE_LIVE_I_MIN_B       7u      /* ... B's minimum */
+#define FPGA_CORE_LIVE_I_MAX_B       8u      /* ... B's maximum: the last byte of op 03 */
+#define FPGA_CORE_LIVE_EMPTY_MIN     0xFFu   /* the highest code: every sample is at or below it */
+#define FPGA_CORE_LIVE_EMPTY_MAX     0x00u   /* the lowest code */
 
 /* op E0: reply bytes of the status block */
 #define FPGA_CORE_DBG_I_HEAD         3u      /* B5 */
@@ -82,7 +88,8 @@
 #define FPGA_CORE_CAP_LOCKRST        0x08u   /* capture held until the PLL has locked; E0 byte 15 counts losses */
 #define FPGA_CORE_CAP_FORCE          0x10u   /* op 09 holds a record without a trigger; byte 1 bit 3 of ops 04/05 marks it */
 #define FPGA_CORE_CAP_TPOS           0x20u   /* op 0A sets the trigger position; E0 bytes 16-17 read it back */
-#define FPGA_CORE_CAPS               0x3Fu
+#define FPGA_CORE_CAP_RPEAK          0x80u   /* op 03 bytes 5-8: each converter's min and max since the op 03 before */
+#define FPGA_CORE_CAPS               0xBFu
 
 /* SPI framing */
 #define FPGA_CORE_BYTE_I_W           5u      /* reply bytes 0..31 told apart */
@@ -98,6 +105,7 @@
 #define FPGA_CORE_RST_TPOS           0x200u  /* until op 0A: the crossing in the middle, as in D6 and before */
 #define FPGA_CORE_TRIG_INDEX         512u    /* a held record's trigger crossing, counted from the seam, until op 0A */
 #define FPGA_CORE_READY_PULSE_CYCLES 1023u   /* PC0 low for this many core clock cycles (8.2 us) when a pair starts */
+#define FPGA_CORE_M50_SWITCH_CYCLES  11u
 #define FPGA_CORE_LOCK_OK_CYCLES     255u    /* the PLL must stay locked this many cycles (2 us) before the capture runs */
 
 /* capture state, as the E0 block shows it */

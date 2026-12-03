@@ -15,7 +15,11 @@
 //             trigger: it has no crossing at s + 1024 - P.
 //   09        hold a record without a trigger, as soon as the memory is all newer than the last restart
 //             (capture.sv). Not a register write: the capture in flight is not dropped.
-//   03        byte 2 = converter A now, byte 4 = converter B now.
+//   03        byte 2 = converter A now, byte 4 = converter B now (the latest samples before the frame began).
+//             From D8 (CAP_RPEAK): bytes 5, 6 = min, max of converter A, bytes 7, 8 = min, max of B, over every
+//             sample since the op 03 before (live_peak.sv defines the interval exactly). Every op 03 whose
+//             opcode byte completes ends one interval and starts the next, however many bytes it reads.
+//             min > max (FF, 00): no sample in the interval (it lay wholly in a reset).
 //   E0        debug: B5, TAG, state (lock, pair held, edge[1:0], 0, forced, capture state), timebase, source, level,
 //             write pointer (2), records held so far, 5B, 50 MS/s cycles, {hysteresis, 00, edge},
 //             times the PLL lost lock, P (2: high byte first), then 00 to the end of the frame. Byte 15 repeated to
@@ -46,6 +50,7 @@ module cmd #(
   output logic                         rd04_tog,    // toggles when an op 04 starts a pair
   output logic                         pair_op05,   // this frame is the op 05 of a pair (a flop: it crosses)
   output logic                         force_tog,   // toggles with every op 09
+  output logic                         live_tog,    // toggles with every op 03
   // from the 125 MHz side
   input  wire                          held,        // live (synchronised here)
   input  wire                          lock,
@@ -55,7 +60,11 @@ module cmd #(
   input  wire  core_pkg::cap_state_e   snap_st,
   input  wire                          snap_forced,
   input  wire  [7:0]                   snap_a,
-  input  wire  [7:0]                   snap_b
+  input  wire  [7:0]                   snap_b,
+  input  wire  [7:0]                   live_mn_a,   // roll extremes: still from 32 SCLK edges after the opcode on (cmd_sync)
+  input  wire  [7:0]                   live_mx_a,
+  input  wire  [7:0]                   live_mn_b,
+  input  wire  [7:0]                   live_mx_b
 );
   logic [7:0] op = 8'd0;
   logic       pair_held = 1'b0;
@@ -63,7 +72,7 @@ module cmd #(
   logic [7:0] tpos_hi = 8'd0;                          // op 0A: the high byte, kept until the low byte arrives
   initial begin
     regs = {core_pkg::RST_TB, core_pkg::RST_SRC, core_pkg::RST_LVL, 2'b00, 4'd0, T50A, T50B, core_pkg::RST_TPOS};
-    cfg_tog = 1'b0; rd04_tog = 1'b0; rd_addr = '0; pair_op05 = 1'b0; force_tog = 1'b0;
+    cfg_tog = 1'b0; rd04_tog = 1'b0; rd_addr = '0; pair_op05 = 1'b0; force_tog = 1'b0; live_tog = 1'b0;
   end
 
   // ---- opcode and register writes
@@ -74,6 +83,7 @@ module cmd #(
       pair_op05 <= (rx_byte == core_pkg::OP_REC_B) && pair_held;   // an op 04 changes pair_held and clears this
       if (rx_byte == core_pkg::OP_REC_A) begin pair_held <= h2; if (h2) rd04_tog <= ~rd04_tog; end
       if (rx_byte == core_pkg::OP_FORCE) force_tog <= ~force_tog;
+      if (rx_byte == core_pkg::OP_LIVE)  live_tog <= ~live_tog;
     end
     if (!cs_n && byte_i == 1 && bit_i == 3'd7) begin
       if (op == core_pkg::OP_TIMEBASE) begin regs.tb  <= rx_byte; cfg_tog <= ~cfg_tog; end
@@ -116,9 +126,16 @@ module cmd #(
     else if (op == core_pkg::OP_REC_B && tx_byte_i >= core_pkg::REC_FIRST_SAMPLE) tx_byte = rd_q[15:8];
     else if (is_rec && tx_byte_i == core_pkg::SEAM_I_HI) tx_byte = seam_v ? {4'b0, snap_forced, 1'b1, snap_wp[9:8]} : 8'h00;   // SEAM_FORCED, SEAM_VALID, seam 9:8
     else if (is_rec && tx_byte_i == core_pkg::SEAM_I_LO) tx_byte = seam_v ? snap_wp[7:0] : 8'h00;
-    else if (op == core_pkg::OP_LIVE) begin
-      if (tx_byte_i == core_pkg::LIVE_BYTE_A) tx_byte = snap_a; else if (tx_byte_i == core_pkg::LIVE_BYTE_B) tx_byte = snap_b;
-    end else if (op == core_pkg::OP_DBG_STAT) case (tx_byte_i)
+    else if (op == core_pkg::OP_LIVE) case (tx_byte_i)
+        core_pkg::LIVE_BYTE_A:  tx_byte = snap_a;
+        core_pkg::LIVE_BYTE_B:  tx_byte = snap_b;
+        core_pkg::LIVE_I_MIN_A: tx_byte = live_mn_a;
+        core_pkg::LIVE_I_MAX_A: tx_byte = live_mx_a;
+        core_pkg::LIVE_I_MIN_B: tx_byte = live_mn_b;
+        core_pkg::LIVE_I_MAX_B: tx_byte = live_mx_b;
+        default: tx_byte = 8'h00;
+      endcase
+    else if (op == core_pkg::OP_DBG_STAT) case (tx_byte_i)
         core_pkg::DBG_I_HEAD:  tx_byte = core_pkg::DBG_HEAD;
         core_pkg::DBG_I_TAG:   tx_byte = TAG;
         core_pkg::DBG_I_STATE: tx_byte = state;
