@@ -32,6 +32,7 @@
 #include "fuse_table.h"
 #include "fuse_model.h"
 #include "FreeRTOS.h"
+#include "heap_opt.h"
 #include <stdio.h>
 #include "fpga.h"
 #include "shared_mem.h"
@@ -948,7 +949,7 @@ static meter_ext_t *mx;
 static meter_ext_t *meter_ext(void)
 {
     if (!mx) {
-        mx = (meter_ext_t *)pvPortMalloc(sizeof(*mx));
+        mx = (meter_ext_t *)heap_take_optional(sizeof(*mx));
         if (mx) memset(mx, 0, sizeof(*mx));
     }
     return mx;

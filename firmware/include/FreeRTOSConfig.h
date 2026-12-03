@@ -38,8 +38,13 @@
  * (xMinimumEverFreeBytesRemaining, guest-coldtrace, unit #2, 2026-08-26 —
  * one build, one session). 1 KB moves from the idle part of the heap to the
  * link-time budget; ~11 KB of heap headroom remains. Re-measure the low-water
- * mark before taking any more. */
-#define configTOTAL_HEAP_SIZE                   ((size_t)(31744))
+ * mark before taking any more.
+ * 32 KB again (2026-12-03): the optional users together (drivers/heap_opt.h:
+ * CAN readout, X-Y, mask, meter views, the FPGA design decoder) ask 10,876 B
+ * and 10,760 B were free after boot, so with all of them on a change of design
+ * (entering Bus) was refused. The 1 KB comes from the main (interrupt) stack's
+ * room, 5.2 KB of which 1.1 KB was the deepest use seen (`fpga perf`). */
+#define configTOTAL_HEAP_SIZE                   ((size_t)(32768))
 #define configAPPLICATION_ALLOCATED_HEAP        0
 
 /* Queue and semaphore features (used heavily by original firmware) */

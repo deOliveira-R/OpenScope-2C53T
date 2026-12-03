@@ -5,6 +5,7 @@
 #include "fpga.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "heap_opt.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -39,7 +40,7 @@ static mask_pf_reason_t  g_teach_last_reject;
 static bool ensure_alloc(void)
 {
     if (g_m != NULL) return true;
-    uint8_t *blk = (uint8_t *)pvPortMalloc(sizeof(mask_pf_t) + MASK_PF_BUF_BYTES);
+    uint8_t *blk = (uint8_t *)heap_take_optional(sizeof(mask_pf_t) + MASK_PF_BUF_BYTES);
     if (blk == NULL) return false;
     mask_pf_t *m = (mask_pf_t *)blk;
     mask_pf_init(m, blk + sizeof(mask_pf_t));

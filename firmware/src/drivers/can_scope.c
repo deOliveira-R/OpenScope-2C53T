@@ -3,6 +3,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "semphr.h"
+#include "heap_opt.h"
 #include "fpga.h"
 #include "scope_timebase.h"
 
@@ -43,7 +44,7 @@ static bool work_get(void)
         if (!g_lock) return false;
     }
     if (!g_w) {
-        g_w = (can_scope_work_t *)pvPortMalloc(sizeof(*g_w));
+        g_w = (can_scope_work_t *)heap_take_optional(sizeof(*g_w));
         if (!g_w) return false;
         can_bus_stats_reset(&g_w->stats);
     }

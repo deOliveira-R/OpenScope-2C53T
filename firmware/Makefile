@@ -116,6 +116,7 @@ C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
 C_SOURCES += src/drivers/fpga_builtin_cores.c
 C_SOURCES += src/util/inflate.c
+C_SOURCES += src/drivers/heap_opt.c
 C_SOURCES += src/drivers/fpga_meter_plan.c
 C_SOURCES += src/drivers/dac.c
 C_SOURCES += src/drivers/dac_output.c

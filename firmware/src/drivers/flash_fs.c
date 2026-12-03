@@ -16,6 +16,7 @@
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
+#include "heap_opt.h"
 
 #include <string.h>
 
@@ -507,7 +508,7 @@ flash_fs_error_t flash_fs_raw_write_block(uint32_t addr, const void *data, uint3
     flash_fs_raw_spi_init_once();
 
     /* 4KB RMW scratch from the FreeRTOS heap (no permanent BSS cost). */
-    uint8_t *sector_buf = (uint8_t *)pvPortMalloc(W25Q_SECTOR_SIZE);
+    uint8_t *sector_buf = (uint8_t *)heap_take_optional(W25Q_SECTOR_SIZE);
     if (sector_buf == NULL) {
         return FLASH_FS_ERR_WRITE;
     }

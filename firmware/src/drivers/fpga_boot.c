@@ -9,6 +9,7 @@
 
 #include "fpga_internal.h"
 #include "fpga_builtin_cores.h"   /* the built-in cores, unpacked while they are sent */
+#include "heap_opt.h"            /* the decoder's block */
 #include "watchdog.h"            /* watchdog_boot_feed between the upload's stages */
 #include "../dsp/bus_ident.h"    /* the bus core's answer to E2 */
 
@@ -121,30 +122,13 @@ static uint8_t         bb_outcome;       /* BB_* */
 
 static bool            bb_arm_live;      /* BB_NOT_EMPTY: still run the arm writes (a design is running and stays) */
 
-/* heap_4's cost of a block (FreeRTOS heap_4.c): a header (BlockLink_t, a pointer and a size, rounded to
- * portBYTE_ALIGNMENT, its xHeapStructSize) before the size asked, which is rounded up to portBYTE_ALIGNMENT too. */
-#define HEAP4_BLOCK_HEADER  ((sizeof(void *) + sizeof(size_t) + portBYTE_ALIGNMENT_MASK) & ~(size_t)portBYTE_ALIGNMENT_MASK)
-#define BUILTIN_SRC_BLOCK   ((sizeof(fpga_builtin_src_t) + HEAP4_BLOCK_HEADER + portBYTE_ALIGNMENT_MASK) & \
-                             ~(size_t)portBYTE_ALIGNMENT_MASK)
-_Static_assert(BUILTIN_SRC_BLOCK < configTOTAL_HEAP_SIZE, "the decoder fits the heap");
-
 /* The decoder's memory comes from the heap for one upload: not a permanent static (the RAM is nearly all taken)
- * and not the stack (the input task enters Bus with about 1 KB of its stack free). pvPortMalloc failing is fatal
- * here (configUSE_MALLOC_FAILED_HOOK), so it is asked only for a block the heap has, the check and the allocation
- * with the scheduler suspended. A heap nothing has used yet (heap_4 sets itself up on its first allocation) reads
- * empty and is all free. Works before the scheduler starts, as pvPortMalloc does. */
+ * and not the stack (the input task enters Bus with about 1 KB of its stack free). The heap keeps a block for it:
+ * no optional user may take it (heap_opt.h), so a design change is not refused for what else is switched on. */
 fpga_builtin_src_t *fpga_builtin_open(const fpga_builtin_core_t *core)
 {
     if (core == NULL) return NULL;
-    fpga_builtin_src_t *src = NULL;
-    vTaskSuspendAll();
-    {
-        HeapStats_t hs;
-        vPortGetHeapStats(&hs);
-        if (hs.xNumberOfSuccessfulAllocations == 0u || hs.xSizeOfLargestFreeBlockInBytes >= BUILTIN_SRC_BLOCK)
-            src = pvPortMalloc(sizeof *src);
-    }
-    (void)xTaskResumeAll();
+    fpga_builtin_src_t *const src = heap_take(sizeof *src);
     if (src != NULL) fpga_builtin_src_init(src, core);
     return src;
 }

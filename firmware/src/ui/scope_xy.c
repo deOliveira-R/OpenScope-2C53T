@@ -322,8 +322,8 @@ static bool xy_pane_draw(const plot_pane_t *p, bool all, const xy_trail_t *t)
      * first frame with data and kept. */
     static uint8_t *xy_xs, *xy_ys;
     if (have && (xy_xs == NULL || xy_ys == NULL)) {
-        if (xy_xs == NULL) xy_xs = pvPortMalloc(FPGA_ADC_BUF_SIZE);
-        if (xy_ys == NULL) xy_ys = pvPortMalloc(FPGA_ADC_BUF_SIZE);
+        if (xy_xs == NULL) xy_xs = heap_take_optional(FPGA_ADC_BUF_SIZE);
+        if (xy_ys == NULL) xy_ys = heap_take_optional(FPGA_ADC_BUF_SIZE);
         if (xy_xs == NULL || xy_ys == NULL) have = false;
     }
 

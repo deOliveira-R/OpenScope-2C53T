@@ -431,7 +431,10 @@ void cmd_can_screen(const char *args)
 {
     while (args && *args == ' ') args++;
     if (args && *args) {
-        if      (strncmp(args, "on",  2) == 0) can_scope_screen_set(true);
+        if      (strncmp(args, "on",  2) == 0) {
+            can_scope_screen_set(true);
+            if (!can_scope_screen_on()) { usb_send_str("ERR: can screen: no memory for the decoder\r\n"); return; }
+        }
         else if (strncmp(args, "off", 3) == 0) can_scope_screen_set(false);
         else { usb_send_str("Usage: can screen [on|off]\r\n"); return; }
     }
