@@ -1,8 +1,9 @@
 /*
- * The FPGA designs built into the image (src/drivers/fpga_bitstream_core.h,
- * generated from fpga/core's .fs; the released bus cores,
- * fpga_builtin_cores.h, from fpga/bus's): is each a complete Gowin
- * configuration stream for THIS chip? A stream for another device is refused
+ * The FPGA designs built into the image (fpga_builtin_cores.h: the capture
+ * core, from fpga/core's .fs; the released bus cores, from fpga/bus's), each
+ * unpacked through the upload's own source (fpga_builtin_payload, in the
+ * upload's chunks, FPGA_UPLOAD_CHUNK): does it unpack to its length and CRC-32, and is
+ * it a complete Gowin configuration stream for THIS chip? A stream for another device is refused
  * by the FPGA (IDCODE check) and the unit would boot with no capture core, or
  * Bus would have no core, so the test fails the build first. The layout is Gowin's for the GW1N family:
  * 0xFF padding, sync word, IDCODE check, "write SRAM" with the frame count,
@@ -12,9 +13,11 @@
  */
 #include <stdio.h>
 #include <stdint.h>
-#include "fpga_bitstream_core.h"
+#include <string.h>
 #include "fpga_builtin_cores.h"
+#include "fpga_boot.h"                  /* FPGA_UPLOAD_CHUNK */
 #include "fpga_cores.h"
+#include "cal_backup_core.h"            /* the project's CRC-32 (zlib's) */
 
 #define GW_SYNC_OFF      0x16u   /* A5 C3 after 22 bytes of 0xFF */
 #define GW_IDCODE_OFF    0x18u   /* 06 00 00 00 + the IDCODE */
@@ -60,21 +63,50 @@ static int check_stream(const char *name, const uint8_t *b, uint32_t size)
     return fails;
 }
 
+static fpga_builtin_src_t src;
+static uint8_t stream[FCORE_MAX_LEN];
+
+/* The core unpacked through fpga_builtin_payload into stream[]: failures. */
+static int unpack(const fpga_builtin_core_t *c)
+{
+    int fails = 0;
+    fpga_builtin_src_init(&src, c);
+    uint32_t off = 0;
+    while (off < c->size) {
+        const uint32_t n = c->size - off < FPGA_UPLOAD_CHUNK ? c->size - off : FPGA_UPLOAD_CHUNK;
+        if (!fpga_builtin_payload(&src, off, stream + off, n)) break;
+        off += n;
+    }
+    if (off != c->size) { printf("FAIL %s: unpacked %u of %u bytes\n", c->name, (unsigned)off, (unsigned)c->size); fails++; }
+    const uint32_t crc = cal_backup_crc32(stream, c->size);
+    if (crc != c->crc32) { printf("FAIL %s: CRC-32 %08X, want %08X\n", c->name, (unsigned)crc, (unsigned)c->crc32); fails++; }
+    uint8_t b[1];
+    if (fpga_builtin_payload(&src, c->size, b, sizeof b)) { printf("FAIL %s: a byte past the end\n", c->name); fails++; }
+
+    /* One pass: a skipped or repeated offset fails (no seek); offset 0 starts over. */
+    uint8_t first[FPGA_UPLOAD_CHUNK];
+    if (!fpga_builtin_payload(&src, 0, first, sizeof first) || memcmp(first, stream, sizeof first) != 0 ||
+        fpga_builtin_payload(&src, 2u * FPGA_UPLOAD_CHUNK, first, sizeof first) ||
+        fpga_builtin_payload(&src, 0u + 1u, first, sizeof first) ||
+        !fpga_builtin_payload(&src, 0, first, sizeof first) || memcmp(first, stream, sizeof first) != 0) {
+        printf("FAIL %s: payload order (seek refused, restart at 0)\n", c->name);
+        fails++;
+    }
+    printf("test_fpga_bitstream: %s unpacked %u -> %u bytes, CRC-32 %08X\n", c->name, (unsigned)c->packed_len,
+           (unsigned)off, (unsigned)crc);
+    return fails;
+}
+
 int main(void)
 {
     int fails = 0;
-    if (sizeof fpga_bitstream_core != FPGA_BITSTREAM_CORE_SIZE) { printf("FAIL size macro\n"); fails++; }
-    fails += check_stream(FPGA_BITSTREAM_NAME, fpga_bitstream_core, FPGA_BITSTREAM_CORE_SIZE);
-    static const uint8_t families[] = { FCORE_FAMILY_BUS, FCORE_FAMILY_CAN };
+    static const uint8_t families[] = { FCORE_FAMILY_CAPTURE, FCORE_FAMILY_BUS, FCORE_FAMILY_CAN };
     for (unsigned i = 0; i < sizeof families; i++) {
         const fpga_builtin_core_t *c = fpga_builtin_core(families[i]);
         if (c == NULL || c->family != families[i]) { printf("FAIL no built-in core of family %u\n", families[i]); fails++; continue; }
-        if (c->len > FCORE_MAX_LEN) { printf("FAIL %s longer than a store entry\n", c->name); fails++; }
-        uint8_t first[4];
-        if (!fpga_builtin_payload((void *)c, c->len - sizeof first, first, sizeof first) ||
-            fpga_builtin_payload((void *)c, c->len - 1u, first, sizeof first)) { printf("FAIL %s payload bounds\n", c->name); fails++; }
-        fails += check_stream(c->name, c->data, c->len);
+        if (c->size > FCORE_MAX_LEN) { printf("FAIL %s longer than a store entry\n", c->name); fails++; continue; }
+        fails += unpack(c);
+        fails += check_stream(c->name, stream, c->size);
     }
-    if (fpga_builtin_core(FCORE_FAMILY_CAPTURE) != NULL) { printf("FAIL the capture core is the boot design, not listed\n"); fails++; }
     return fails ? 1 : 0;
 }

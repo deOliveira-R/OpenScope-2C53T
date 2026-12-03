@@ -114,8 +114,8 @@ C_SOURCES += src/ui/bus_auto.c
 C_SOURCES += src/ui/bus_trig_screen.c
 C_SOURCES += src/drivers/scope_frontend.c
 C_SOURCES += src/drivers/meter_link.c
-C_SOURCES += src/drivers/fpga_bitstream_core.c
 C_SOURCES += src/drivers/fpga_builtin_cores.c
+C_SOURCES += src/util/inflate.c
 C_SOURCES += src/drivers/fpga_meter_plan.c
 C_SOURCES += src/drivers/dac.c
 C_SOURCES += src/drivers/dac_output.c
@@ -1356,17 +1356,32 @@ test-math-channel: $(BUILD_DIR)/test_math_channel
 	$<
 .PHONY: test-math-channel test-persistence
 
-# The built-in FPGA designs (the capture core, the released bus cores) are
-# complete Gowin streams for this chip. See tests/test_fpga_bitstream.c.
-$(BUILD_DIR)/test_fpga_bitstream: tests/test_fpga_bitstream.c src/drivers/fpga_bitstream_core.c \
-                                  src/drivers/fpga_bitstream_core.h src/drivers/fpga_builtin_cores.c \
-                                  src/drivers/fpga_builtin_cores.h src/drivers/fpga_bitstream_bus.h \
-                                  src/drivers/fpga_bitstream_can.h src/util/fpga_cores.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O1 -Wall -Wextra -Werror -Isrc/drivers -Isrc/util $< src/drivers/fpga_bitstream_core.c \
-		src/drivers/fpga_builtin_cores.c -o $@
+# The built-in FPGA designs (the capture core, the released bus cores) unpack,
+# through the upload's source, to complete Gowin streams for this chip. See
+# tests/test_fpga_bitstream.c.
+FPGA_BUILTIN_DEPS = src/drivers/fpga_builtin_cores.c src/drivers/fpga_builtin_cores.h \
+                    src/drivers/fpga_bitstream_core.h src/drivers/fpga_bitstream_bus.h \
+                    src/drivers/fpga_bitstream_can.h src/util/inflate.c src/util/inflate.h
+$(BUILD_DIR)/test_fpga_bitstream: tests/test_fpga_bitstream.c $(FPGA_BUILTIN_DEPS) src/util/fpga_cores.h \
+                                  src/drivers/fpga_boot.h src/util/cal_backup_core.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O1 -Wall -Wextra -Werror -Isrc/drivers -Isrc/util $< src/drivers/fpga_builtin_cores.c \
+		src/util/inflate.c src/util/cal_backup_core.c -o $@
 
 .PHONY: test-fpga-bitstream
 test-fpga-bitstream: $(BUILD_DIR)/test_fpga_bitstream
+	$<
+
+# The raw DEFLATE decoder (src/util/inflate.c): the three built-in streams at
+# several chunk sizes, the fixture's cases (tests/fixtures/inflate_fixture.h,
+# made by scripts/gen_inflate_fixture.py), malformed and damaged input. See
+# tests/test_inflate.c.
+$(BUILD_DIR)/test_inflate: tests/test_inflate.c tests/fixtures/inflate_fixture.h $(FPGA_BUILTIN_DEPS) \
+                           src/util/cal_backup_core.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/util -Isrc/drivers -Itests $< src/util/inflate.c \
+		src/util/cal_backup_core.c -o $@
+
+.PHONY: test-inflate
+test-inflate: $(BUILD_DIR)/test_inflate
 	$<
 
 $(BUILD_DIR)/test_persistence: tests/test_persistence.c src/ui/persistence.c src/ui/persistence.h src/ui/scope_state.h src/dsp/shared_mem.c | $(BUILD_DIR)

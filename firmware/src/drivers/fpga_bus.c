@@ -902,10 +902,11 @@ bool fpga_bus_load(fcore_family_t fam, fcore_pick_t pick, const char **why)
     }
     fpga_reload_report_t rep;
     fpga_reload_status_t rs = FPGA_RELOAD_OK;
+    bool reloaded = false;                     /* a try of this call has cycled the FPGA */
     for (uint8_t i = 0u; i < n; i++) {
         const bool from_store = srcs[i] == FCORE_SRC_STORED;
         rs = from_store ? fpga_reload(fcore_payload, &info, info.len, &rep)
-                        : fpga_reload(fpga_builtin_payload, (void *)bi, bi->len, &rep);
+                        : fpga_reload_builtin((uint8_t)fam, &rep);
         /* the core's own identity must name the family asked for (fpga_bus_service adopts it) */
         if (rs == FPGA_RELOAD_OK && fpga_bus_loaded_family() == (uint8_t)fam) {
             if (from_store) snprintf(src_text, sizeof src_text, "stored, entry %u '%s'", (unsigned)info.entry, info.name);
@@ -913,12 +914,16 @@ bool fpga_bus_load(fcore_family_t fam, fcore_pick_t pick, const char **why)
             src_load = fboot.core_loads;
             return true;
         }
-        *why = rs != FPGA_RELOAD_OK ? (from_store ? "the stored core did not load" : "the built-in core did not load") :
+        *why = rs == FPGA_RELOAD_NO_MEMORY ? "no memory to unpack the built-in core" :
+               rs != FPGA_RELOAD_OK ? (from_store ? "the stored core did not load" : "the built-in core did not load") :
                fpga_core_kind() != FPGA_CORE_BUS ? (from_store ? "the stored core is not a bus core" : "the built-in core is not a bus core") :
                (from_store ? "the stored core is of another family" : "the built-in core is of another family");
         if (rs == FPGA_RELOAD_NOT_EMPTY) return false;   /* the FPGA did not power down: the design in stays */
+        /* no memory before any try touched the FPGA: the design in stays */
+        if (rs == FPGA_RELOAD_NO_MEMORY && !reloaded) return false;
+        reloaded = reloaded || rs != FPGA_RELOAD_NO_MEMORY;
     }
-    (void)fpga_reload(NULL, NULL, 0, &rep);           /* none would do: the capture core back */
+    (void)fpga_reload_builtin(FCORE_FAMILY_CAPTURE, &rep);   /* none would do: the capture core back */
     return false;
 }
 
@@ -933,8 +938,11 @@ bool fpga_bus_exit(const char **why)
     const char *dummy; if (!why) why = &dummy;
     if (fpga_core_kind() != FPGA_CORE_BUS) return true;
     fpga_reload_report_t rep;
-    if (fpga_reload(NULL, NULL, 0, &rep) != FPGA_RELOAD_OK || fpga_core_kind() != FPGA_CORE_CAPTURE) {
-        *why = "the capture core did not come back (fpga reload builtin)"; return false;
+    const fpga_reload_status_t rs = fpga_reload_builtin(FCORE_FAMILY_CAPTURE, &rep);
+    if (rs != FPGA_RELOAD_OK || fpga_core_kind() != FPGA_CORE_CAPTURE) {
+        *why = rs == FPGA_RELOAD_NO_MEMORY ? "no memory to unpack the capture core; the bus core stays"
+                                           : "the capture core did not come back (fpga reload builtin)";
+        return false;
     }
     st.running = false;
     fpga_scope_posture_gen++;                  /* the scope's settings stored meanwhile go to the core (model_hw_fw.c) */

@@ -2,13 +2,13 @@
  * OpenScope 2C53T - FPGA design upload
  *
  * The design upload: the FPGA configuration sequence bit-banged on the SPI3
- * pins, the boot choice between the compiled-in design and the flash core store,
+ * pins, the boot choice between the built-in capture core and the flash core store,
  * runtime reload, and the release and re-acquisition of the SPI3 bus.
  * Shared items: fpga_internal.h.
  */
 
 #include "fpga_internal.h"
-#include "fpga_bitstream_core.h"
+#include "fpga_builtin_cores.h"   /* the built-in cores, unpacked while they are sent */
 #include "watchdog.h"            /* watchdog_boot_feed between the upload's stages */
 #include "../dsp/bus_ident.h"    /* the bus core's answer to E2 */
 
@@ -79,22 +79,56 @@ void bb_cmd16(uint8_t hi, uint8_t lo)
     GPIOB->scr = BB_CS;
 }
 
+/* How the last fpga_bitbang_config_sequence() ended (bb_outcome). */
+enum {
+    BB_SENT = 0,          /* every byte sent */
+    BB_NOT_EMPTY,         /* nothing sent: the FPGA did not answer its IDCODE */
+    BB_SOURCE_FAILED,     /* the source stopped part-way: the FPGA is empty */
+    BB_NO_MEMORY,         /* nothing sent: no memory to unpack a built-in core */
+};
+
 /* Options of the next fpga_bitbang_config_sequence() call, set by its callers
- * (fpga_boot_upload_once, fpga_reload) and cleared after it. By default it
- * sends the compiled-in design. A caller can give another payload source
- * (a core of the flash store), and can ask it to send nothing unless the FPGA first
- * answers its IDCODE on the configuration port, which means it is empty. */
-static fpga_payload_fn bb_src_fn;        /* NULL: the compiled-in design */
-
-static void           *bb_src_ctx;
-
-static uint32_t        bb_src_len;
-
+ * (fpga_boot_upload_once, fpga_reload) and cleared after it: send nothing unless
+ * the FPGA first answers its IDCODE on the configuration port, which means it
+ * is empty. */
 static bool            bb_require_empty;
 
-static uint8_t         bb_outcome;       /* 0 ok, 1 not empty (nothing sent), 2 source failed mid-upload */
+static uint8_t         bb_outcome;       /* BB_* */
 
-static bool            bb_arm_live;      /* outcome 1: still run the arm writes (a design is running and stays) */
+static bool            bb_arm_live;      /* BB_NOT_EMPTY: still run the arm writes (a design is running and stays) */
+
+/* heap_4's cost of a block (FreeRTOS heap_4.c): a header (BlockLink_t, a pointer and a size, rounded to
+ * portBYTE_ALIGNMENT, its xHeapStructSize) before the size asked, which is rounded up to portBYTE_ALIGNMENT too. */
+#define HEAP4_BLOCK_HEADER  ((sizeof(void *) + sizeof(size_t) + portBYTE_ALIGNMENT_MASK) & ~(size_t)portBYTE_ALIGNMENT_MASK)
+#define BUILTIN_SRC_BLOCK   ((sizeof(fpga_builtin_src_t) + HEAP4_BLOCK_HEADER + portBYTE_ALIGNMENT_MASK) & \
+                             ~(size_t)portBYTE_ALIGNMENT_MASK)
+_Static_assert(BUILTIN_SRC_BLOCK < configTOTAL_HEAP_SIZE, "the decoder fits the heap");
+
+/* The decoder's memory comes from the heap for one upload: not a permanent static (the RAM is nearly all taken)
+ * and not the stack (the input task enters Bus with about 1 KB of its stack free). pvPortMalloc failing is fatal
+ * here (configUSE_MALLOC_FAILED_HOOK), so it is asked only for a block the heap has, the check and the allocation
+ * with the scheduler suspended. A heap nothing has used yet (heap_4 sets itself up on its first allocation) reads
+ * empty and is all free. Works before the scheduler starts, as pvPortMalloc does. */
+fpga_builtin_src_t *fpga_builtin_open(const fpga_builtin_core_t *core)
+{
+    if (core == NULL) return NULL;
+    fpga_builtin_src_t *src = NULL;
+    vTaskSuspendAll();
+    {
+        HeapStats_t hs;
+        vPortGetHeapStats(&hs);
+        if (hs.xNumberOfSuccessfulAllocations == 0u || hs.xSizeOfLargestFreeBlockInBytes >= BUILTIN_SRC_BLOCK)
+            src = pvPortMalloc(sizeof *src);
+    }
+    (void)xTaskResumeAll();
+    if (src != NULL) fpga_builtin_src_init(src, core);
+    return src;
+}
+
+void fpga_builtin_close(fpga_builtin_src_t *src)
+{
+    if (src != NULL) vPortFree(src);
+}
 
 /* Upload a design over the configuration port, then send the core's control
  * writes and identify the core. Suspends the acquisition task while it runs.
@@ -118,14 +152,16 @@ static void bb_boot_stage(int sched_running, const char *stage_done)
     else health_checkin_self();
 }
 
-uint8_t fpga_bitbang_config_sequence(void)
+/* The design comes from fn (a built-in core, a core of the flash store), asked for len bytes in FPGA_UPLOAD_CHUNK
+ * pieces from offset 0, once. */
+static uint8_t fpga_bitbang_config_sequence(fpga_payload_fn fn, void *ctx, uint32_t len)
 {
     gpio_init_type gpio_cfg;
     gpio_default_para_init(&gpio_cfg);
 
     fboot.probe_id_bit       = -1;
     fboot.probe_id_bit_close = -1;
-    fboot.upload_len         = (bb_src_fn == NULL) ? FPGA_BITSTREAM_CORE_SIZE : bb_src_len;
+    fboot.upload_len         = len;
     fboot.h2_bytes_sent      = 0;
 
     int sched_running = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
@@ -147,9 +183,9 @@ uint8_t fpga_bitbang_config_sequence(void)
     /* A part that does not answer its IDCODE still runs a design, and these
      * pins are that design's own SPI port. An upload would only feed it about
      * 115 KB of stray bytes, so send nothing when asked to require empty. */
-    bb_outcome = 0;
+    bb_outcome = BB_SENT;
     if (bb_require_empty && fboot.probe_id_bit != 0) {
-        bb_outcome = 1;
+        bb_outcome = BB_NOT_EMPTY;
         fboot.upload_result = FPGA_UPLOAD_NOT_EMPTY;
         goto bb_restore_pins;
     }
@@ -161,19 +197,15 @@ uint8_t fpga_bitbang_config_sequence(void)
     (void)bb_xfer(0);
     GPIOB->clr = BB_CS;
     (void)bb_xfer(0x3B);
-    if (bb_src_fn == NULL) {
-        for (uint32_t i = 0; i < FPGA_BITSTREAM_CORE_SIZE; ++i)
-            (void)bb_xfer(fpga_bitstream_core[i]);
-        fboot.h2_bytes_sent = FPGA_BITSTREAM_CORE_SIZE;
-    } else {
-        /* Payload from a source (the flash core store), 256 bytes at a time. The
-         * clock simply stops between chunks; the frame stays open (CS low). */
-        uint8_t  chunk[256];
+    {
+        /* The design, a chunk at a time. The clock simply stops between
+         * chunks; the frame stays open (CS low). */
+        uint8_t  chunk[FPGA_UPLOAD_CHUNK];
         uint32_t off = 0;
-        while (off < bb_src_len) {
-            uint32_t n = bb_src_len - off;
+        while (off < len) {
+            uint32_t n = len - off;
             if (n > sizeof chunk) n = sizeof chunk;
-            if (!bb_src_fn(bb_src_ctx, off, chunk, n)) { bb_outcome = 2; break; }
+            if (!fn(ctx, off, chunk, n)) { bb_outcome = BB_SOURCE_FAILED; break; }
             for (uint32_t i = 0; i < n; ++i) (void)bb_xfer(chunk[i]);
             off += n;
         }
@@ -181,7 +213,7 @@ uint8_t fpga_bitbang_config_sequence(void)
     }
     GPIOB->scr = BB_CS;
     bb_boot_stage(sched_running, "fpga design sent");
-    fboot.upload_result = (bb_outcome == 0) ? FPGA_UPLOAD_SENT : FPGA_UPLOAD_SOURCE_FAILED;
+    fboot.upload_result = (bb_outcome == BB_SENT) ? FPGA_UPLOAD_SENT : FPGA_UPLOAD_SOURCE_FAILED;
 
     /* STATUS after the upload; bit 13 is DONE (the design started). */
     bb_read_reg32(0x41, (uint8_t *)fboot.cfg_status_reg);
@@ -204,8 +236,8 @@ bb_restore_pins:
     /* fpga_reload() refused or lost its source: no design was loaded, so there
      * is nothing to arm. The boot path asks for the arm writes even so when a
      * running design could not be removed (bb_arm_live): that design stays. */
-    if (bb_outcome != 0 && !(bb_outcome == 1 && bb_arm_live)) {
-        if (bb_outcome == 2) {               /* the FPGA is empty now */
+    if (bb_outcome != BB_SENT && !(bb_outcome == BB_NOT_EMPTY && bb_arm_live)) {
+        if (bb_outcome == BB_SOURCE_FAILED) {   /* the FPGA is empty now */
             acq_design_ours = false;
             acq_core_ok_set(false);
             core_kind = FPGA_CORE_NONE;
@@ -247,7 +279,7 @@ bb_restore_pins:
          * have been ours and must have ended with DONE (a design that stayed
          * is unknown). */
         acq_edge_reg = 0x00;
-        acq_design_ours = trig_edge_reg_loaded_by_us(bb_outcome == 0,
+        acq_design_ours = trig_edge_reg_loaded_by_us(bb_outcome == BB_SENT,
                                                     ((fpga_cfg_status() >> GOWIN_STATUS_DONE_BIT) & 1u) != 0u);
         /* Ask our core which build it is (op E2; the E-range is never sent to
          * a design that is not ours). A core older than D5 answers zeros. */
@@ -293,13 +325,14 @@ bb_restore_pins:
  * low. Such a part never answers the IDCODE, so nothing is sent and the status
  * says so: only a power cycle of the unit replaces that design.
  *
- * fn == NULL reloads the compiled-in design. The caller validates its source
- * BEFORE calling (a bad stored core must never leave the FPGA empty).
+ * The caller validates its source BEFORE calling (a bad stored core must never
+ * leave the FPGA empty), and has its memory: a built-in core is opened first
+ * (fpga_reload_builtin).
  */
 fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
                                  fpga_reload_report_t *rep)
 {
-    if (fn != NULL && len == 0u) return FPGA_RELOAD_BAD_ARG;
+    if (fn == NULL || len == 0u) return FPGA_RELOAD_BAD_ARG;
 
     int sched_running = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
     if (sched_running && acq_task_handle) vTaskSuspend(acq_task_handle);
@@ -314,23 +347,21 @@ fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
     bb_boot_stage(sched_running, "fpga supply on");
     fpga_spi3_bus_reacquire();
 
-    bb_src_fn = fn; bb_src_ctx = ctx; bb_src_len = len;
     bb_require_empty = true;
-    (void)fpga_bitbang_config_sequence();    /* resumes the acquisition task itself */
+    (void)fpga_bitbang_config_sequence(fn, ctx, len);    /* resumes the acquisition task itself */
     const uint8_t outcome = bb_outcome;
-    bb_src_fn = NULL; bb_src_ctx = NULL; bb_src_len = 0;
     bb_require_empty = false;
-    bb_outcome = 0;
+    bb_outcome = BB_SENT;
 
     const uint32_t status = fpga_cfg_status();
     if (rep) {
         rep->idcode_before = ((uint32_t)fboot.probe_idcode[0] << 24) | ((uint32_t)fboot.probe_idcode[1] << 16) |
                              ((uint32_t)fboot.probe_idcode[2] << 8)  |  (uint32_t)fboot.probe_idcode[3];
-        rep->status = (outcome == 1) ? 0u : status;
-        rep->sent   = (outcome == 1) ? 0u : fboot.h2_bytes_sent;
+        rep->status = (outcome == BB_NOT_EMPTY) ? 0u : status;
+        rep->sent   = (outcome == BB_NOT_EMPTY) ? 0u : fboot.h2_bytes_sent;
     }
-    if (outcome == 1) return FPGA_RELOAD_NOT_EMPTY;
-    if (outcome == 2) return FPGA_RELOAD_SRC_FAIL;
+    if (outcome == BB_NOT_EMPTY) return FPGA_RELOAD_NOT_EMPTY;
+    if (outcome == BB_SOURCE_FAILED) return FPGA_RELOAD_SRC_FAIL;
     if (!(status & (1u << 13))) return FPGA_RELOAD_NOT_DONE;
     /* The arm writes left reg 0x08 at 0xAD and reg 0x06 at CH1; the timebase
      * was already put back. Put the trigger level and source back from the
@@ -344,13 +375,47 @@ fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
     return FPGA_RELOAD_OK;
 }
 
+/* A built-in core: its decoder's memory taken before the FPGA loses its supply, so that without it nothing is
+ * touched (FPGA_RELOAD_NO_MEMORY: the design in stays), and given back after the upload, however it ended. */
+fpga_reload_status_t fpga_reload_builtin(uint8_t family, fpga_reload_report_t *rep)
+{
+    const fpga_builtin_core_t *core = fpga_builtin_core(family);
+    if (core == NULL) return FPGA_RELOAD_BAD_ARG;
+    fpga_builtin_src_t *src = fpga_builtin_open(core);
+    if (src == NULL) {
+        if (rep) { rep->idcode_before = 0u; rep->status = 0u; rep->sent = 0u; }
+        return FPGA_RELOAD_NO_MEMORY;
+    }
+    const fpga_reload_status_t rs = fpga_reload(fpga_builtin_payload, src, core->size, rep);
+    fpga_builtin_close(src);
+    return rs;
+}
+
+/* The built-in capture core through the sequence (the boot's, `fpga configbb`), its decoder's memory for this
+ * upload only. Without that memory nothing is sent (FPGA_UPLOAD_NO_MEMORY). */
+uint8_t fpga_bitbang_upload_capture(void)
+{
+    const fpga_builtin_core_t *core = fpga_builtin_core(FCORE_FAMILY_CAPTURE);
+    fpga_builtin_src_t *src = fpga_builtin_open(core);
+    if (src == NULL) {
+        bb_outcome          = BB_NO_MEMORY;
+        fboot.upload_result = FPGA_UPLOAD_NO_MEMORY;
+        fboot.upload_len    = core ? core->size : 0u;
+        fboot.h2_bytes_sent = 0u;
+        return 0u;
+    }
+    const uint8_t last = fpga_bitbang_config_sequence(fpga_builtin_payload, src, core->size);
+    fpga_builtin_close(src);
+    return last;
+}
+
 /*
- * Boot upload. Normally the compiled-in design. When an entry of the FPGA core
+ * Boot upload. Normally the built-in capture core. When an entry of the FPGA core
  * store (util/fpga_cores.h) carries the boot flag (`fpga cores boot N on`) and
  * its payload CRC holds, that core is uploaded instead, so a development core
  * survives a power cycle. The flash region layer is not bound this early in
  * boot, so the store is read through the raw flash primitive at the region's
- * address (reads only). Anything wrong with it: the compiled-in design.
+ * address (reads only). Anything wrong with it: the built-in capture core.
  */
 static uint8_t      fpga_boot_from_store;
 static fcore_info_t fpga_boot_core;      /* the boot core found, while it is sent and after */
@@ -377,8 +442,8 @@ static void boot_store_tick(void)
 static uint8_t  fpga_boot_live_state;
 
 /* One upload attempt of the boot design (the store's boot core if allowed and
- * good, else the compiled-in one), sending nothing unless the FPGA answers its
- * IDCODE. Returns the sequence's outcome (0 sent, 1 not empty). */
+ * good, else the built-in one), sending nothing unless the FPGA answers its
+ * IDCODE. Returns the sequence's outcome (BB_*). */
 static uint8_t fpga_boot_upload_once(bool core_ok, bool arm_live)
 {
     uint8_t outcome;
@@ -387,17 +452,16 @@ static uint8_t fpga_boot_upload_once(bool core_ok, bool arm_live)
     bb_require_empty = true;
     bb_arm_live = arm_live;
     if (core_ok) {
-        bb_src_fn = boot_core_payload; bb_src_ctx = &fpga_boot_core; bb_src_len = fpga_boot_core.len;
-        (void)fpga_bitbang_config_sequence();
+        (void)fpga_bitbang_config_sequence(boot_core_payload, &fpga_boot_core, fpga_boot_core.len);
         outcome = bb_outcome;
-        bb_src_fn = NULL; bb_src_ctx = NULL; bb_src_len = 0; bb_outcome = 0;
-        if (outcome == 0) fpga_boot_from_store = 1;
-        if (outcome != 2) goto done;
+        bb_outcome = BB_SENT;
+        if (outcome == BB_SENT) fpga_boot_from_store = 1;
+        if (outcome != BB_SOURCE_FAILED) goto done;
         /* the flash read failed mid-upload: the FPGA is still empty */
     }
-    (void)fpga_bitbang_config_sequence();
+    (void)fpga_bitbang_upload_capture();
     outcome = bb_outcome;
-    bb_outcome = 0;
+    bb_outcome = BB_SENT;
 done:
     bb_require_empty = false;
     bb_arm_live = false;
@@ -428,7 +492,7 @@ void fpga_boot_upload(void)
      * answers its IDCODE. If it does not, switch its supply off through PC6
      * (SPI lines released, as fpga_reload does) and try again. A design that
      * survives that (input clamps on: the stock design) stays and is armed. */
-    if (fpga_boot_upload_once(core_ok, false) == 1) {
+    if (fpga_boot_upload_once(core_ok, false) == BB_NOT_EMPTY) {
         gpio_init_type g;
         gpio_default_para_init(&g);
         g.gpio_pins = BB_SCK | BB_MOSI | BB_CS;
@@ -442,7 +506,7 @@ void fpga_boot_upload(void)
         GPIOC->scr = PC6_MASK;
         fpga_scope_delay_ms(FPGA_RELOAD_ON_MS);
         watchdog_boot_feed("fpga supply on");
-        fpga_boot_live_state = (fpga_boot_upload_once(core_ok, true) == 1) ? 2 : 1;
+        fpga_boot_live_state = (fpga_boot_upload_once(core_ok, true) == BB_NOT_EMPTY) ? 2 : 1;
     }
 }
 
@@ -451,7 +515,7 @@ uint8_t fpga_boot_live(void)
     return fpga_boot_live_state;
 }
 
-/* Name of the store's core uploaded at boot, or NULL for the compiled-in design. */
+/* Name of the store's core uploaded at boot, or NULL for the built-in capture core. */
 const char *fpga_boot_design(void)
 {
     return fpga_boot_from_store ? fpga_boot_core.name : NULL;

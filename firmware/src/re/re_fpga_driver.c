@@ -8,7 +8,6 @@
 
 #include "../drivers/fpga_internal.h"
 #include "re_fpga_driver.h"
-#include "../drivers/fpga_bitstream_core.h"
 
 re_fpga_state_t re_fpga;
 
@@ -90,6 +89,28 @@ static void spi3_pump_h2_record(const uint8_t *tx, uint32_t n)
         if (--timeout == 0) break;
     }
     fpga_h2_record_body_rx((timeout == 0) ? 0xFF : (uint8_t)FPGA_SPI->dt);
+}
+
+/* The built-in capture core through the pump, unpacked a chunk at a time; its decoder's memory for this upload
+ * only. Returns the bytes sent; *len the stream's, *result an fpga_upload_result_t. */
+static uint32_t spi3_pump_capture_core(uint32_t *len, uint8_t *result)
+{
+    const fpga_builtin_core_t *core = fpga_builtin_core(FCORE_FAMILY_CAPTURE);
+    fpga_builtin_src_t *src = fpga_builtin_open(core);
+    *len = core ? core->size : 0u;
+    if (src == NULL) { *result = FPGA_UPLOAD_NO_MEMORY; return 0u; }
+    uint8_t  chunk[FPGA_UPLOAD_CHUNK];
+    uint32_t off = 0;
+    *result = FPGA_UPLOAD_SENT;
+    while (off < *len) {
+        uint32_t n = *len - off;
+        if (n > sizeof chunk) n = sizeof chunk;
+        if (!fpga_builtin_payload(src, off, chunk, n)) { *result = FPGA_UPLOAD_SOURCE_FAILED; break; }
+        spi3_pump_h2_record(chunk, n);
+        off += n;
+    }
+    fpga_builtin_close(src);
+    return off;
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -398,7 +419,9 @@ uint8_t fpga_spi3_config_sequence(const fpga_cfg_seq_opts_t *opt)
     re_fpga.h2_rx_other_count = 0;
     re_fpga.h2_close_rx_len = 0;
     memset((void *)re_fpga.h2_close_rx, 0, sizeof(re_fpga.h2_close_rx));
-    spi3_pump_h2_record(fpga_bitstream_core, FPGA_BITSTREAM_CORE_SIZE);
+    uint32_t up_len = 0;
+    uint8_t  up_result = FPGA_UPLOAD_NOT_RUN;
+    const uint32_t up_sent = spi3_pump_capture_core(&up_len, &up_result);
     if (!opt->single_br) spi3_set_br(opt->cmd_br);  /* EXP-34: keep SPE untouched */
     /* Trailing clocks: Gowin runs the CRC-check / DONE / wakeup on CCLK cycles
      * AFTER the last config byte. Our sequence sent none; rosenrot00's working
@@ -407,9 +430,9 @@ uint8_t fpga_spi3_config_sequence(const fpga_cfg_seq_opts_t *opt)
     for (uint32_t i = 0; i < opt->trailing_clocks; i++)
         spi3_xfer(0x00);
     SPI3_CS_DEASSERT();
-    fboot.h2_bytes_sent = FPGA_BITSTREAM_CORE_SIZE;
-    fboot.upload_len = FPGA_BITSTREAM_CORE_SIZE;
-    fboot.upload_result = FPGA_UPLOAD_SENT;
+    fboot.h2_bytes_sent = up_sent;
+    fboot.upload_len = up_len;
+    fboot.upload_result = up_result;
 
     /* [5] 3A 00 — close/commit in its own CS-LOW frame. Stock → 0xF8. */
     SPI3_CS_ASSERT();

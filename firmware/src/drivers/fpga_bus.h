@@ -5,7 +5,7 @@
  * configures a decoder, and empties the core's record FIFO every FPGA_BUS_POLL_MS into a ring the consumers take
  * records from. The core of the family asked for comes from the flash core store (util/fpga_cores.h,
  * scripts/fpga_put.py: development) when it holds a valid one, else from the image (fpga_builtin_cores.h: the
- * release), accepted only when its answer to E2 names that family; leaving loads the compiled-in capture core again.
+ * release), accepted only when its answer to E2 names that family; leaving loads the built-in capture core again.
  *
  * The ring is the Bus instrument's part of the shared pool (dsp/bus_pool.h): attached when the Bus posture takes
  * the pool, detached before it gives it back (tasks/input_handler.c). The CAN catalog sits next to it and is fed
@@ -86,7 +86,7 @@ const char *fpga_bus_core_source(void);
 /* The loaded bus-kind core's family (its E2: FPGA_CAN_ID_FAM_*), FPGA_BUS_FAMILY_NONE with none in. */
 #define FPGA_BUS_FAMILY_NONE 0xFFu
 uint8_t fpga_bus_loaded_family(void);
-/* Load the compiled-in capture core again. */
+/* Load the built-in capture core again. */
 bool fpga_bus_exit(const char **why);
 bool fpga_bus_active(void);
 

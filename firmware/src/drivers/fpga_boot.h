@@ -5,7 +5,8 @@
  * uploads the capture core through the FPGA's configuration port, on the SPI3
  * pins driven as plain GPIO. The design comes from the FPGA core store in the
  * external flash (util/fpga_cores.h) when an entry of it carries the boot
- * flag, else from the image itself.
+ * flag, else from the image itself (fpga_builtin_cores.h, unpacked while it is
+ * sent).
  */
 #ifndef FPGA_BOOT_H
 #define FPGA_BOOT_H
@@ -14,15 +15,23 @@
 #include <stdbool.h>
 #include "../dsp/core_ident.h"   /* CORE_IDENT_REPLY_LEN */
 #include "../dsp/bus_ident.h"    /* BUS_IDENT_EXT_LEN */
+#include "fpga_builtin_cores.h"  /* fpga_builtin_core_t, fpga_builtin_src_t */
 
 /* E2 bytes read after a load: the capture core's and the bus core's nine, a family core's extension after them */
 #define FPGA_IDENT_READ_LEN  BUS_IDENT_EXT_LEN
 
-/* Upload the boot design: takes PB3..PB6 as GPIO for the configuration
- * commands and the design, then gives PB3..PB5 back to SPI3. Returns the last
- * byte of the configuration STATUS register read after the upload and stores
- * all four in fboot.cfg_status_reg[]. */
-uint8_t fpga_bitbang_config_sequence(void);
+/* Upload the built-in capture core: takes PB3..PB6 as GPIO for the
+ * configuration commands and the design, then gives PB3..PB5 back to SPI3.
+ * Returns the last byte of the configuration STATUS register read after the
+ * upload and stores all four in fboot.cfg_status_reg[]; 0 when nothing was
+ * sent (fboot.upload_result says why). */
+uint8_t fpga_bitbang_upload_capture(void);
+
+/* A built-in core's source for one upload: the decoder's memory (about 1.4 KB) from the heap, or NULL when the
+ * heap has no block that large (nothing allocated then; never the fatal malloc-failed hook). Every upload opens
+ * before it starts and closes after it, however it ended. */
+fpga_builtin_src_t *fpga_builtin_open(const fpga_builtin_core_t *core);
+void fpga_builtin_close(fpga_builtin_src_t *src);
 
 /* The configuration STATUS register (0x41) as read after the last upload,
  * first byte clocked in the top byte, and its DONE bit (the design started). */
@@ -35,11 +44,16 @@ typedef enum {
     FPGA_UPLOAD_SENT,            /* every byte of the design was sent */
     FPGA_UPLOAD_NOT_EMPTY,       /* nothing sent: the FPGA did not answer its IDCODE, so it runs a design */
     FPGA_UPLOAD_SOURCE_FAILED,   /* the design's source stopped part-way: the FPGA is empty */
+    FPGA_UPLOAD_NO_MEMORY,       /* nothing sent: no memory to unpack the built-in core */
 } fpga_upload_result_t;
 
+/* The upload asks its source for the design this many bytes at a time. */
+#define FPGA_UPLOAD_CHUNK  256u
+
 /* Reload while running: switch the FPGA's supply off and on with PC6, then
- * upload the compiled-in design (fn == NULL) or `len` bytes that fn supplies.
- * fn fills buf with n bytes of the design at offset off; false aborts. */
+ * upload the `len` bytes that fn supplies (a stored core: fcore_payload; a
+ * built-in one: fpga_reload_builtin). fn fills buf with n bytes of the design
+ * at offset off, asked in order from 0, once; false aborts. */
 typedef bool (*fpga_payload_fn)(void *ctx, uint32_t off, uint8_t *buf, uint32_t n);
 typedef enum {
     FPGA_RELOAD_OK = 0,        /* design loaded, DONE set                          */
@@ -48,6 +62,7 @@ typedef enum {
     FPGA_RELOAD_NOT_DONE,      /* upload sent, DONE not set; the FPGA is empty     */
     FPGA_RELOAD_BAD_ARG,
     FPGA_RELOAD_UNSUPPORTED,   /* this build's upload variant cannot check         */
+    FPGA_RELOAD_NO_MEMORY,     /* no memory to unpack a built-in core; nothing touched, the design in stays */
 } fpga_reload_status_t;
 typedef struct {
     uint32_t idcode_before;    /* configuration port answer before the upload */
@@ -58,15 +73,18 @@ typedef struct {
 #define FPGA_RELOAD_ON_MS    200u   /* supply back before the first configuration command */
 fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
                                  fpga_reload_report_t *rep);
+/* fpga_reload of the built-in core of that family (an fcore_family_t), its source opened before the FPGA's supply
+ * goes off and closed after. */
+fpga_reload_status_t fpga_reload_builtin(uint8_t family, fpga_reload_report_t *rep);
 
-/* Which of our cores the FPGA holds, from its answer to E2 after the last upload (fpga_bitbang_config_sequence, at
+/* Which of our cores the FPGA holds, from its answer to E2 after the last upload (the bit-bang upload, at
  * boot and in fpga_reload): the acquisition reads a capture core (fpga_acq.c), the bus driver a bus core
  * (fpga_bus.c); anything else (an empty part, a design that is not ours, an incomplete core) is neither. */
 typedef enum { FPGA_CORE_NONE = 0, FPGA_CORE_CAPTURE, FPGA_CORE_BUS } fpga_core_kind_t;
 fpga_core_kind_t fpga_core_kind(void);
 
 /* Name of the stored core the boot upload sent, or NULL when it sent the
- * compiled-in design. */
+ * built-in capture core. */
 const char *fpga_boot_design(void);
 /* What the boot found on the FPGA: 0 empty (cold boot), 1 a running design, removed
  * through PC6 and replaced, 2 a running design that stayed (nothing uploaded). */

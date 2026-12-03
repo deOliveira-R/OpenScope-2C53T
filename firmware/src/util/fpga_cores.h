@@ -10,7 +10,7 @@
  * commit record, the upload, where AUTO uploads go, the claim on every write)
  * with magic "OSF1" = 0x3146534F, version 2, the tag byte = the family
  * (fcore_family_t), and the boot flag: bit 0 of the header flags = load this
- * core at power-on instead of the compiled-in design (at most one entry
+ * core at power-on instead of the built-in design (at most one entry
  * carries it). FCORE_ENTRIES entries of FCORE_ENTRY_SPAN bytes; AUTO keeps
  * FCORE_KEEP_PER_FAMILY cores of a family.
  *

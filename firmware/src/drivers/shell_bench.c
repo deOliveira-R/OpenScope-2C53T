@@ -1599,7 +1599,7 @@ void cmd_fpga_reload(const char *args)
     }
     fpga_reload_report_t rep;
     const fpga_reload_status_t rs = stored ? fpga_reload(fcore_payload, &info, info.len, &rep)
-                                           : fpga_reload(NULL, NULL, 0, &rep);
+                                           : fpga_reload_builtin(FCORE_FAMILY_CAPTURE, &rep);
     switch (rs) {
     case FPGA_RELOAD_OK:
         if (stored) snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "core %u '%s'", (unsigned)info.entry, info.name);
@@ -1614,14 +1614,18 @@ void cmd_fpga_reload(const char *args)
         break;
     case FPGA_RELOAD_SRC_FAIL:
         snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "nothing (empty)");
-        usb_debug_printf("fpga reload: err the flash read failed after %lu B; the FPGA is EMPTY. "
-                         "`fpga reload builtin` loads the compiled-in design.\r\n", (unsigned long)rep.sent);
+        usb_debug_printf("fpga reload: err the core's source failed after %lu B; the FPGA is EMPTY. "
+                         "`fpga reload builtin` loads the built-in design.\r\n", (unsigned long)rep.sent);
         break;
     case FPGA_RELOAD_NOT_DONE:
         snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "nothing (empty)");
         usb_debug_printf("fpga reload: err upload sent (%lu B) but DONE is not set, STATUS %08lX; the FPGA is "
-                         "EMPTY. `fpga reload builtin` loads the compiled-in design.\r\n",
+                         "EMPTY. `fpga reload builtin` loads the built-in design.\r\n",
                          (unsigned long)rep.sent, (unsigned long)rep.status);
+        break;
+    case FPGA_RELOAD_NO_MEMORY:
+        usb_debug_printf("fpga reload: err no memory to unpack the built-in core (%lu B of heap in one block); "
+                         "nothing sent, the design in still runs\r\n", (unsigned long)sizeof(fpga_builtin_src_t));
         break;
     default:
         usb_send_str("fpga reload: err not supported by this build's upload variant\r\n");
@@ -1639,7 +1643,7 @@ void cmd_fpga_reload(const char *args)
 void cmd_fpga_configbb(void)
 {
     usb_send_str("bit-bang SSPI config (05-less V0.4 framing) — firing...\r\n");
-    (void)fpga_bitbang_config_sequence();
+    (void)fpga_bitbang_upload_capture();
     uint32_t sr = fpga_cfg_status();
     usb_debug_printf("post-upload STATUS(0x41): %02X %02X %02X %02X (raw=%08lX)\r\n",
                      fboot.cfg_status_reg[0], fboot.cfg_status_reg[1],

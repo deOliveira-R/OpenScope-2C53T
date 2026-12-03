@@ -58,6 +58,7 @@ static const char *upload_result_name(uint8_t r)
     case FPGA_UPLOAD_SENT:          return "sent";
     case FPGA_UPLOAD_NOT_EMPTY:     return "nothing sent: the FPGA already ran a design";
     case FPGA_UPLOAD_SOURCE_FAILED: return "source failed part-way: the FPGA is empty";
+    case FPGA_UPLOAD_NO_MEMORY:     return "nothing sent: no memory to unpack the built-in core";
     default:                        return "not run";
     }
 }
