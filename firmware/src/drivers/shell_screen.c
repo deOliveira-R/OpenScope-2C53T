@@ -511,6 +511,20 @@ void cmd_screen_shadow(const char *args)
     usb_send_str("Usage: screen shadow page [y]\r\n");
 }
 
+/* `ui perf clear`: the paint timings of `ui dump` start again (counts, last, longest), so "longest" is the
+ * longest since a moment the bench chose and not since the boot's first paints. */
+void cmd_ui_perf_clear(void)
+{
+    extern volatile uint32_t ui_scope_live_us_max;
+    for (uint8_t i = 0; i < UI_PERF_COUNT; i++) {
+        ui_perf[i].n = 0;
+        ui_perf[i].last_us = 0;
+        ui_perf[i].max_us = 0;
+    }
+    ui_scope_live_us_max = 0;
+    usb_debug_printf("ui perf: cleared\r\n");
+}
+
 /* `ui dump`: the UI state and its counters: mode and settings selection,
  * scope draw counts and timings, the FFT pool and engine, the
  * meter screen and autoselect, the measurement strip, the graticule per

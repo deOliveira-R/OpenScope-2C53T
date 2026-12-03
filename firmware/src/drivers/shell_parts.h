@@ -189,5 +189,6 @@ void logo_blk_finish(void);
 void cmd_logo(const char *args);
 void cmd_screen_shadow(const char *args);
 void cmd_ui_dump(void);
+void cmd_ui_perf_clear(void);
 
 #endif /* SHELL_PARTS_H */

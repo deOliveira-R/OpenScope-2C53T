@@ -227,6 +227,10 @@ const char *const ui_perf_name[UI_PERF_COUNT] = {
     [UI_PERF_FFT_TRANSFORM] = "FFT transform (fft_process)",
     [UI_PERF_FFT_BUILD]     = "spectrum build (transform, labels)",
     [UI_PERF_FFT_FURNITURE] = "spectrum strip and readout",
+    [UI_PERF_TOP_BAR]       = "top bar",
+    [UI_PERF_INFO_BAR]      = "info bar",
+    [UI_PERF_REDRAW_ALL]    = "whole screen (redraw all)",
+    [UI_PERF_LOOP]          = "display loop pass (after its wake-up)",
 };
 volatile uint32_t ui_scope_live_draws  = 0;
 volatile uint32_t ui_redraw_all_count  = 0;   /* DCMD_REDRAW_ALL handled (any mode) */
@@ -491,12 +495,18 @@ static void scope_render(uint32_t frame, redraw_action_t action);
  * home), the meter's softkey bar, or the generator page's own. A screen
  * whose full paint leaves a pixel of its band unpainted shows whatever was
  * there before. */
-static void redraw_all(uint32_t frame)
+static void top_bar_paint(void)  { UI_TIMED(UI_PERF_TOP_BAR, draw_status_bar()); }
+static void info_bar_paint(void) { UI_TIMED(UI_PERF_INFO_BAR, draw_info_bar()); }
+
+static void redraw_all_now(uint32_t frame);
+static void redraw_all(uint32_t frame) { UI_TIMED(UI_PERF_REDRAW_ALL, redraw_all_now(frame)); }
+
+static void redraw_all_now(uint32_t frame)
 {
     ui_redraw_all_count++;
     status_bar_invalidate();
-    draw_status_bar();
-    draw_info_bar();
+    top_bar_paint();
+    info_bar_paint();
     g_info_bar_epoch = info_bar_epoch();
     const screen_t *const page = page_layer();
     if (page != NULL) {
@@ -633,7 +643,7 @@ redraw_action_t scope_view_tick(uint32_t frame)
         static uint32_t bar_seen;
         const uint32_t bar = redraw_epoch_mix(now.layout, now.soft);
         if (bar != bar_seen) {
-            draw_status_bar();
+            top_bar_paint();
             bar_seen = bar;
         }
     }
@@ -737,10 +747,296 @@ redraw_action_t scope_view_tick(uint32_t frame)
  */
 static void *display_current_task(void) { return (void *)xTaskGetCurrentTaskHandle(); }
 
+#ifndef EMULATOR_BUILD
+/* The panel reset itself under the running MCU (util/lcd_health.h): note what
+ * was going on, set the panel up again and ask for the whole screen. Its own
+ * function: it runs once per event, not in the display loop's pass. */
+static __attribute__((noinline)) void lcd_panel_recover(void)
+{
+    g_lcd_health.event_since_key_ms =
+        (uint32_t)((xTaskGetTickCount() - g_last_key_tick) * portTICK_PERIOD_MS);
+    g_lcd_health.event_key = g_last_key_id;
+    g_lcd_health.event_buzzer = (uint8_t)TMR11->c1dt;
+    g_lcd_health.event_backlight = (uint8_t)TMR10->c1dt;
+    lcd_panel_init();
+    const uint8_t redraw = DCMD_REDRAW_ALL;
+    (void)xQueueSend(xDisplayQueue, &redraw, 0);
+}
+#endif
+
+/* When the next pass of the display loop is due (a 50 ms tick of wall time). */
+static TickType_t g_display_tick_due;
+
+/* One pass of the display loop: what is done before the wait (the layer on
+ * top, the meter link, the panel's health), the wait for a command or the
+ * tick, the command, and the frame. Answers the cycle count at its wake-up,
+ * for the pass's time (UI_PERF_LOOP). Its own function, never inlined: it is
+ * the per-frame root of the zero-wait check (scripts/check_zero_wait.py),
+ * which the task's set-up above the loop is not. */
+static __attribute__((noinline)) uint32_t display_frame(uint32_t frame)
+{
+    uint8_t cmd;
+    /* Track mode transitions: for SPI3 acquisition warmup, and to
+     * invalidate both redraw gates. Entering a screen must always
+     * repaint it, even when that screen's own state is unchanged
+     * from the last time it was visible. Hoisted above the queue
+     * handling (2026-08-13) so a DCMD arriving on the same tick as a
+     * mode switch sees an already-invalidated gate. */
+    static device_mode_t last_rendered_mode = (device_mode_t)0xFF;
+    /* The layer that owns the whole screen this frame (one look). One
+     * coming up is painted whatever its epoch; when it goes, what was
+     * under it is repainted (unless a REDRAW_ALL arrives first). */
+    static layer_track_t layers;        /* ui/overlay_screens.h */
+    const screen_t *const modal = modal_layer();
+    if (layer_track_step(&layers, modal))
+        layer_painted = NULL;
+    meter_link_service();
+    if (current_mode != last_rendered_mode) {
+        /* PC11 = meter MUX enable. Stock switches it WITH the mode (HIGH in
+         * meter mode, LOW in scope mode); we used to pin it LOW forever, so
+         * the meter was dead in every scope build and every USART
+         * measurement was taken with the far end switched off. Bench A/B/A
+         * 2026-08-17: HIGH -> 276 bytes returned, LOW -> 0, HIGH -> 276.
+         * It now follows the meter link policy, evaluated just above
+         * (meter_link_service): the screen is one of its three inputs. */
+        if (current_mode == MODE_OSCILLOSCOPE)
+            ui_popup_overlay_cancel();    /* scope popups are the scope's own */
+        redraw_gate_invalidate(&scope_gate);
+        redraw_gate_invalidate(&native_gate);
+        last_rendered_mode = current_mode;
+    }
+
+#ifndef EMULATOR_BUILD
+    /* LCD panel health (util/lcd_health.h): about once a second read the
+     * ST7789's power mode; a panel that reset itself under the running MCU
+     * is re-initialised and repainted instead of staying white. */
+    {
+        static TickType_t last_lcd_check;
+        const TickType_t now = xTaskGetTickCount();
+        if (modal == NULL && (now - last_lcd_check) >= pdMS_TO_TICKS(500)) {
+            last_lcd_check = now;
+            taskENTER_CRITICAL();
+            uint8_t pm = lcd_read_power_mode();
+            taskEXIT_CRITICAL();
+            bool reinit = lcd_health_step(&g_lcd_health, pm, ms_from_ticks(now),
+                                          (uint8_t)current_mode);
+            if (!reinit && !lcd_health_pm_ok(pm)) {
+                /* Confirm a bad read 10 ms later instead of on the next
+                 * check: the white screen lasts well under a second. */
+                vTaskDelay(pdMS_TO_TICKS(10));
+                taskENTER_CRITICAL();
+                pm = lcd_read_power_mode();
+                taskEXIT_CRITICAL();
+                reinit = lcd_health_step(&g_lcd_health, pm,
+                                         ms_from_ticks(xTaskGetTickCount()),
+                                         (uint8_t)current_mode);
+            }
+            if (reinit) lcd_panel_recover();
+        }
+    }
+#endif
+
+    /* Check for commands (non-blocking with short timeout for animation).
+     * While a layer owns the screen (modal_layer: the POWER prompt, the
+     * logo, the gallery), commands are still drained — senders must never block — but
+     * dropped instead of rendered: one frame painted here would overdraw
+     * the layer, which is exactly the countdown flicker this rule exists
+     * to stop. When the layer goes, this task repaints everything a
+     * dropped command would have (layer_track_take below). A capture is
+     * the exception: it draws nothing. */
+    /* The tick is 50 ms of WALL time, not 50 ms of waiting after the
+     * work: a frame that took 40 ms used to be followed by a full 50 ms
+     * wait, so a 40 ms live frame ran at 11 Hz instead of 20. Wait only
+     * for what is left of the tick (at least one RTOS tick, so the idle
+     * task still runs). */
+    TickType_t wait = 1;
+    {
+        const TickType_t now = xTaskGetTickCount();
+        if ((int32_t)(g_display_tick_due - now) > 1)
+            wait = g_display_tick_due - now;
+    }
+    const bool got = xQueueReceive(xDisplayQueue, &cmd, wait) == pdTRUE;
+    const uint32_t woke = DWT->CYCCNT;
+    if (got) {
+        if (modal != NULL && cmd != DCMD_CAPTURE)
+            cmd = DCMD_NONE_MODAL_DROP;
+        if (cmd >= (uint8_t)DCMD_DRAW_ACTIVE && cmd < (uint8_t)DCMD_DRAW_ACTIVE_END) {
+            /* DCMD_DRAW_ACTIVE + a screen id: that screen in place, after
+             * a key on it or a set of something it shows (the home page's
+             * selection parts, the generator page, the meter page, a
+             * Settings screen, the Oscilloscope Settings page; for the
+             * scope only a wake-up, its tick paints). Dropped if that
+             * screen is not the one shown any more. A screen with an
+             * epoch is gated on it: a key that hit a clamp and changed
+             * nothing costs no LCD write. */
+            const screen_id_t id = (screen_id_t)(cmd - (uint8_t)DCMD_DRAW_ACTIVE);
+            const screen_t *const pg = page_layer();
+            const screen_t *const nb = native_base();
+            if (pg != NULL) {
+                if (pg->id == id && layer_paint_update(pg, frame)) g_screen_painted = true;
+            } else if (nb != NULL && nb->id == id) {
+                const bool painted = native_paint_update(nb, frame);
+                if (painted) g_screen_painted = true;
+                if (nb->id == SCR_SIGGEN) {
+                    if (painted) ui_siggen_full_draws++;
+                    else         ui_siggen_skipped++;
+                }
+            }
+            cmd = DCMD_NONE_MODAL_DROP;
+        }
+        switch (cmd) {
+        case DCMD_REDRAW_ALL:
+            redraw_all(frame);
+            layer_track_redrawn(&layers);
+            break;
+        case DCMD_CAPTURE:
+            /* Short SAVE / `screenshot save`: the LCD shadow as it
+             * stands between two frames, saved from this task (the
+             * drawer), so nothing is half drawn in it. */
+            gallery_ui_capture_run();
+            break;
+        case DCMD_DRAW_STATUS_BAR:
+            top_bar_paint();
+            break;
+        default:
+            break;
+        }
+    }
+
+    /* Check in with health monitor */
+    health_checkin(health_slot_display);
+
+    /* Between two frames: what another task asked this one to do with
+     * the LCD (display_call_sync). */
+    if (task_call_serve(&g_display_call))
+        health_checkin(health_slot_display);
+
+    /* Periodic redraws for active modes.
+     *
+     * All modes receive explicit redraws via queue commands above
+     * (DCMD_REDRAW_ALL, DCMD_DRAW_ACTIVE + a screen) when button presses
+     * or data events require it. The code below only handles cases
+     * that need continuous or periodic updates beyond those events.
+     *
+     * Before the meter fix (2026-04-04), scope and siggen both
+     * redrew unconditionally every 50ms tick, causing visible
+     * flicker from the full-area lcd_fill_rect + repaint sequence.
+     * The meter was gated then; scope and siggen were gated on
+     * 2026-08-13 (B2) via redraw_gate.h — see the epoch functions
+     * above. All three data modes are now gated the same way.
+     *
+     * A layer that owns the screen suppresses this whole section: while the shutdown countdown is
+     * up, a live scope would otherwise overdraw it within one 50 ms
+     * tick — the "flashing countdown" bug (2026-08-20). Acquisition
+     * heartbeats pause with it; three seconds of paused re-arm is
+     * harmless and resumes with the repaint that follows the layer. */
+    if (modal != NULL) {
+        /* Its own paint, when what it shows changed (a key, a delete,
+         * coming up); nothing else this frame. */
+        if (layer_track_take_whole(&layers)) layer_paint(modal, SCR_PAINT_FULL, frame);
+        else                                 (void)layer_paint_update(modal, frame);
+        return woke;
+    }
+    {
+        /* What a layer that went left to repaint (once). The POWER
+         * prompt's box: what it covered, without the clear (RESTORE): the
+         * page if one is up, else the base. Every screen's RESTORE
+         * repaints its whole area (the scope's is the full render of its
+         * view). A layer that covered the LCD: everything. */
+        const screen_t *const nb_under = native_base();
+        switch (layer_track_take(&layers, nb_under != NULL)) {
+        case LAYER_REPAINT_RESTORE: {
+            const screen_t *const pg_under = page_layer();
+            if (pg_under != NULL) layer_paint(pg_under, SCR_PAINT_RESTORE, frame);
+            else                  native_paint(nb_under, SCR_PAINT_RESTORE, frame);
+            g_screen_painted = true;            /* a popup still up goes back on top */
+            break;
+        }
+        case LAYER_REPAINT_ALL:
+            redraw_all(frame);
+            break;
+        default:
+            break;
+        }
+    }
+    /* The info bar shows under the Oscilloscope Settings page too, so a
+     * channel or trigger change made on the page shows in it at once. */
+    const screen_t *const page = page_layer();
+    const bool page_up = (page != NULL);
+    if (!page_up) {
+        layer_painted = NULL;                 /* the next page is painted, whatever its epoch */
+    } else if (layer_paint_update(page, frame)) {
+        /* What the page shows changed with no command behind it (a set
+         * from the shell, a dropped command): in place. */
+        g_screen_painted = true;
+    }
+    {
+        /* RUN/STOP/ARM tab and trigger dot: repaint the bar when what
+         * they show changes, not on the next 1 s tick (the slots that
+         * did not change are not touched). Under the page too. */
+        static uint32_t g_status_live_key;
+        const uint32_t sk = status_bar_live_key();
+        if (sk != g_status_live_key) {
+            top_bar_paint();
+            g_status_live_key = sk;
+        }
+    }
+    {
+        uint32_t ib = info_bar_epoch();
+        if (ib != g_info_bar_epoch) {
+            info_bar_paint();
+            g_info_bar_epoch = ib;
+        }
+    }
+    {
+        /* A screen that changes by itself says so here and is painted in
+         * place: the meter (a new reading, a setting changed from the
+         * shell), whose tick() holds the rule (rejected meter frames
+         * still advance raw counters, but they must not clear or
+         * repaint the LCD). The scope's tick is its heartbeat and its
+         * redraw gate (scope_view_tick below): it paints by itself and
+         * answers REDRAW_SKIP. */
+        const screen_t *const nb_tick = native_base();   /* one look, as above */
+        /* the tick runs whatever is over the base (its side effects: the scope's heartbeat); its paint only when
+         * no page covers the base (screen.h: drawing starts at the highest OPAQUE layer) */
+        if (nb_tick != NULL && nb_tick->tick != NULL && nb_tick->tick(frame) != REDRAW_SKIP && page_layer() == NULL) {
+            native_paint(nb_tick, SCR_PAINT_UPDATE, frame);
+            g_screen_painted = true;
+        }
+    }
+
+    /* Popups outside the scope (softkey UI P0, findings F15/F20): drawn
+     * over the screen, re-drawn after any repaint, and the screen
+     * repainted under them when they expire. The Oscilloscope Settings
+     * page uses them too (scope_show_popup routes there while it is up,
+     * e.g. SAVE's "Saved 3.bmp"); one still up when the page closes is
+     * dropped, the scope's REDRAW_ALL has painted over it. */
+    {
+        static bool page_was_up;
+        const bool osc_up = (page == &osc_menu_screen);
+        if (page_was_up && !osc_up)
+            ui_popup_overlay_cancel();
+        page_was_up = osc_up;
+    }
+    if (current_mode != MODE_OSCILLOSCOPE || page_up) {
+        if (ui_popup_overlay_service(g_screen_painted) == 2) {
+            const screen_t *const nb_popup = native_base();   /* one look, as above */
+            if (page_up) {
+                /* the box covered part of the pane */
+                layer_paint(page, SCR_PAINT_RESTORE, frame);
+            } else if (nb_popup != NULL) {
+                /* The meter's Big and Limits views repaint in place
+                 * here, without a clear (ui/meter_ui.c). */
+                native_paint(nb_popup, SCR_PAINT_RESTORE, frame);
+            }
+        }
+    }
+    return woke;
+}
+
 static void vDisplayTask(void *pvParameters)
 {
     (void)pvParameters;
-    uint8_t cmd;
     uint32_t frame = 0;
 
     /* From here on this task is the only drawer; a drawing call by any
@@ -760,8 +1056,8 @@ static void vDisplayTask(void *pvParameters)
      * cut the logo short at 750 ms. */
     if (!logo_screen_up()) {
         lcd_clear(COLOR_BLACK);
-        draw_status_bar();
-        draw_info_bar();
+        top_bar_paint();
+        info_bar_paint();
         /* The screen of the boot mode (Startup on Boot), by its own draw: the
          * scope's is the full render of its view (no record yet: the grid). */
         const screen_t *nb = native_base();
@@ -769,280 +1065,18 @@ static void vDisplayTask(void *pvParameters)
     }
 
     for (;;) {
-        /* Track mode transitions: for SPI3 acquisition warmup, and to
-         * invalidate both redraw gates. Entering a screen must always
-         * repaint it, even when that screen's own state is unchanged
-         * from the last time it was visible. Hoisted above the queue
-         * handling (2026-08-13) so a DCMD arriving on the same tick as a
-         * mode switch sees an already-invalidated gate. */
-        static device_mode_t last_rendered_mode = (device_mode_t)0xFF;
-        /* The layer that owns the whole screen this frame (one look). One
-         * coming up is painted whatever its epoch; when it goes, what was
-         * under it is repainted (unless a REDRAW_ALL arrives first). */
-        static layer_track_t layers;        /* ui/overlay_screens.h */
-        const screen_t *const modal = modal_layer();
-        if (layer_track_step(&layers, modal))
-            layer_painted = NULL;
-        meter_link_service();
-        if (current_mode != last_rendered_mode) {
-            /* PC11 = meter MUX enable. Stock switches it WITH the mode (HIGH in
-             * meter mode, LOW in scope mode); we used to pin it LOW forever, so
-             * the meter was dead in every scope build and every USART
-             * measurement was taken with the far end switched off. Bench A/B/A
-             * 2026-08-17: HIGH -> 276 bytes returned, LOW -> 0, HIGH -> 276.
-             * It now follows the meter link policy, evaluated just above
-             * (meter_link_service): the screen is one of its three inputs. */
-            if (current_mode == MODE_OSCILLOSCOPE)
-                ui_popup_overlay_cancel();    /* scope popups are the scope's own */
-            redraw_gate_invalidate(&scope_gate);
-            redraw_gate_invalidate(&native_gate);
-            last_rendered_mode = current_mode;
-        }
-
-#ifndef EMULATOR_BUILD
-        /* LCD panel health (util/lcd_health.h): about once a second read the
-         * ST7789's power mode; a panel that reset itself under the running MCU
-         * is re-initialised and repainted instead of staying white. */
-        {
-            static TickType_t last_lcd_check;
-            const TickType_t now = xTaskGetTickCount();
-            if (modal == NULL && (now - last_lcd_check) >= pdMS_TO_TICKS(500)) {
-                last_lcd_check = now;
-                taskENTER_CRITICAL();
-                uint8_t pm = lcd_read_power_mode();
-                taskEXIT_CRITICAL();
-                bool reinit = lcd_health_step(&g_lcd_health, pm, ms_from_ticks(now),
-                                              (uint8_t)current_mode);
-                if (!reinit && !lcd_health_pm_ok(pm)) {
-                    /* Confirm a bad read 10 ms later instead of on the next
-                     * check: the white screen lasts well under a second. */
-                    vTaskDelay(pdMS_TO_TICKS(10));
-                    taskENTER_CRITICAL();
-                    pm = lcd_read_power_mode();
-                    taskEXIT_CRITICAL();
-                    reinit = lcd_health_step(&g_lcd_health, pm,
-                                             ms_from_ticks(xTaskGetTickCount()),
-                                             (uint8_t)current_mode);
-                }
-                if (reinit) {
-                    g_lcd_health.event_since_key_ms =
-                        (uint32_t)((xTaskGetTickCount() - g_last_key_tick) * portTICK_PERIOD_MS);
-                    g_lcd_health.event_key = g_last_key_id;
-                    g_lcd_health.event_buzzer = (uint8_t)TMR11->c1dt;
-                    g_lcd_health.event_backlight = (uint8_t)TMR10->c1dt;
-                    lcd_panel_init();
-                    const uint8_t redraw = DCMD_REDRAW_ALL;
-                    (void)xQueueSend(xDisplayQueue, &redraw, 0);
-                }
-            }
-        }
-#endif
-
-        /* Check for commands (non-blocking with short timeout for animation).
-         * While a layer owns the screen (modal_layer: the POWER prompt, the
-         * logo, the gallery), commands are still drained — senders must never block — but
-         * dropped instead of rendered: one frame painted here would overdraw
-         * the layer, which is exactly the countdown flicker this rule exists
-         * to stop. When the layer goes, this task repaints everything a
-         * dropped command would have (layer_track_take below). A capture is
-         * the exception: it draws nothing. */
-        /* The tick is 50 ms of WALL time, not 50 ms of waiting after the
-         * work: a frame that took 40 ms used to be followed by a full 50 ms
-         * wait, so a 40 ms live frame ran at 11 Hz instead of 20. Wait only
-         * for what is left of the tick (at least one RTOS tick, so the idle
-         * task still runs). */
-        static TickType_t tick_due;
-        TickType_t wait = 1;
-        {
-            const TickType_t now = xTaskGetTickCount();
-            if ((int32_t)(tick_due - now) > 1)
-                wait = tick_due - now;
-        }
-        if (xQueueReceive(xDisplayQueue, &cmd, wait) == pdTRUE) {
-            if (modal != NULL && cmd != DCMD_CAPTURE)
-                cmd = DCMD_NONE_MODAL_DROP;
-            if (cmd >= (uint8_t)DCMD_DRAW_ACTIVE && cmd < (uint8_t)DCMD_DRAW_ACTIVE_END) {
-                /* DCMD_DRAW_ACTIVE + a screen id: that screen in place, after
-                 * a key on it or a set of something it shows (the home page's
-                 * selection parts, the generator page, the meter page, a
-                 * Settings screen, the Oscilloscope Settings page; for the
-                 * scope only a wake-up, its tick paints). Dropped if that
-                 * screen is not the one shown any more. A screen with an
-                 * epoch is gated on it: a key that hit a clamp and changed
-                 * nothing costs no LCD write. */
-                const screen_id_t id = (screen_id_t)(cmd - (uint8_t)DCMD_DRAW_ACTIVE);
-                const screen_t *const pg = page_layer();
-                const screen_t *const nb = native_base();
-                if (pg != NULL) {
-                    if (pg->id == id && layer_paint_update(pg, frame)) g_screen_painted = true;
-                } else if (nb != NULL && nb->id == id) {
-                    const bool painted = native_paint_update(nb, frame);
-                    if (painted) g_screen_painted = true;
-                    if (nb->id == SCR_SIGGEN) {
-                        if (painted) ui_siggen_full_draws++;
-                        else         ui_siggen_skipped++;
-                    }
-                }
-                cmd = DCMD_NONE_MODAL_DROP;
-            }
-            switch (cmd) {
-            case DCMD_REDRAW_ALL:
-                redraw_all(frame);
-                layer_track_redrawn(&layers);
-                break;
-            case DCMD_CAPTURE:
-                /* Short SAVE / `screenshot save`: the LCD shadow as it
-                 * stands between two frames, saved from this task (the
-                 * drawer), so nothing is half drawn in it. */
-                gallery_ui_capture_run();
-                break;
-            case DCMD_DRAW_STATUS_BAR:
-                draw_status_bar();
-                break;
-            default:
-                break;
-            }
-        }
-
-        /* Check in with health monitor */
-        health_checkin(health_slot_display);
-
-        /* Between two frames: what another task asked this one to do with
-         * the LCD (display_call_sync). */
-        if (task_call_serve(&g_display_call))
-            health_checkin(health_slot_display);
-
-        /* Periodic redraws for active modes.
-         *
-         * All modes receive explicit redraws via queue commands above
-         * (DCMD_REDRAW_ALL, DCMD_DRAW_ACTIVE + a screen) when button presses
-         * or data events require it. The code below only handles cases
-         * that need continuous or periodic updates beyond those events.
-         *
-         * Before the meter fix (2026-04-04), scope and siggen both
-         * redrew unconditionally every 50ms tick, causing visible
-         * flicker from the full-area lcd_fill_rect + repaint sequence.
-         * The meter was gated then; scope and siggen were gated on
-         * 2026-08-13 (B2) via redraw_gate.h — see the epoch functions
-         * above. All three data modes are now gated the same way.
-         *
-         * A layer that owns the screen suppresses this whole section: while the shutdown countdown is
-         * up, a live scope would otherwise overdraw it within one 50 ms
-         * tick — the "flashing countdown" bug (2026-08-20). Acquisition
-         * heartbeats pause with it; three seconds of paused re-arm is
-         * harmless and resumes with the repaint that follows the layer. */
-        if (modal != NULL) {
-            /* Its own paint, when what it shows changed (a key, a delete,
-             * coming up); nothing else this frame. */
-            if (layer_track_take_whole(&layers)) layer_paint(modal, SCR_PAINT_FULL, frame);
-            else                                 (void)layer_paint_update(modal, frame);
-            goto frame_end;
-        }
-        {
-            /* What a layer that went left to repaint (once). The POWER
-             * prompt's box: what it covered, without the clear (RESTORE): the
-             * page if one is up, else the base. Every screen's RESTORE
-             * repaints its whole area (the scope's is the full render of its
-             * view). A layer that covered the LCD: everything. */
-            const screen_t *const nb_under = native_base();
-            switch (layer_track_take(&layers, nb_under != NULL)) {
-            case LAYER_REPAINT_RESTORE: {
-                const screen_t *const pg_under = page_layer();
-                if (pg_under != NULL) layer_paint(pg_under, SCR_PAINT_RESTORE, frame);
-                else                  native_paint(nb_under, SCR_PAINT_RESTORE, frame);
-                g_screen_painted = true;            /* a popup still up goes back on top */
-                break;
-            }
-            case LAYER_REPAINT_ALL:
-                redraw_all(frame);
-                break;
-            default:
-                break;
-            }
-        }
-        /* The info bar shows under the Oscilloscope Settings page too, so a
-         * channel or trigger change made on the page shows in it at once. */
-        const screen_t *const page = page_layer();
-        const bool page_up = (page != NULL);
-        if (!page_up) {
-            layer_painted = NULL;                 /* the next page is painted, whatever its epoch */
-        } else if (layer_paint_update(page, frame)) {
-            /* What the page shows changed with no command behind it (a set
-             * from the shell, a dropped command): in place. */
-            g_screen_painted = true;
-        }
-        {
-            /* RUN/STOP/ARM tab and trigger dot: repaint the bar when what
-             * they show changes, not on the next 1 s tick (the slots that
-             * did not change are not touched). Under the page too. */
-            static uint32_t g_status_live_key;
-            const uint32_t sk = status_bar_live_key();
-            if (sk != g_status_live_key) {
-                draw_status_bar();
-                g_status_live_key = sk;
-            }
-        }
-        {
-            uint32_t ib = info_bar_epoch();
-            if (ib != g_info_bar_epoch) {
-                draw_info_bar();
-                g_info_bar_epoch = ib;
-            }
-        }
-        {
-            /* A screen that changes by itself says so here and is painted in
-             * place: the meter (a new reading, a setting changed from the
-             * shell), whose tick() holds the rule (rejected meter frames
-             * still advance raw counters, but they must not clear or
-             * repaint the LCD). The scope's tick is its heartbeat and its
-             * redraw gate (scope_view_tick below): it paints by itself and
-             * answers REDRAW_SKIP. */
-            const screen_t *const nb_tick = native_base();   /* one look, as above */
-            /* the tick runs whatever is over the base (its side effects: the scope's heartbeat); its paint only when
-             * no page covers the base (screen.h: drawing starts at the highest OPAQUE layer) */
-            if (nb_tick != NULL && nb_tick->tick != NULL && nb_tick->tick(frame) != REDRAW_SKIP && page_layer() == NULL) {
-                native_paint(nb_tick, SCR_PAINT_UPDATE, frame);
-                g_screen_painted = true;
-            }
-        }
-
-        /* Popups outside the scope (softkey UI P0, findings F15/F20): drawn
-         * over the screen, re-drawn after any repaint, and the screen
-         * repainted under them when they expire. The Oscilloscope Settings
-         * page uses them too (scope_show_popup routes there while it is up,
-         * e.g. SAVE's "Saved 3.bmp"); one still up when the page closes is
-         * dropped, the scope's REDRAW_ALL has painted over it. */
-        {
-            static bool page_was_up;
-            const bool osc_up = (page == &osc_menu_screen);
-            if (page_was_up && !osc_up)
-                ui_popup_overlay_cancel();
-            page_was_up = osc_up;
-        }
-        if (current_mode != MODE_OSCILLOSCOPE || page_up) {
-            if (ui_popup_overlay_service(g_screen_painted) == 2) {
-                const screen_t *const nb_popup = native_base();   /* one look, as above */
-                if (page_up) {
-                    /* the box covered part of the pane */
-                    layer_paint(page, SCR_PAINT_RESTORE, frame);
-                } else if (nb_popup != NULL) {
-                    /* The meter's Big and Limits views repaint in place
-                     * here, without a clear (ui/meter_ui.c). */
-                    native_paint(nb_popup, SCR_PAINT_RESTORE, frame);
-                }
-            }
-        }
-frame_end:
+        const uint32_t woke = display_frame(frame);
+        ui_perf_since(UI_PERF_LOOP, woke);
         g_screen_painted = false;
 
         frame++;
         {
             /* Next tick 50 ms after the last; resync after a long stall. */
             const TickType_t now = xTaskGetTickCount();
-            tick_due += pdMS_TO_TICKS(50);
-            if ((int32_t)(now - tick_due) > (int32_t)pdMS_TO_TICKS(50) ||
-                (int32_t)(tick_due - now) > (int32_t)pdMS_TO_TICKS(50))
-                tick_due = now + pdMS_TO_TICKS(50);
+            g_display_tick_due += pdMS_TO_TICKS(50);
+            if ((int32_t)(now - g_display_tick_due) > (int32_t)pdMS_TO_TICKS(50) ||
+                (int32_t)(g_display_tick_due - now) > (int32_t)pdMS_TO_TICKS(50))
+                g_display_tick_due = now + pdMS_TO_TICKS(50);
         }
     }
 }

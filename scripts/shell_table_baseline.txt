@@ -125,6 +125,7 @@ trig	cmd_scope_trig	0x02	trig raw <0-4095>               Write DAC1 (PA4) direct
 trig2	cmd_scope_trig2	0x02	trig2 raw <0-4095>              Write CH2 ref: TMR13 CH1 PWM-DAC (PA6)\r\ntrig2 <range> <level>           CH2 vertical-offset ref via the CH1 cal formula\r\n
 ui dump	cmd_ui_dump	0x01	ui dump                         UI state: mode, redraws, meter page, measurement strip, graticule, key timing\r\n
 ui long	cmd_ui_long	0x02	ui long <KEY>                   The long-press event of a key that has one\r\n
+ui perf clear	cmd_ui_perf_clear	0x01	ui perf clear                   Paint timings of ui dump start again (counts, last, longest)\r\n
 ui press	cmd_ui_press	0x02	ui press <KEY> [n]              Press a key n times (not POWER), wait until handled\r\n
 ui screen	cmd_ui_screen	0x01	ui screen                       Where the UI is: one key=value line for scripts\r\n
 ui seq	cmd_ui_seq	0x02	ui seq <tok> ...                tok = KEY | KEY*n | long:KEY | wait:ms (all parsed first)\r\n

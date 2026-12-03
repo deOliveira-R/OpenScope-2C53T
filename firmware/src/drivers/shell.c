@@ -541,6 +541,8 @@ static const shell_cmd_t shell_cmds[] = {
           "meter auto [start|status|cancel] Async DMM function auto-select\r\n"),
     CMD_V("ui dump", cmd_ui_dump, SC_EXACT,
           "ui dump                         UI state: mode, redraws, meter page, measurement strip, graticule, key timing\r\n"),
+    CMD_V("ui perf clear", cmd_ui_perf_clear, SC_EXACT,
+          "ui perf clear                   Paint timings of ui dump start again (counts, last, longest)\r\n"),
     CMD_V("reboot bootloader", cmd_reboot_bootloader, SC_EXACT,
           "reboot bootloader               Reboot into USB HID updater\r\n"),
     CMD_V("uptime", cmd_uptime, SC_EXACT,

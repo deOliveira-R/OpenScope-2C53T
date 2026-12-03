@@ -24,8 +24,12 @@ This script reads the built ELF and its map and fails when:
      inlined away, or present only as a compiler clone such as NAME.isra.0, which only a NAME.* pattern
      takes), an object listed whole places nothing there, or a name in STOP or DATA_LEFT_OUT is not in the
      image. A section goes to the first statement that matches it, as in ld, so a name listed twice fails too.
-Each failure names the function, its object, its class and the chain from its root, which is what the
-list needs to take it. A function's class is the hottest root class that reaches it.
+  5. the group list is not the one the reach gives. Below its hand-written head the list is generated
+     (--write-groups, `make zw-groups`): per class the input sections that hold a reached function, or one
+     KEPT names, then the ones that hold its hot data; so nothing cold is placed and nobody keeps the list
+     by hand. What is hot is said here: ROOTS, STOP, KEPT, DATA_LEFT_OUT.
+Each failure names the function, its object, its class and the chain from its root. A function's class is
+the hottest root class that reaches it.
 It prints the groups' ends and the margin left to the boundary.
 Exit: 0 ok, 1 a check failed, 2 usage.
 """
@@ -41,9 +45,10 @@ ROOTS = collections.OrderedDict([
         'USBFS_L_CAN1_RX0_IRQHandler', 'TMR3_GLOBAL_IRQHandler', 'SysTick_Handler', 'PendSV_Handler',
         'SVC_Handler', 'vTaskSwitchContext')),
     ('per frame', (                       # every display frame (20 a second) and the strip's refresh
+        'display_frame',                  # the display loop's pass (main.c), and what it reaches by pointer:
         'draw_scope_live_frame', 'draw_scope_screen', 'draw_xy_screen', 'draw_fft_screen',
         'draw_waterfall_screen', 'draw_split_screen', 'scope_ui_strip_refresh',
-        'scope_ui_cursor_row_refresh', 'draw_status_bar', 'scope_view_tick', 'scope_render')),
+        'scope_ui_cursor_row_refresh', 'scope_view_tick', 'scope_render')),
 ])
 GROUP_START = '_ezw_start'
 GROUP_END = {'per pixel': '_ezw_pixel', 'per record and ISR': '_ezw_record', 'per frame': '_ezw_frame'}
@@ -73,6 +78,24 @@ STOP = {
     'can_bus_analyse':               'CAN decoding: only with the CAN screen on, at its own rate',
     'can_scope_screen_line':         'CAN decoding: only with the CAN screen on, at its own rate',
     '__kernel_rem_pio2f':            'cosf/sinf past 2^7*pi/2 only; the hot callers (scope_freq, the FFT window) stay within 2*pi',
+    # The display loop's pass (display_frame) compares every frame what the bars and the screen show (their
+    # epochs and keys: hot) and paints them only when that changed; the painters are not per frame.
+    'draw_status_bar':               'the top bar: once a second and when a slot it shows changed',
+    'draw_info_bar':                 'the bottom bar: when what it shows changed',
+    'redraw_all':                    'the whole screen: on a command (a key, a change of view), never per frame',
+    'scope_ui_mask_slot_refresh':    "the mask's pass/fail slot: when its counters changed",
+    'gallery_ui_capture_run':        'a screenshot: the SAVE key',
+    'lcd_panel_recover':             'the panel reset itself: once per event',
+    'ui_popup_overlay_cancel':       'a popup dropped: on a change of mode or page',
+    'fpga_meter_link_set':           "the meter link switched: when the screen's want changed",
+}
+
+# Placed in a group although no root reaches them, each with its reason.
+KEPT = {
+    'fpga_bus_reader_enter': ('per record and ISR', "the Bus ring's reader side: its readers hold the ring against the acquisition task's feed"),
+    'fpga_bus_reader_at':    ('per record and ISR', "the Bus ring's reader side"),
+    'fpga_bus_reader_leave': ('per record and ISR', "the Bus ring's reader side"),
+    'fpga_bus_take':         ('per record and ISR', "the Bus ring's reader side"),
 }
 
 # Hot read-only data deliberately left in the slow flash.
@@ -242,6 +265,7 @@ class Image:
     def _map(self, lines):
         """Input sections of the map: (start, size, object, section) for .text* and .rodata*."""
         self.inputs = []
+        self.archive = {}                  # a library member's object -> its archive
         pend = None
         sec_only = re.compile(r'^ (\.(?:text|rodata)\S*)\s*$')
         full = re.compile(r'^ (\.(?:text|rodata)\S*)?\s+0x([0-9a-f]{8,16})\s+0x([0-9a-f]+)\s+(\S+)\s*$')
@@ -254,9 +278,11 @@ class Image:
             m = full.match(line)
             if m and (m.group(1) or pend):
                 obj = m.group(4)
-                am = re.match(r'.*\((.+\.o)\)$', obj)
+                am = re.match(r'(.*)\((.+\.o)\)$', obj)
+                if am:
+                    self.archive[am.group(2)] = os.path.basename(am.group(1))
                 self.inputs.append((int(m.group(2), 16), int(m.group(3), 16),
-                                    am.group(1) if am else os.path.basename(obj), m.group(1) or pend))
+                                    am.group(2) if am else os.path.basename(obj), m.group(1) or pend))
             pend = None
         self.inputs.sort()
         self.input_at = [i[0] for i in self.inputs]
@@ -359,6 +385,80 @@ def unplaced(stmts, inputs, start, end):
     return out
 
 
+# The compiler's own numbering at the end of a section name (a clone: NAME.isra.0, NAME.part.0,
+# NAME.constprop.0; a function's static table: NAME.0; a switch table: CSWTCH.12) changes with unrelated edits
+# of the file, so the list names such a section NAME.* .
+NUMBERED = re.compile(r'^(\.(?:text|rodata)\..+?)\.(?:(?:isra|part|constprop|cold)\.)?\d+$')
+LIST_WIDTH = 118                    # the group list's line length
+
+
+def kept(img):
+    """KEPT's functions by address, with their class."""
+    return {a: c for n, (c, _) in KEPT.items() for a in img.addr.get(n, ())}
+
+
+def group_list(img, cls, hot):
+    """The group list the reach gives: per class, hottest first, the input sections that hold a reached (or
+    KEPT) function, then the ones that hold its hot read-only data, by object. A section goes to the hottest
+    class that has something in it. Only what is reached is named, so nothing cold comes in with a hot
+    neighbour, except in a library member or an assembly object, which are one section each."""
+    def section(a):
+        i = bisect.bisect_right(img.input_at, a) - 1
+        if i >= 0 and img.inputs[i][0] <= a < img.inputs[i][0] + img.inputs[i][1]:
+            return img.inputs[i]
+        return None
+    order = list(ROOTS)
+    code = {c: collections.defaultdict(dict) for c in order}    # class -> object -> {pattern: bytes}
+    data = {c: collections.defaultdict(dict) for c in order}
+    seen = set()
+    members = sorted(list(cls.items()) + list(kept(img).items()), key=lambda fc: (order.index(fc[1]), fc[0]))
+    for where, items in ((code, members), (data, sorted(hot.items(), key=lambda dc: (order.index(dc[1]), dc[0])))):
+        for a, c in items:
+            s = section(a)
+            if s is None or (s[2], s[3]) in seen:
+                continue
+            seen.add((s[2], s[3]))
+            m = NUMBERED.match(s[3])
+            pat = m.group(1) + '.*' if m else s[3]
+            where[c][s[2]][pat] = where[c][s[2]].get(pat, 0) + s[1]
+    def statement(obj, pats):
+        head = '    *%s%s(' % ((img.archive[obj] + ':') if obj in img.archive else '/', obj)
+        lines, line = [], head
+        for p in sorted(pats):
+            if len(line) + len(p) + 1 > LIST_WIDTH and line.strip() != head.strip():
+                lines.append(line.rstrip())
+                line = ' ' * len(head)
+            line += p + ' '
+        lines.append(line.rstrip() + ')')
+        return '\n'.join(lines)
+    out = []
+    for c in order:
+        out.append('')
+        out.append('/* %s: %s' % (c[0].upper() + c[1:], ', '.join(ROOTS[c])))
+        out[-1] = '\n * '.join(textwrap_wrap(out[-1])) + ' */'
+        for obj, pats in sorted(code[c].items(), key=lambda op: (-sum(op[1].values()), op[0])):
+            out.append(statement(obj, pats))
+        for obj, pats in sorted(data[c].items()):
+            out.append(statement(obj, pats))
+        out.append('%s = .;' % GROUP_END[c])
+    return '\n'.join(out) + '\n'
+
+
+def textwrap_wrap(text):
+    import textwrap
+    return textwrap.wrap(text, LIST_WIDTH - 3, break_long_words=False)
+
+
+GENERATED_FROM = '%s = .;\n' % GROUP_START     # the group list file: its hand-written head ends with this line
+
+
+def group_file(path, body):
+    """The group list file's text with its generated part replaced by body."""
+    text = open(path).read()
+    i = text.index(GENERATED_FROM) + len(GENERATED_FROM)
+    return text[:i] + body
+
+
 def extent_bytes(img, fs):
     """Bytes the functions cover, an overlap (libgcc's nested entries, _extents) counted once."""
     total, reach_end = 0, 0
@@ -429,6 +529,36 @@ def self_test():
     want(img.lost == {0x08002000: {0x08003000}}, 'a flash target no function covers: %r' % dict(img.lost))
     want(extent_bytes(img, [0x0801a418, 0x0801a41c, 0x0801a694]) == 0x27a + 0x1e, 'nested bytes counted once')
 
+    # 4. the generated list: the hottest class takes a section, a compiler-numbered name is NAME.*, a library
+    #    member is named with its archive, data follows its class's code, KEPT is placed though unreached
+    g = Image.__new__(Image)
+    g.func = {0x100: ('pixel_fn', 8), 0x108: ('clone.isra.0', 8), 0x110: ('frame_fn', 8), 0x118: ('libfn', 8),
+              0x120: ('cold_fn', 8), 0x128: ('kept_fn', 8)}
+    g.data = {0x200: ('tab', 4), 0x204: ('CSWTCH.12', 4)}
+    g.addr = {n: [a] for a, (n, _) in list(g.func.items()) + list(g.data.items())}
+    g.inputs = [(0x100, 8, 'a.o', '.text.pixel_fn'), (0x108, 8, 'a.o', '.text.clone.isra.0'),
+                (0x110, 8, 'b.o', '.text.frame_fn'), (0x118, 8, 'm.o', '.text'), (0x120, 8, 'a.o', '.text.cold_fn'),
+                (0x128, 8, 'b.o', '.text.kept_fn'), (0x200, 4, 'a.o', '.rodata.tab'),
+                (0x204, 4, 'b.o', '.rodata.CSWTCH.12')]
+    g.input_at = [i[0] for i in g.inputs]
+    g.archive = {'m.o': 'libx.a'}
+    classes = list(ROOTS)
+    saved = dict(KEPT)
+    KEPT.clear()
+    KEPT['kept_fn'] = (classes[1], 'self-test')
+    text = group_list(g, {0x100: classes[0], 0x108: classes[2], 0x110: classes[2], 0x118: classes[2]},
+                      {0x200: classes[0], 0x204: classes[2]})
+    KEPT.clear()
+    KEPT.update(saved)
+    got = statements(text)
+    want(got == [('a.o', ['.text.pixel_fn']), ('a.o', ['.rodata.tab']), ('b.o', ['.text.kept_fn']),
+                 ('a.o', ['.text.clone.*']), ('b.o', ['.text.frame_fn']), ('m.o', ['.text']),
+                 ('b.o', ['.rodata.CSWTCH.*'])], 'the generated list: %r' % got)
+    want('*libx.a:m.o(.text)' in text and '*/a.o(.text.pixel_fn)' in text, 'archive and object prefixes')
+    want('cold_fn' not in text, 'an unreached function is not placed')
+    want([text.index(GROUP_END[c]) for c in classes] == sorted(text.index(GROUP_END[c]) for c in classes),
+         "the groups' marks in class order")
+
     for b in bad:
         print('SELF-TEST FAIL  ' + b)
     print('check_zero_wait self-test: %s' % ('OK' if not bad else '%d failure(s)' % len(bad)))
@@ -442,6 +572,8 @@ def main():
     ap.add_argument('--groups', help='the group list, ld/zero_wait_groups.ld')
     ap.add_argument('--objdump', default='arm-none-eabi-objdump')
     ap.add_argument('--self-test', action='store_true', help='test the checker itself on synthetic input')
+    ap.add_argument('--write-groups', action='store_true',
+                    help='write the group list the reach gives into --groups (then link again and check)')
     a = ap.parse_args()
     if a.self_test:
         return self_test()
@@ -472,6 +604,13 @@ def main():
             if r not in img.addr:
                 fails.append('root %s (%s) is not in the image' % (r, c))
     cls, parent = reach(img)
+    if a.write_groups:
+        text = group_file(a.groups, group_list(img, cls, hot_data(img, cls)))
+        changed = text != open(a.groups).read()
+        if changed:
+            open(a.groups, 'w').write(text)
+        print('check_zero_wait: %s %s' % (a.groups, 'written: link again, then check' if changed else 'is current'))
+        return 0
     start = img.marks[GROUP_START]
     for f, c in sorted(cls.items()):
         for t in sorted(img.lost.get(f, ())):
@@ -502,9 +641,12 @@ def main():
     for n in unplaced(stmts, img.inputs, start, prev):
         fails.append('the group list names %s, which places nothing in the groups (renamed, inlined, or a '
                      'clone only NAME.* takes?)' % n)
-    for n in sorted(set(STOP) | set(DATA_LEFT_OUT)):
+    for n in sorted(set(STOP) | set(DATA_LEFT_OUT) | set(KEPT)):
         if n not in img.addr:
-            fails.append('%s is named in STOP or DATA_LEFT_OUT but is not in the image' % n)
+            fails.append('%s is named in STOP, DATA_LEFT_OUT or KEPT but is not in the image' % n)
+    if open(a.groups).read() != group_file(a.groups, group_list(img, cls, hot)):
+        fails.append('the group list is not the one the reach gives (something cold is placed, or the order '
+                     'differs): make zw-groups')
 
     for f in fails:
         print('FAIL: ' + f)

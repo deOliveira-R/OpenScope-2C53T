@@ -2121,8 +2121,19 @@ test-adc-offset-ratchet: check-adc-offset
 # and per-frame roots, and the data they read, against _flash_zw_end in the
 # built image. Prints the margin left. Part of the gate. Its self-test (the
 # multi-line parse, the placement of each listed name, mid-function branch
-# targets) needs no build: test-zero-wait-check puts it in test-all.
-.PHONY: check-zw test-zero-wait-check
+# targets, the generated list) needs no build: test-zero-wait-check puts it in
+# test-all.
+# The group list below its head is generated: `make zw-groups` writes the one
+# the reach gives from the built image and links again (the list does not
+# change what is reached, so one pass settles it); check-zw fails when the file
+# is not that list.
+.PHONY: check-zw test-zero-wait-check zw-groups
+zw-groups: $(BUILD_DIR)/$(TARGET).elf
+	cd .. && python3 -I scripts/check_zero_wait.py --elf firmware/$(BUILD_DIR)/$(TARGET).elf \
+		--map firmware/$(BUILD_DIR)/firmware.map --groups firmware/ld/zero_wait_groups.ld \
+		--objdump $(OBJDUMP) --write-groups
+	$(MAKE) $(BUILD_DIR)/$(TARGET).elf PROFILE=$(PROFILE)
+
 check-zw: $(BUILD_DIR)/$(TARGET).elf test-zero-wait-check
 	cd .. && python3 -I scripts/check_zero_wait.py --elf firmware/$(BUILD_DIR)/$(TARGET).elf \
 		--map firmware/$(BUILD_DIR)/firmware.map --groups firmware/ld/zero_wait_groups.ld \
