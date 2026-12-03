@@ -128,13 +128,21 @@ static volatile uint16_t acq_cfg_settle_cmd;  /* 0 = ACQ_CFG_SETTLE_MS, 0xFFFF =
 
 void fpga_acq_cfg_snapshot(acq_cfg_t *c);    /* defined with the registers it reads, below */
 
+/* The timing probes (fpga_acq.h): written by this task and the strip's
+ * measurement, read and cleared by `fpga perf`. */
+static volatile fpga_acq_probes_t acq_probes;
+
+volatile fpga_acq_probes_t *fpga_acq_probes(void) { return &acq_probes; }
+
 static void fpga_acq_frames_commit(void)
 {
     if (acq_stage_ch1 == NULL || acq_stage_ch2 == NULL)
         return;   /* in-place fallback: nothing to copy */
     acq_frame_gen++;                                   /* odd: committing */
+    const uint32_t c0 = DWT->CYCCNT;
     memcpy((void *)acq_ch1_buf, acq_stage_ch1, FPGA_ADC_BUF_SIZE);
     memcpy((void *)acq_ch2_buf, acq_stage_ch2, FPGA_ADC_BUF_SIZE);
+    fpga_acq_probe_note(&acq_probes.commit, DWT->CYCCNT - c0);
     acq_pub_ordered = acq_stage_ordered;
     acq_pub_ordered_core = acq_stage_ordered_core;
     acq_pub_il = acq_stage_il;
@@ -348,8 +356,10 @@ static int32_t fpga_acq_unrotate_staging(bool triggered)
     if (!acq_unrotate) return (int32_t)k;        /* reported (status), not applied */
     if (k == 0) return 0;
     /* In place: index 0 becomes the old index k. */
+    const uint32_t c0 = DWT->CYCCNT;
     for (int c = 0; c < 2; c++)
         trig_edge_rotate_left(bufs[c], FPGA_ADC_BUF_SIZE, k);
+    fpga_acq_probe_note(&acq_probes.unrotate, DWT->CYCCNT - c0);
     return (int32_t)k;
 }
 
@@ -1149,8 +1159,10 @@ void fpga_acq_task(void *pv)
         uint16_t hw_to_before = acq.spi3_hw_timeouts;
         volatile uint8_t *w1 = acq_write_ch1();
         volatile uint8_t *w2 = acq_write_ch2();
+        const uint32_t read_c0 = DWT->CYCCNT;
         fpga_acq_read_channel(FPGA_CORE_OP_REC_A, w1);
         fpga_acq_read_channel(FPGA_CORE_OP_REC_B, w2);
+        fpga_acq_probe_note(&acq_probes.read_pair, DWT->CYCCNT - read_c0);
         last_read_tick = xTaskGetTickCount();
         fpga_acq_cfg_snapshot(&cfg_now);                 /* ...and after it */
         (void)acq_cfg_note(&s_acq_cfg_trk, &cfg_now, last_read_tick * portTICK_PERIOD_MS);

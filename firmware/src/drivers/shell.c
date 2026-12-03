@@ -517,6 +517,8 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga interleave skew measure    B timing skew from a 5-50 MHz tone\r\n"),
     CMD_A("fpga core", cmd_fpga_core, 0,
           "fpga core [fix on|off]          The capture core: identity, status, register check, AUTO's forced records\r\n"),
+    CMD_A("fpga perf", cmd_fpga_perf, 0,
+          "fpga perf [clear]               Record path timings (read, unrotate, commit, measure); main stack's deepest use\r\n"),
     CMD_A("fpga unrotate", cmd_fpga_unrotate, 0,
           "fpga unrotate [on|off]          Time-order strobed records at the seam; trigger at 512 (default on)\r\n"),
     CMD_A("fpga scope trigger", cmd_fpga_scope_trigger, 0,

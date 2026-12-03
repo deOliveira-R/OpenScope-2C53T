@@ -1188,6 +1188,7 @@ int main(void)
     *(volatile uint32_t *)0x40021014 = 0x00000114;
     *(volatile uint32_t *)0x40021018 = 0x0000FFFD;
     *(volatile uint32_t *)0x4002101C = 0x3FFFFFFF;
+    fault_msp_fill();          /* the main stack's mark, as below (fault.h) */
 #else
     /* Power hold — PC9 HIGH to keep device on (MUST be first!) */
     crm_periph_clock_enable(CRM_GPIOC_PERIPH_CLOCK, TRUE);
@@ -1216,6 +1217,10 @@ int main(void)
     /* Feed watchdog early — IWDG may still be running from previous boot
      * (it can't be stopped once started, survives system reset) */
     wdt_counter_reload();
+
+    /* Mark the main stack below this point, so `fpga perf` can tell how deep
+     * start-up and then the interrupts went (fault.h). */
+    fault_msp_fill();
 
     /* Arm the RTT console before anything else can want to print. Costs a few
      * hundred cycles and no peripheral, so it is safe this early — and it means

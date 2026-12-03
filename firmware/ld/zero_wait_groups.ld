@@ -132,7 +132,7 @@ _ezw_record = .;
  * the measurements, the FFT with CMSIS, libm (cosf, log10f, sqrtf, floorf),
  * nano-printf and the soft-double helpers. */
     */fpga_acq.o(.text.fpga_acq_frame_generation .text.fpga_acq_record_has_ch .text.fpga_acq_record_interleaved
-                 .text.fpga_acq_record_rate_idx .text.fpga_acq_record_time_ordered .text.fpga_get_ch1_buf
+                 .text.fpga_acq_probes .text.fpga_acq_record_rate_idx .text.fpga_acq_record_time_ordered .text.fpga_get_ch1_buf
                  .text.fpga_get_ch2_buf .text.fpga_record_sample_rate .text.fpga_roll_fifo .text.fpga_trigger_status)
     */status_bar.o(.text .text*)
     */scope_measure.o(.text .text*)

@@ -152,6 +152,7 @@ void cmd_fwapply(void);
 void cmd_fpga_cfgsettle(const char *args);
 void cmd_fpga_unrotate(const char *args);
 void cmd_fpga_core(const char *args);
+void cmd_fpga_perf(const char *args);
 void cmd_fpga_interleave(const char *args);
 void cmd_fpga_scope_trigger(const char *args);
 void cmd_fpga_scope_range(const char *args);

@@ -98,6 +98,27 @@ uint32_t fpga_acq_force_count(unsigned i);     /* AUTO without a trigger, op 09:
 uint32_t fpga_acq_fresh_restarts(void);        /* core captures restarted on RUN / SINGLE arm so no stale record is shown */
 uint32_t fpga_acq_seam_count(unsigned i);      /* held records: 0 ordered by the header's seam, 1 without a seam */
 
+/* Timing probes of the record path, for sizing a deeper record (item 1,
+ * step s0a): cycles of the DWT counter (started by fault_init), the last and
+ * the longest since boot or `fpga perf clear`. Each includes any task or
+ * interrupt that ran in the middle. `fpga perf` prints them in microseconds. */
+typedef struct { uint32_t last, max; } fpga_acq_probe_t;
+typedef struct {
+    fpga_acq_probe_t read_pair;   /* the acquisition task's two record reads (op 04, op 05) */
+    fpga_acq_probe_t unrotate;    /* a held record put into time order, both channels */
+    fpga_acq_probe_t commit;      /* the staged pair copied to the published buffers */
+    fpga_acq_probe_t measure;     /* scope_measure_record on one channel, for the strip */
+} fpga_acq_probes_t;
+volatile fpga_acq_probes_t *fpga_acq_probes(void);
+
+/* Note one timed span. Inlined: it runs in the zero-wait hot code. */
+static inline __attribute__((always_inline))
+void fpga_acq_probe_note(volatile fpga_acq_probe_t *p, uint32_t cycles)
+{
+    p->last = cycles;
+    if (cycles > p->max) p->max = cycles;
+}
+
 /* ── settings that are registers of the core ────────────────────────── */
 
 /* Write a timebase code (reg 0x01) and record it as the one in force. The

@@ -57,7 +57,12 @@ static uint32_t boot_test __attribute__((section(".noinit")));
  * contact bounce. */
 #define FAULT_KEY_STABLE_READS     1000000u
 
+/* The main stack's pattern: the byte FreeRTOS fills task stacks with
+ * (tskSTACK_FILL_BYTE, FreeRTOS/tasks.c), so a dump of RAM reads alike. */
+#define FAULT_MSP_FILL_WORD        0xA5A5A5A5u
+
 extern uint32_t _estack;
+extern uint32_t _msp_floor;               /* ld/at32f403a_app.ld: the main stack's lowest word */
 
 static const char *kind_name(uint32_t k)
 {
@@ -128,6 +133,28 @@ void fault_init(void)
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CYCCNT = 0;
     DWT->CTRL  |= 1u;            /* CYCCNTENA */
+}
+
+/* Words, not memset: a library call would push its own frame below the
+ * pointer read here, into the words being written. Nothing above the pointer
+ * is touched. An interrupt in the middle leaves its frame below the pointer
+ * and returns before the loop goes on, so writing over it later is harmless. */
+void fault_msp_fill(void)
+{
+    volatile uint32_t *w = &_msp_floor;
+    volatile uint32_t *const top = (volatile uint32_t *)__get_MSP();
+    while (w < top) *w++ = FAULT_MSP_FILL_WORD;
+}
+
+fault_msp_use_t fault_msp_use(void)
+{
+    const volatile uint32_t *w = &_msp_floor;
+    const volatile uint32_t *const top = &_estack;
+    while (w < top && *w == FAULT_MSP_FILL_WORD) w++;
+    return (fault_msp_use_t){
+        .room    = (uint32_t)((uintptr_t)top - (uintptr_t)&_msp_floor),
+        .deepest = (uint32_t)((uintptr_t)top - (uintptr_t)w),
+    };
 }
 
 bool fault_restart_limit_reached(void)

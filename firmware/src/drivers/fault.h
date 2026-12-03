@@ -99,6 +99,23 @@ uint32_t    fault_restarts_in_a_row(void);
  * not a crash restart. The watchdog is not fed in that time. */
 uint32_t fault_last_restart_ms(void);
 
+/*
+ * The main stack's deepest use. The main stack (MSP) runs main() until the
+ * scheduler starts, which puts it back at its top (_estack); from then on
+ * every interrupt runs on it. It grows down from _estack towards _msp_floor
+ * (the linker script), below which lie the C library's heap and the fault
+ * record. fill: write the pattern from _msp_floor up to the current main
+ * stack pointer. Called first in main(), and again by `fpga perf clear`: in
+ * a task nothing on the main stack is live, its pointer is at _estack.
+ * use: its room and the deepest it reached since the last fill.
+ */
+typedef struct {
+    uint32_t room;         /* bytes from _msp_floor to _estack */
+    uint32_t deepest;      /* bytes below _estack ever written since the fill */
+} fault_msp_use_t;
+void fault_msp_fill(void);
+fault_msp_use_t fault_msp_use(void);
+
 /* Bench test: the next button-scan interrupt executes an undefined instruction. */
 extern volatile bool fault_test_in_irq;
 

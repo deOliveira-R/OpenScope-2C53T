@@ -252,7 +252,9 @@ static bool measure_live_channel(const volatile uint8_t *buf,
      * check is what detects concurrent writes. */
     for (int attempt = 0; attempt < 3; attempt++) {
         uint32_t g0 = fpga_acq_frame_generation();
+        const uint32_t c0 = DWT->CYCCNT;
         scope_measure_record((const uint8_t *)buf, FPGA_ADC_BUF_SIZE, m);
+        fpga_acq_probe_note(&fpga_acq_probes()->measure, DWT->CYCCNT - c0);
         if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
             break;
     }

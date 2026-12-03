@@ -6,6 +6,7 @@
  */
 
 #include "shell_parts.h"
+#include "fault.h"            /* fpga perf: the main stack's deepest use */
 
 /* `status` ends with the timebase in force (defined with the scope commands). */
 void timebase_print_status(bool after_set);
@@ -56,6 +57,46 @@ void cmd_fpga_unrotate(const char *args)
                      fpga_acq_unrotate_get() ? "ON" : "OFF", (long)acq.acq_last_rot);
     usb_debug_printf("held records ordered by the header's seam: %lu; held without a seam: %lu\r\n",
                      (unsigned long)fpga_acq_seam_count(0), (unsigned long)fpga_acq_seam_count(1));
+}
+
+/* `fpga perf` prints tenths of a microsecond: the commit takes a few. */
+#define PERF_TENTHS_PER_US  10u
+
+static bool perf_cleared;     /* the main stack was marked again by `fpga perf clear` */
+
+static void perf_row(const char *what, const volatile fpga_acq_probe_t *p, uint32_t cycles_per_us)
+{
+    const uint32_t last = (uint32_t)((uint64_t)p->last * PERF_TENTHS_PER_US / cycles_per_us);
+    const uint32_t max  = (uint32_t)((uint64_t)p->max  * PERF_TENTHS_PER_US / cycles_per_us);
+    usb_debug_printf("  %s: last %lu.%lu us, longest %lu.%lu us\r\n", what,
+                     (unsigned long)(last / PERF_TENTHS_PER_US), (unsigned long)(last % PERF_TENTHS_PER_US),
+                     (unsigned long)(max / PERF_TENTHS_PER_US), (unsigned long)(max % PERF_TENTHS_PER_US));
+}
+
+/* `fpga perf [clear]`: the record path's timing probes (fpga_acq.h), the
+ * last and the longest, and the main stack's room and deepest use (fault.h).
+ * `clear` zeroes the longest times and marks the main stack again, so its
+ * figure then covers the interrupts alone, without start-up. */
+void cmd_fpga_perf(const char *args)
+{
+    while (*args == ' ') args++;
+    volatile fpga_acq_probes_t *const p = fpga_acq_probes();
+    if (strncmp(args, "clear", 5) == 0) {
+        p->read_pair.max = p->unrotate.max = p->commit.max = p->measure.max = 0u;
+        fault_msp_fill();
+        perf_cleared = true;
+    } else if (*args) { usb_send_str("usage: fpga perf [clear]\r\n"); return; }
+    const uint32_t per_us = system_core_clock / 1000000u;
+    usb_debug_printf("record path, since %s (any preemption included):\r\n", perf_cleared ? "fpga perf clear" : "boot");
+    perf_row("record pair read (op 04 + op 05)", &p->read_pair, per_us);
+    perf_row("unrotate (both channels)", &p->unrotate, per_us);
+    perf_row("commit (both channels copied)", &p->commit, per_us);
+    perf_row("scope_measure_record (one channel)", &p->measure, per_us);
+    const fault_msp_use_t m = fault_msp_use();
+    usb_debug_printf("main stack: %lu bytes of room, deepest use %lu bytes since %s%s\r\n",
+                     (unsigned long)m.room, (unsigned long)m.deepest,
+                     perf_cleared ? "fpga perf clear (interrupts only)" : "boot (start-up included)",
+                     m.deepest >= m.room ? ": AT THE FLOOR, it may have gone past it" : "");
 }
 
 /* `fpga core [fix on|off]`: which capture core runs, by its own account

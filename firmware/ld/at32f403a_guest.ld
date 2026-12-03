@@ -145,6 +145,10 @@ SECTIONS
     PROVIDE ( end = . );
     PROVIDE ( _end = . );
     . = . + _Min_Heap_Size;
+    /* The main stack's floor (fault_msp_fill): the stack grows down from
+     * _estack to here. The heap below is newlib's; its _sbrk (libnosys)
+     * has no limit. */
+    _msp_floor = .;
     . = . + _Min_Stack_Size;
     . = ALIGN(8);
   } >RAM
