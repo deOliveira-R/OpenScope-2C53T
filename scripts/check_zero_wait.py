@@ -12,19 +12,24 @@ This script reads the built ELF and its map and fails when:
   2. a function reachable from the roots below ends past the boundary, or is not inside the groups (it
      is fast only by link order, until something grows before it). The call graph is the disassembly's
      direct branches, the function addresses in literal pools, and the const function-pointer tables named
-     in FUNCTION_TABLES (an edge from each function that loads the table to every function in it). The walk
+     in FUNCTION_TABLES (an edge from each function that loads the table to every function in it). Every
+     address is resolved through the functions' extents, not objdump's label: a branch into the middle of
+     another function (libgcc's __aeabi_ui2d into __adddf3) is a reference to it, and a direct branch from a
+     reached function to flash that no function covers fails. The walk
      does not enter the functions in STOP (cold paths reachable from hot code: fatal errors, creation,
      enumeration, calibration), each with its reason;
   3. read-only data a reached function loads (and the data that data points to) is not inside the
      groups, unless DATA_LEFT_OUT names it with its reason;
-  4. a name in the group list, STOP or DATA_LEFT_OUT no longer exists (a renamed function would leave the
-     list silently placing nothing), or a listed object is not inside the groups.
+  4. a section name in the group list places no input section of its object inside the groups (renamed,
+     inlined away, or present only as a compiler clone such as NAME.isra.0, which only a NAME.* pattern
+     takes), an object listed whole places nothing there, or a name in STOP or DATA_LEFT_OUT is not in the
+     image. A section goes to the first statement that matches it, as in ld, so a name listed twice fails too.
 Each failure names the function, its object, its class and the chain from its root, which is what the
 list needs to take it. A function's class is the hottest root class that reaches it.
 It prints the groups' ends and the margin left to the boundary.
 Exit: 0 ok, 1 a check failed, 2 usage.
 """
-import argparse, bisect, collections, os, re, struct, subprocess, sys
+import argparse, bisect, collections, fnmatch, os, re, struct, subprocess, sys
 
 # The roots of each class (census section 2), hottest first.
 ROOTS = collections.OrderedDict([
@@ -96,8 +101,9 @@ class Image:
     def __init__(self, elf, mapfile, objdump):
         self.elf = elf
         self._elf()
-        self._graph(objdump)
-        self._map(mapfile)
+        self._extents()
+        self._graph(run(objdump, '-d', '--no-show-raw-insn', elf).splitlines())
+        self._map(open(mapfile))
 
     def _elf(self):
         """The loaded sections and the symbol table. A symbol's ELF type says function or data (nm's
@@ -141,6 +147,33 @@ class Image:
                 self.addr[name].append(a)
         self.data_at = sorted(self.data)
 
+    def _extents(self):
+        """The functions by start, to find the one an address is in. libgcc's assembly entry points overlap:
+        __aeabi_dsub's declared extent begins a few instructions before __adddf3's and ends where it ends (it
+        falls through into it), and the same holds for the other float entry pairs (fsub/fadd, l2d/ul2d,
+        gedf2/ledf2/cmpdf2, ...). An address belongs to the innermost function that covers it, the one with
+        the latest start, since that is the entry whose body it is; and an outer entry reaches every entry
+        that starts inside its extent, which it runs into. objdump prints such a shared tail under the inner
+        entry's name only, so without that edge the outer entry would lose it."""
+        self.func_at = sorted(self.func)
+        self.longest = max((s for _, s in self.func.values()), default=0)
+        self.nested = collections.defaultdict(set)    # outer entry -> entries starting inside it
+        for a in self.func_at:
+            i = bisect.bisect_right(self.func_at, a)
+            while i < len(self.func_at) and self.func_at[i] < a + self.func[a][1]:
+                self.nested[a].add(self.func_at[i])
+                i += 1
+
+    def function_at(self, v):
+        """The start of the innermost function whose extent covers address v, or None."""
+        i = bisect.bisect_right(self.func_at, v) - 1
+        while i >= 0 and self.func_at[i] + self.longest > v:
+            a = self.func_at[i]
+            if v < a + self.func[a][1]:
+                return a
+            i -= 1
+        return None
+
     def read(self, addr, n):
         for a, o, s in self.secs:
             if a <= addr and addr + n <= a + s:
@@ -158,27 +191,31 @@ class Image:
         b = self.read(addr, s - s % 4)
         return [struct.unpack_from('<I', b, i)[0] for i in range(0, len(b), 4)]
 
-    def _graph(self, objdump):
+    def _graph(self, lines):
+        """The edges, from the disassembly's lines. Each instruction belongs to the function that covers its
+        address and each target to the function that covers it (function_at): objdump's <name+offset> label
+        names the nearest symbol, which can be another entry or a linker mark (main straddles _flash_zw_end)."""
         self.calls = collections.defaultdict(set)   # function -> functions it calls or takes
         self.loads = collections.defaultdict(set)   # function -> data it loads
-        head = re.compile(r'^([0-9a-f]+) <.+>:$')
+        self.lost = collections.defaultdict(set)    # function -> flash branch targets no function covers
+        insn = re.compile(r'^\s*([0-9a-f]+):\s+(.*)$')
         word = re.compile(r'\.word\s+0x([0-9a-f]+)')
-        branch = re.compile(r'^(?:b|bl|blx|b\.[wn]|b[a-z]{2}(?:\.[wn])?|cbn?z)\s+(?:\w+,\s*)?([0-9a-f]+) <[^>+]+>')
-        cur = None
-        for line in run(objdump, '-d', '--no-show-raw-insn', self.elf).splitlines():
-            m = head.match(line)
-            if m:
-                a = int(m.group(1), 16)
-                cur = a if a in self.func else None
+        branch = re.compile(r'^(?:b|bl|blx|b\.[wn]|b[a-z]{2}(?:\.[wn])?|cbn?z)\s+(?:\w+,\s*)?([0-9a-f]+) <')
+        for line in lines:
+            m = insn.match(line)
+            if not m:
                 continue
-            if cur is None or ':' not in line:
+            cur = self.function_at(int(m.group(1), 16))
+            if cur is None:
                 continue
-            ins = line.split(':', 1)[1].strip()
+            ins = m.group(2).strip()
             m = word.match(ins)
             if m:
                 v = int(m.group(1), 16)
-                if v & 1 and (v & ~1) in self.func:
-                    self.calls[cur].add(v & ~1)
+                f = self.function_at(v & ~1) if v & 1 else None
+                if f is not None:
+                    if f != cur:
+                        self.calls[cur].add(f)
                 else:
                     d = self.data_containing(v)
                     if d is not None:
@@ -187,8 +224,14 @@ class Image:
             m = branch.match(ins)
             if m:
                 t = int(m.group(1), 16)
-                if t != cur and t in self.func:
-                    self.calls[cur].add(t)
+                f = self.function_at(t)
+                if f is None:
+                    if FLASH[0] <= t < FLASH[1]:
+                        self.lost[cur].add(t)
+                elif f != cur:
+                    self.calls[cur].add(f)
+        for a, inner in self.nested.items():
+            self.calls[a] |= inner
         for t in FUNCTION_TABLES:
             for ta in self.addr.get(t, ()):
                 targets = {w & ~1 for w in self.words(ta) if w & 1 and (w & ~1) in self.func}
@@ -196,13 +239,13 @@ class Image:
                     if ta in ds:
                         self.calls[f] |= targets
 
-    def _map(self, mapfile):
-        """Input sections of the map: (start, size, object) for .text* and .rodata*."""
+    def _map(self, lines):
+        """Input sections of the map: (start, size, object, section) for .text* and .rodata*."""
         self.inputs = []
         pend = None
         sec_only = re.compile(r'^ (\.(?:text|rodata)\S*)\s*$')
         full = re.compile(r'^ (\.(?:text|rodata)\S*)?\s+0x([0-9a-f]{8,16})\s+0x([0-9a-f]+)\s+(\S+)\s*$')
-        for line in open(mapfile):
+        for line in lines:
             line = line.rstrip('\n')
             m = sec_only.match(line)
             if m:
@@ -213,7 +256,7 @@ class Image:
                 obj = m.group(4)
                 am = re.match(r'.*\((.+\.o)\)$', obj)
                 self.inputs.append((int(m.group(2), 16), int(m.group(3), 16),
-                                    am.group(1) if am else os.path.basename(obj)))
+                                    am.group(1) if am else os.path.basename(obj), m.group(1) or pend))
             pend = None
         self.inputs.sort()
         self.input_at = [i[0] for i in self.inputs]
@@ -279,31 +322,131 @@ def chain(img, parent, f):
     return ' <- '.join(img.name(a) for a in out)
 
 
-def listed(groups_file):
-    """Objects, functions and data the group list names."""
-    objs, funcs, data = set(), set(), set()
-    entry = re.compile(r'\*(?:/|[\w.]+\.a:)([\w.+-]+\.o)\(([^)]*)\)')
-    for line in open(groups_file):
-        line = re.sub(r'/\*.*?\*/', '', line)
-        for m in entry.finditer(line):
-            secs = m.group(2).split()
-            if any(s in ('.text', '.text*') for s in secs):
-                objs.add(m.group(1))
-            for s in secs:
-                if s.startswith('.text.') and not s.endswith('.*'):
-                    funcs.add(s[len('.text.'):])
-                elif s.startswith('.rodata.') and not s.endswith('.*'):
-                    data.add(s[len('.rodata.'):])
-    return objs, funcs, data
+# A statement of the group list: *[/ or ARCHIVE:]OBJECT.o(PATTERN ...), across as many lines as it takes.
+STATEMENT = re.compile(r'\*(?:/|[\w.]+\.a:)([\w.+-]+\.o)\(([^)]*)\)')
+WHOLE = ('.text', '.text*')       # the patterns that take an object whole
+
+
+def statements(text):
+    """The group list's statements in order: (object, patterns), comments removed. A statement may span
+    lines; reading line by line saw only the ones that fit on one."""
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    return [(m.group(1), m.group(2).split()) for m in STATEMENT.finditer(text)]
+
+
+def unplaced(stmts, inputs, start, end):
+    """The listed names that place nothing in the groups. Each input section the map puts in [start, end)
+    goes to the first statement and pattern that match it (ld's rule: the first match takes it), with ld's
+    wildcards (fnmatch's * ? [...]). So .text.NAME takes only the section of that name and a clone
+    (.text.NAME.isra.0) only a pattern that matches it, such as .text.NAME.*. A statement that takes the
+    object whole is one name; each of the other patterns is one."""
+    took = collections.Counter()
+    for s, n, obj, sec in inputs:
+        if not (start <= s < end and n):
+            continue
+        for i, (o, pats) in enumerate(stmts):
+            if o != obj:
+                continue
+            p = next((p for p in pats if fnmatch.fnmatchcase(sec, p)), None)
+            if p is not None:
+                took[(i, '' if p in WHOLE else p)] += 1
+                break
+    out = []
+    for i, (o, pats) in enumerate(stmts):
+        if any(p in WHOLE for p in pats) and not took[(i, '')]:
+            out.append('%s (listed whole)' % o)
+        out += ['%s(%s)' % (o, p) for p in pats if p not in WHOLE and not took[(i, p)]]
+    return out
+
+
+def extent_bytes(img, fs):
+    """Bytes the functions cover, an overlap (libgcc's nested entries, _extents) counted once."""
+    total, reach_end = 0, 0
+    for a in sorted(fs):
+        e = a + img.size(a)
+        total += max(0, e - max(a, reach_end))
+        reach_end = max(reach_end, e)
+    return total
+
+
+def self_test():
+    """The parse, the placement rule and the call graph on synthetic input (no ELF, no toolchain)."""
+    bad = []
+
+    def want(ok, what):
+        if not ok:
+            bad.append(what)
+
+    # 1. statements span lines; comments go, also inside a statement
+    text = ('/* *a.o(.text.commented) */\n'
+            '    */a.o(.text.one .text.two\n'
+            '          /* a note */ .text.three)\n'
+            '    *libx.a:m.o(.text .text*)\n')
+    want(statements(text) == [('a.o', ['.text.one', '.text.two', '.text.three']), ('m.o', ['.text', '.text*'])],
+         'a statement across lines: %r' % statements(text))
+
+    # 2. a name places a section only by an exact or wildcard match, the first statement takes it
+    start, end = 0x1000, 0x2000
+    inputs = [(0x1000, 8, 'a.o', '.text.one'), (0x1008, 8, 'a.o', '.text.clone.isra.0'),
+              (0x1010, 8, 'm.o', '.text'), (0x1018, 0, 'a.o', '.text.empty'),
+              (0x3000, 8, 'a.o', '.text.slow')]
+    def names(group):
+        return unplaced(statements(group), inputs, start, end)
+    want(names('*/a.o(.text.one .text.clone.*) *libx.a:m.o(.text .text*)') == [], 'placed names: %r'
+         % names('*/a.o(.text.one .text.clone.*) *libx.a:m.o(.text .text*)'))
+    want(names('*/a.o(.text.one .text.clone)') == ['a.o(.text.clone)'], 'a clone takes only NAME.*')
+    want(names('*/a.o(.text.one .text.gone)') == ['a.o(.text.gone)'], 'a stale name')
+    want(names('*/a.o(.text.one .text.empty)') == ['a.o(.text.empty)'], 'an empty section places nothing')
+    want(names('*/a.o(.text.one .text.slow)') == ['a.o(.text.slow)'], 'a section outside the groups')
+    want(names('*/a.o(.text.one) */a.o(.text.one)') == ['a.o(.text.one)'], 'a name listed twice')
+    want(names('*/z.o(.text .text*)') == ['z.o (listed whole)'], 'an object listed whole that places nothing')
+
+    # 3. the call graph: libgcc's nested entries, a mid-function target, a label that names a linker mark
+    img = Image.__new__(Image)
+    img.func = {0x0801a418: ('__subdf3', 0x27a),         # falls through into __adddf3, same end
+                0x0801a41c: ('__adddf3', 0x276),
+                0x0801a694: ('__aeabi_ui2d', 0x1e),
+                0x0801fe60: ('main', 0x40c),             # straddles _flash_zw_end (0x08020000)
+                0x08001000: ('outer', 0x100),
+                0x08001020: ('inner', 0x10),             # nearest start below 0x08001080, but ends before it
+                0x08002000: ('caller', 0x40)}
+    img.data, img.data_at, img.addr = {}, [], {}
+    img._extents()
+    img._graph([' 801a6a0:\tb.w\t801a554 <__adddf3+0x138>',
+                ' 801a500:\tbne.n\t801a540 <__adddf3+0x124>',
+                ' 8020010:\tb.n\t8020100 <_flash_zw_end+0x100>',
+                ' 8002000:\tbl\t8001080 <inner+0x60>',
+                ' 8002004:\tb.w\t8003000 <caller+0xfc0>',
+                ' 8002008:\tbl\t20000100 <ram_fn>',
+                ' 800200c:\t.word\t0x08001021'])
+    want(img.function_at(0x0801a554) == 0x0801a41c, 'a shared tail belongs to the innermost entry')
+    want(img.function_at(0x08001080) == 0x08001000, 'a target past the nearest function, inside an earlier one')
+    want(img.calls[0x0801a694] == {0x0801a41c}, '__aeabi_ui2d into __adddf3+0x138: %r' % img.calls[0x0801a694])
+    want(0x0801a41c in img.calls[0x0801a418], 'an outer entry reaches the entry it runs into')
+    want(not img.calls[0x0801a41c] and not img.calls[0x0801fe60], 'a branch inside its own function is no edge')
+    want(img.calls[0x08002000] == {0x08001000, 0x08001020}, 'mid-function call and literal: %r'
+         % img.calls[0x08002000])
+    want(img.lost == {0x08002000: {0x08003000}}, 'a flash target no function covers: %r' % dict(img.lost))
+    want(extent_bytes(img, [0x0801a418, 0x0801a41c, 0x0801a694]) == 0x27a + 0x1e, 'nested bytes counted once')
+
+    for b in bad:
+        print('SELF-TEST FAIL  ' + b)
+    print('check_zero_wait self-test: %s' % ('OK' if not bad else '%d failure(s)' % len(bad)))
+    return 1 if bad else 0
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--elf', required=True)
-    ap.add_argument('--map', required=True)
-    ap.add_argument('--groups', required=True, help='the group list, ld/zero_wait_groups.ld')
+    ap.add_argument('--elf')
+    ap.add_argument('--map')
+    ap.add_argument('--groups', help='the group list, ld/zero_wait_groups.ld')
     ap.add_argument('--objdump', default='arm-none-eabi-objdump')
+    ap.add_argument('--self-test', action='store_true', help='test the checker itself on synthetic input')
     a = ap.parse_args()
+    if a.self_test:
+        return self_test()
+    if not (a.elf and a.map and a.groups):
+        ap.error('--elf, --map and --groups are required')
     img = Image(a.elf, a.map, a.objdump)
     for need in (BOUNDARY, GROUP_START) + tuple(GROUP_END.values()):
         if need not in img.marks:
@@ -330,9 +473,10 @@ def main():
                 fails.append('root %s (%s) is not in the image' % (r, c))
     cls, parent = reach(img)
     start = img.marks[GROUP_START]
-    by = collections.Counter()
     for f, c in sorted(cls.items()):
-        by[c] += img.size(f)
+        for t in sorted(img.lost.get(f, ())):
+            fails.append('%s: %s branches to 0x%08X, which no function covers; reached by %s'
+                         % (c, img.describe(f), t, chain(img, parent, f)))
         if f + img.size(f) > zw:
             fails.append('%s: %s ends 0x%08X, past the boundary; reached by %s'
                          % (c, img.describe(f), f + img.size(f), chain(img, parent, f)))
@@ -340,7 +484,7 @@ def main():
             fails.append('%s: %s is not in the groups (fast only by link order); reached by %s'
                          % (c, img.describe(f), chain(img, parent, f)))
     for c in ROOTS:
-        print('  reached %-19s %6d bytes of code' % (c, by[c]))
+        print('  reached %-19s %6d bytes of code' % (c, extent_bytes(img, [f for f in cls if cls[f] == c])))
 
     # 3. hot read-only data
     hot = hot_data(img, cls)
@@ -354,13 +498,13 @@ def main():
           % (sum(img.size(d) for d in hot), ', '.join(sorted(DATA_LEFT_OUT))))
 
     # 4. the names are current
-    objs, funcs, data = listed(a.groups)
-    placed = {o for (s, n, o) in img.inputs if start <= s < prev}
-    for o in sorted(objs - placed):
-        fails.append('the group list names %s, which is not in the groups (renamed or gone?)' % o)
-    for n in sorted(funcs | data | set(STOP) | set(DATA_LEFT_OUT)):
+    stmts = statements(open(a.groups).read())
+    for n in unplaced(stmts, img.inputs, start, prev):
+        fails.append('the group list names %s, which places nothing in the groups (renamed, inlined, or a '
+                     'clone only NAME.* takes?)' % n)
+    for n in sorted(set(STOP) | set(DATA_LEFT_OUT)):
         if n not in img.addr:
-            fails.append('%s is named in the group list, STOP or DATA_LEFT_OUT but is not in the image' % n)
+            fails.append('%s is named in STOP or DATA_LEFT_OUT but is not in the image' % n)
 
     for f in fails:
         print('FAIL: ' + f)

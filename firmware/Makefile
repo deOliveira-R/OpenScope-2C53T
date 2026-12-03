@@ -2110,12 +2110,17 @@ test-adc-offset-ratchet: check-adc-offset
 # The hot code is in the zero-wait flash (ld/zero_wait_groups.ld): the groups'
 # ends, every function the call graph reaches from the per-pixel, per-record/ISR
 # and per-frame roots, and the data they read, against _flash_zw_end in the
-# built image. Prints the margin left. Part of the gate.
-.PHONY: check-zw
-check-zw: $(BUILD_DIR)/$(TARGET).elf
+# built image. Prints the margin left. Part of the gate. Its self-test (the
+# multi-line parse, the placement of each listed name, mid-function branch
+# targets) needs no build: test-zero-wait-check puts it in test-all.
+.PHONY: check-zw test-zero-wait-check
+check-zw: $(BUILD_DIR)/$(TARGET).elf test-zero-wait-check
 	cd .. && python3 -I scripts/check_zero_wait.py --elf firmware/$(BUILD_DIR)/$(TARGET).elf \
 		--map firmware/$(BUILD_DIR)/firmware.map --groups firmware/ld/zero_wait_groups.ld \
 		--objdump $(OBJDUMP)
+
+test-zero-wait-check:
+	cd .. && python3 -I scripts/check_zero_wait.py --self-test
 
 .PHONY: check-owners
 check-owners:
