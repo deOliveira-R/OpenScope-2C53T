@@ -71,14 +71,16 @@ _ezw_pixel = .;
  * and the scheduler, the meter UART, USB transfers). */
     */fpga_acq.o(.text.EXINT0_IRQHandler .text.fpga_acq_auto_wait_get .text.fpga_acq_cfg_snapshot
                  .text.fpga_acq_post_edge_get .text.fpga_acq_rate_idx_get .text.fpga_acq_read_channel
-                 .text.fpga_acq_task .text.fpga_acq_trig_code_get
-                 .text.fpga_interleave_active .text.fpga_scope_write_reg .text.spi3_set_br .text.spi3_xfer)
+                 .text.fpga_acq_task .text.fpga_acq_trig_code_get .text.fpga_acq_tpos_want .text.fpga_acq_tpos_want.* .text.fpga_acq_tpos_keep
+                 .text.fpga_interleave_active .text.fpga_scope_write_reg .text.fpga_scope_write_tpos .text.spi3_set_br
+                 .text.spi3_xfer)
     */tasks.o(.text.prvAddCurrentTaskToDelayedList .text.prvResetNextTaskUnblockTime .text.uxTaskGetNumberOfTasks
               .text.vTaskDelay .text.vTaskGenericNotifyGiveFromISR .text.vTaskSuspendAll .text.vTaskSwitchContext
               .text.xTaskGetSchedulerState .text.xTaskGetTickCount .text.xTaskGetTickCountFromISR
               .text.xTaskIncrementTick .text.xTaskPriorityDisinherit .text.xTaskRemoveFromEventList
               .text.xTaskResumeAll)
-    */scope_mask.o(.text.scope_mask_hold_active .text.scope_mask_on_commit .text.scope_mask_service)
+    */scope_mask.o(.text.scope_mask_hold_active .text.scope_mask_on_commit .text.scope_mask_service
+                   .text.scope_mask_tpos_need)
     */meter_link.o(.text.USART2_IRQHandler)
     */scope_roll.o(.text.scope_roll_fifo_get .text.scope_roll_fifo_push .text.scope_roll_period_ms
                    .text.scope_roll_record_code .text.scope_roll_trig_decide .text.scope_roll_trig_hit
@@ -95,6 +97,7 @@ _ezw_pixel = .;
     */port.o(.text.PendSV_Handler .text.SVC_Handler .text.SysTick_Handler .text.vPortEnterCritical
              .text.vPortExitCritical .text.vPortValidateInterruptPriority)
     */acq_cfg.o(.text .text*)
+    */acq_tpos.o(.text .text*)
     */fpga_boot.o(.text.fpga_core_kind)
     /* fpga_bus.o: what fpga_bus_service reaches, and the ring's reader side (per record while the stream or
      * `bus read` takes them; their callers are not roots of the check) */

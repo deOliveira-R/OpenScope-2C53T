@@ -199,6 +199,11 @@ void scope_mask_on_commit(const volatile uint8_t *ch1, const volatile uint8_t *c
     g_epoch++;
 }
 
+void scope_mask_tpos_need(uint16_t *before, uint16_t *after)
+{
+    mask_pf_need(g_m, before, after);
+}
+
 void scope_mask_summary(scope_mask_summary_t *s)
 {
     memset(s, 0, sizeof(*s));

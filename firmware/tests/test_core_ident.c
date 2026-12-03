@@ -8,12 +8,20 @@ static int fails;
 
 int main(void)
 {
-    /* what core D6 sends (fpga/core/tb/tb.sv prints the same bytes) */
+    /* what core D7 sends: D6 and the trigger position (op 0A, CAP_TPOS); the
+     * check byte is the XOR of bytes 2..7 (fpga/core/rtl/cmd.sv, ID_CHECK) */
+    const uint8_t d7[CORE_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD7, 0x3F, 0x0A, 0xFF };
+    core_ident_t id = core_ident_parse(d7);
+    CHECK(id.valid && id.proto == 1 && id.tag == 0xD7 && id.caps == 0x3F && id.depth_log2 == 10);
+    CHECK(core_ident_has(&id, FPGA_CORE_CAP_FORCE) && core_ident_has(&id, FPGA_CORE_CAP_TPOS));
+    CHECK(d7[5] == FPGA_CORE_TAG && d7[6] == FPGA_CORE_CAPS && d7[7] == FPGA_CORE_ADDR_W);
+    /* what core D6 sends (fpga/core/tb/tb.sv printed the same bytes): the same
+     * protocol without op 0A; still usable (a D6 kept in the core store), with
+     * the crossing where the package's reset P puts it */
     const uint8_t d6[CORE_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD6, 0x1F, 0x0A, 0xDE };
-    core_ident_t id = core_ident_parse(d6);
+    id = core_ident_parse(d6);
     CHECK(id.valid && id.proto == 1 && id.tag == 0xD6 && id.caps == 0x1F && id.depth_log2 == 10);
-    CHECK(core_ident_has(&id, FPGA_CORE_CAP_FORCE));
-    CHECK(d6[5] == FPGA_CORE_TAG && d6[6] == FPGA_CORE_CAPS && d6[7] == FPGA_CORE_ADDR_W);
+    CHECK(core_ident_has(&id, FPGA_CORE_CAP_FORCE) && !core_ident_has(&id, FPGA_CORE_CAP_TPOS));
     /* core D5: the same protocol, without op 09 */
     const uint8_t d5[CORE_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD5, 0x0F, 0x0A, 0xCD };
     id = core_ident_parse(d5);
@@ -47,7 +55,9 @@ int main(void)
 
     /* capabilities are acted on only for a design we loaded that identified itself */
     /* usable: loaded by us, a valid identity, every required capability */
-    CHECK(core_ident_usable(true, d6));
+    CHECK(core_ident_usable(true, d7));
+    CHECK(core_ident_usable(true, d6));                      /* op 0A is not required */
+    CHECK((CORE_IDENT_REQUIRED_CAPS & FPGA_CORE_CAP_TPOS) == 0u);
     CHECK(!core_ident_usable(false, d6));                    /* a design that stayed, or one we did not load */
     CHECK(!core_ident_usable(true, d5));                     /* D5: no op 09 */
     CHECK(!core_ident_usable(true, old));                    /* D3 / D4: no identity */

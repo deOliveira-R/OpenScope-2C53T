@@ -519,6 +519,8 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga core [fix on|off]          The capture core: identity, status, register check, AUTO's forced records\r\n"),
     CMD_A("fpga perf", cmd_fpga_perf, 0,
           "fpga perf [clear]               Record path timings (read, unrotate, commit, measure); main stack's deepest use\r\n"),
+    CMD_A("fpga tpos", cmd_fpga_tpos, 0,
+          "fpga tpos [<P>|auto]            Trigger position P for tests (op 0A, as the core clamps it); auto = follow trig.x\r\n"),
     CMD_A("fpga unrotate", cmd_fpga_unrotate, 0,
           "fpga unrotate [on|off]          Time-order strobed records at the seam; trigger at its index (default on)\r\n"),
     CMD_A("fpga scope trigger", cmd_fpga_scope_trigger, 0,

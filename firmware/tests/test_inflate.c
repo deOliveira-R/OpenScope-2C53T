@@ -31,6 +31,8 @@ _Static_assert((1u << FPGA_BITSTREAM_CAN_WBITS) == INFLATE_WINDOW, "packed with 
 #define GARBAGE_LEN  64u
 #define GARBAGE_OUT  4096u    /* declared length for garbage: large enough that most runs fail on the input */
 #define DAMAGE_RUNS  300u     /* single-byte changes of a real stream */
+#define DAMAGE_SAME_MAX (DAMAGE_RUNS / 100u)   /* CHOSEN: changes that leave the output as it was stay rare (1 %);
+                                                * more would mean the runs no longer test the decoder */
 #define BUF_MAX      256u
 
 static int checks, fails;
@@ -42,8 +44,10 @@ static void check(int ok, const char *what, const char *name)
     if (!ok) { fails++; printf("FAIL %s: %s\n", name, what); }
 }
 
-/* Decode z at chunk bytes a call. Returns the final result (bytes or error); *crc and *calls as seen. */
-static int32_t run(const uint8_t *z, uint32_t zlen, uint32_t out_len, uint32_t chunk, uint32_t *crc, uint32_t *calls)
+/* Decode z at chunk bytes a call. Returns the final result (bytes or error); *crc and *calls as seen; the
+ * output is kept in out (out_len bytes) when out is not NULL. */
+static int32_t run_to(const uint8_t *z, uint32_t zlen, uint32_t out_len, uint32_t chunk, uint32_t *crc,
+                      uint32_t *calls, uint8_t *out)
 {
     uint8_t buf[BUF_MAX];
     uint32_t c = CAL_BACKUP_CRC32_INIT, total = 0, max_calls = out_len / chunk + CALL_SLACK;
@@ -54,6 +58,7 @@ static int32_t run(const uint8_t *z, uint32_t zlen, uint32_t out_len, uint32_t c
         const int32_t r = inflate_read(&st, buf, chunk);
         if (r < 0) { *crc = 0; return r; }
         c = cal_backup_crc32_update(c, buf, (uint32_t)r);
+        if (out != NULL) memcpy(out + total, buf, (uint32_t)r);
         total += (uint32_t)r;
         if ((uint32_t)r < chunk || total == out_len) {
             /* one more call: at the end it gives nothing more */
@@ -63,6 +68,11 @@ static int32_t run(const uint8_t *z, uint32_t zlen, uint32_t out_len, uint32_t c
             return (int32_t)total;
         }
     }
+}
+
+static int32_t run(const uint8_t *z, uint32_t zlen, uint32_t out_len, uint32_t chunk, uint32_t *crc, uint32_t *calls)
+{
+    return run_to(z, zlen, out_len, chunk, crc, calls, NULL);
 }
 
 static void real_streams(void)
@@ -136,20 +146,33 @@ static void garbage(void)
     check(errors == GARBAGE_RUNS, "garbage: every run is refused", "garbage");
     printf("test_inflate: %u garbage runs, %u refused, %u unbounded\n", GARBAGE_RUNS, errors, unbounded);
 
-    unsigned refused = 0;
+    /* A changed byte must show (an error or another CRC) unless the output does not depend on it: a stream can
+     * be changed and still decode to the same bytes (capcore_d7: byte 226 of 16620, XOR 3C, decodes to the
+     * same 74678 bytes; why was not looked into). What may never happen: other bytes out with no error and
+     * the right CRC. */
+    static uint8_t clean[FPGA_BITSTREAM_CORE_SIZE], got[FPGA_BITSTREAM_CORE_SIZE];
+    uint32_t crc0, calls0;
+    check(run_to(fpga_bitstream_core, sizeof z, FPGA_BITSTREAM_CORE_SIZE, 256u, &crc0, &calls0, clean) ==
+          (int32_t)FPGA_BITSTREAM_CORE_SIZE, "damaged: the clean stream decodes", "damaged");
+    unsigned refused = 0, same = 0, escaped = 0;
     unbounded = 0;
     for (unsigned i = 0; i < DAMAGE_RUNS; i++) {
         memcpy(z, fpga_bitstream_core, sizeof z);
         z[rng() % sizeof z] ^= (uint8_t)(1u + rng() % 255u);
         uint32_t crc, calls;
-        const int32_t r = run(z, sizeof z, FPGA_BITSTREAM_CORE_SIZE, 256u, &crc, &calls);
-        refused += r < 0 || crc != FPGA_BITSTREAM_CORE_CRC32;
+        const int32_t r = run_to(z, sizeof z, FPGA_BITSTREAM_CORE_SIZE, 256u, &crc, &calls, got);
+        const bool caught = r < 0 || crc != FPGA_BITSTREAM_CORE_CRC32;
+        const bool unchanged = !caught && r == (int32_t)FPGA_BITSTREAM_CORE_SIZE && memcmp(got, clean, sizeof got) == 0;
+        refused += caught;
+        same += unchanged;
+        escaped += !caught && !unchanged;
         unbounded += r <= INT32_MIN + 1;
     }
     check(unbounded == 0, "damaged: every run ends within its calls", "damaged");
-    check(refused == DAMAGE_RUNS, "damaged: every change shows (an error or another CRC)", "damaged");
-    printf("test_inflate: %u damaged streams, %u refused or CRC-caught, %u unbounded\n", DAMAGE_RUNS, refused,
-           unbounded);
+    check(escaped == 0, "damaged: every change shows (an error or another CRC) or changes no output byte", "damaged");
+    check(same <= DAMAGE_SAME_MAX, "damaged: changes the output does not depend on are rare", "damaged");
+    printf("test_inflate: %u damaged streams, %u refused or CRC-caught, %u with the same output, %u unbounded\n",
+           DAMAGE_RUNS, refused, same, unbounded);
 }
 
 int main(void)

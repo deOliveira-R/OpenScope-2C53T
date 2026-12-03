@@ -23,6 +23,7 @@ module cmd_sync #(
   // settings in the core clock
   output core_pkg::cfg_t               cfg,
   output wire                          cfg_ev,      // cfg changes at the end of this cycle
+  output wire  [core_pkg::ADDR_W-1:0]  tpos,        // cfg.tpos as it is from the next cycle on: what a restart now loads
   output wire                          rearm_ev,    // the op 05 of a pair has ended
   output wire                          force_ev,    // an op 09 arrived
   // PC0
@@ -43,12 +44,13 @@ module cmd_sync #(
   logic [1:0] p05_s = 2'b00;
   logic [9:0] pc0   = 10'd0;                           // PC0 low while non-zero: 1023 cycles = 8.2 us
   initial begin
-    cfg = {core_pkg::RST_TB, core_pkg::RST_SRC, core_pkg::RST_LVL, 2'b00, 4'd0, T50A, T50B};
+    cfg = {core_pkg::RST_TB, core_pkg::RST_SRC, core_pkg::RST_LVL, 2'b00, 4'd0, T50A, T50B, core_pkg::RST_TPOS};
     snap_wp = '0; snap_st = core_pkg::ST_PRE; snap_a = 8'h80; snap_b = 8'h80; snap_forced = 1'b0;
   end
   assign cfg_ev   = cfg_s[2] ^ cfg_s[1];
   assign rearm_ev = (cs_s[2:1] == 2'b01) && p05_s[1];
   assign force_ev = frc_s[2] ^ frc_s[1];
+  assign tpos     = cfg_ev ? regs.tpos : cfg.tpos;     // regs is still when cfg_ev comes: see cfg below
   assign ready_n  = (pc0 == 10'd0);
   always_ff @(posedge clk) begin
     // In reset the last stage takes the inverse: cfg_ev is then high in every cycle without another gate in its

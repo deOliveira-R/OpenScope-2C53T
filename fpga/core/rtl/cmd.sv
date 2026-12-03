@@ -1,20 +1,25 @@
 // The commands (SCLK side): the registers the firmware writes and the bytes it reads back.
 //
 //   01 / 06 / 07 / 08 vv   write a register (see core_pkg). Each write drops the capture in flight.
+//   0A hh ll  trigger position P = hh * 256 + ll: samples stored from the trigger crossing on, the crossing
+//             included (core_pkg TPOS_*). Clamped to TPOS_MIN..TPOS_MAX, compared at all 16 bits. Taken after
+//             ll, as one register write: it drops the capture in flight; a frame that ends before ll changes
+//             nothing. Until the first op 0A, P = DEPTH / 2, the crossing in the middle as in every core before.
 //   04 / 05   record of converter A / B: byte 0 = 80, bytes 1-2 = the seam, then 1024 samples from memory
 //             address 0. The seam: byte 1 = 00000 V s9 s8, byte 2 = s7..s0. V = 1: this frame reads a held
-//             record whose oldest sample is at index s; the trigger crossing is at (s + 512) mod 1024. V = 0: no
+//             record whose oldest sample is at index s; the trigger crossing is at (s + 1024 - P) mod 1024. V = 0: no
 //             pointer is given (no held record, or the record was held only after this frame had begun: V and s
 //             come from one snapshot taken before the frame). The op 05 of a pair always has V = 1.
 //             An op 04 that finds a held record starts a "pair": the record stays frozen until the op 05 frame
 //             that follows has ended. With V = 1, byte 1 bit 3 = 1 says the record was held by op 09, not by a
-//             trigger: it has no crossing at s + 512.
+//             trigger: it has no crossing at s + 1024 - P.
 //   09        hold a record without a trigger, as soon as the memory is all newer than the last restart
 //             (capture.sv). Not a register write: the capture in flight is not dropped.
 //   03        byte 2 = converter A now, byte 4 = converter B now.
 //   E0        debug: B5, TAG, state (lock, pair held, edge[1:0], 0, forced, capture state), timebase, source, level,
 //             write pointer (2), records held so far, 5B, 50 MS/s cycles, {hysteresis, 00, edge},
-//             times the PLL lost lock (this byte repeats to the end of the frame).
+//             times the PLL lost lock, P (2: high byte first), then 00 to the end of the frame. Byte 15 repeated to
+//             the end of the frame before P was added (D6 and older).
 //   E1 vv     bench: 50 MS/s sample cycles, bits 2:0 for converter A and 6:4 for B (0..4 each).
 //   E2        identity: bytes 2.. = 'O', 'S', protocol version, TAG, capability bits, log2 of the record length,
 //             then the XOR of those six bytes (a check of the link as well: the content never changes).
@@ -28,9 +33,9 @@ module cmd #(
   input  wire                          cs_n,
   // from the SPI slave
   input  wire  [2:0]                   bit_i,
-  input  wire  [3:0]                   byte_i,
+  input  wire  [core_pkg::BYTE_I_W-1:0] byte_i,
   input  wire  [7:0]                   rx_byte,
-  input  wire  [3:0]                   tx_byte_i,
+  input  wire  [core_pkg::BYTE_I_W-1:0] tx_byte_i,
   output logic [7:0]                   tx_byte,
   // record memory, read side
   output logic [core_pkg::ADDR_W-1:0]  rd_addr,
@@ -55,26 +60,32 @@ module cmd #(
   logic [7:0] op = 8'd0;
   logic       pair_held = 1'b0;
   logic       h1 = 1'b0, h2 = 1'b0;
+  logic [7:0] tpos_hi = 8'd0;                          // op 0A: the high byte, kept until the low byte arrives
   initial begin
-    regs = {core_pkg::RST_TB, core_pkg::RST_SRC, core_pkg::RST_LVL, 2'b00, 4'd0, T50A, T50B};
+    regs = {core_pkg::RST_TB, core_pkg::RST_SRC, core_pkg::RST_LVL, 2'b00, 4'd0, T50A, T50B, core_pkg::RST_TPOS};
     cfg_tog = 1'b0; rd04_tog = 1'b0; rd_addr = '0; pair_op05 = 1'b0; force_tog = 1'b0;
   end
 
   // ---- opcode and register writes
   always_ff @(posedge sclk) begin
     h1 <= held; h2 <= h1;
-    if (!cs_n && byte_i == 4'd0 && bit_i == 3'd7) begin
+    if (!cs_n && byte_i == 0 && bit_i == 3'd7) begin
       op <= rx_byte;
       pair_op05 <= (rx_byte == core_pkg::OP_REC_B) && pair_held;   // an op 04 changes pair_held and clears this
       if (rx_byte == core_pkg::OP_REC_A) begin pair_held <= h2; if (h2) rd04_tog <= ~rd04_tog; end
       if (rx_byte == core_pkg::OP_FORCE) force_tog <= ~force_tog;
     end
-    if (!cs_n && byte_i == 4'd1 && bit_i == 3'd7) begin
+    if (!cs_n && byte_i == 1 && bit_i == 3'd7) begin
       if (op == core_pkg::OP_TIMEBASE) begin regs.tb  <= rx_byte; cfg_tog <= ~cfg_tog; end
       if (op == core_pkg::OP_SOURCE)   begin regs.src <= rx_byte; cfg_tog <= ~cfg_tog; end
       if (op == core_pkg::OP_EDGE)     begin regs.edge_mode <= rx_byte[1:0]; regs.hys <= rx_byte[7:4]; cfg_tog <= ~cfg_tog; end
       if (op == core_pkg::OP_DBG_T50)  begin regs.t50a <= rx_byte[2:0]; regs.t50b <= rx_byte[6:4]; cfg_tog <= ~cfg_tog; end
       if (op == core_pkg::OP_LEVEL)    begin regs.lvl <= rx_byte; cfg_tog <= ~cfg_tog; end
+      if (op == core_pkg::OP_TPOS)     tpos_hi <= rx_byte;
+    end
+    // a two-byte register: one settings change, after its second byte
+    if (!cs_n && byte_i == 2 && bit_i == 3'd7 && op == core_pkg::OP_TPOS) begin
+      regs.tpos <= core_pkg::tpos_clamp({tpos_hi, rx_byte}); cfg_tog <= ~cfg_tog;
     end
   end
 
@@ -100,7 +111,7 @@ module cmd #(
   localparam logic [7:0] ID_CHECK = core_pkg::ID_MAGIC0 ^ core_pkg::ID_MAGIC1 ^ core_pkg::PROTO_VER ^ TAG ^ core_pkg::CAPS ^ ID_DEPTH;
   always_comb begin
     tx_byte = 8'h00;
-    if (tx_byte_i == 4'd0) tx_byte = core_pkg::REPLY_FIRST;
+    if (tx_byte_i == 0) tx_byte = core_pkg::REPLY_FIRST;
     else if (op == core_pkg::OP_REC_A && tx_byte_i >= core_pkg::REC_FIRST_SAMPLE) tx_byte = rd_q[7:0];
     else if (op == core_pkg::OP_REC_B && tx_byte_i >= core_pkg::REC_FIRST_SAMPLE) tx_byte = rd_q[15:8];
     else if (is_rec && tx_byte_i == core_pkg::SEAM_I_HI) tx_byte = seam_v ? {4'b0, snap_forced, 1'b1, snap_wp[9:8]} : 8'h00;   // SEAM_FORCED, SEAM_VALID, seam 9:8
@@ -121,6 +132,8 @@ module cmd #(
         core_pkg::DBG_I_T50:   tx_byte = {1'b0, regs.t50b, 1'b0, regs.t50a};
         core_pkg::DBG_I_EDGE:  tx_byte = {regs.hys, 2'b00, regs.edge_mode};   // reg 07 as written (EDGE_HYS_SHIFT)
         core_pkg::DBG_I_NLOST: tx_byte = nlost;
+        core_pkg::DBG_I_TPOS_HI: tx_byte = 8'(regs.tpos >> 8);
+        core_pkg::DBG_I_TPOS_LO: tx_byte = regs.tpos[7:0];
         default: tx_byte = 8'h00;
       endcase
     else if (op == core_pkg::OP_IDENT) case (tx_byte_i)

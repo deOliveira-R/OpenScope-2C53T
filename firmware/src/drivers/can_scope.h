@@ -13,13 +13,20 @@
  *   0x08  5 MS/s    10 samples/bit  waveform detail; an 8-byte frame does not fit
  *   0x09  2.5 MS/s   5 samples/bit  frame up to its CRC
  *   0x0A  1.25 MS/s  2.5 samples/bit whole frame incl. ACK (best for decoding)
- * The record holds n - T samples from the trigger on (its geometry, dsp/rec_geom.h:
- * 512 of 1024 on today's core), so the frame must fit there.
+ * The record holds P samples from the trigger on (the trigger position,
+ * dsp/acq_tpos.h), so the frame must fit there: while the screen readout is
+ * on, P is kept at CAN_SCOPE_AFTER_SAMPLES or more.
  */
 
 #include <stdbool.h>
 #include <stdint.h>
 #include "can_bus.h"
+
+/* Samples from the trigger (a frame's start of frame) on that the readout
+ * plans with: the timebase plan above, half of a 1024-sample record, the
+ * place of the trigger in every record before the trigger position could
+ * move. */
+#define CAN_SCOPE_AFTER_SAMPLES  512u
 
 /* Sample rate (S/s) for a reg-0x01 code: OpenScope's measured table, else the
  * rates measured against a 500 kbit/s bus for the fast codes; 0 if unknown. */

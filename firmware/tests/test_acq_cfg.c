@@ -58,6 +58,7 @@ int main(void)
         case 14: d.trig_level = 10; break;
         case 15: d.il = 1; break;
         case 16: d.roll = 1; break;
+        case 17: d.tpos = 100; break;   /* the trigger position: a record held with another P */
         default: d.mask = 2; break;
         }
         CHECK(!acq_cfg_equal(&c, &d));
@@ -98,7 +99,7 @@ int main(void)
     t.stable_since = 4001u;                          /* back to the case below */
 
     /* slow timebase: the window grows with the record */
-    CHECK(ACQ_REC_SAMPLES == 1024u);                 /* today's core (D6) */
+    CHECK(ACQ_REC_SAMPLES == 1024u);                 /* the core's record (D7) */
     CHECK(acq_cfg_fill_ms(2500.0f, ACQ_REC_SAMPLES) == 410u);   /* 409.6 ms */
     CHECK(acq_cfg_fill_ms(0.0f, ACQ_REC_SAMPLES) == 1000u);
     /* the window follows the record's length, not a fixed 1024: 4096 samples

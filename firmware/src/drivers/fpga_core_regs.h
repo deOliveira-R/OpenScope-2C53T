@@ -4,7 +4,7 @@
 #ifndef FPGA_CORE_REGS_H
 #define FPGA_CORE_REGS_H
 
-#define FPGA_CORE_TAG                0xD6u   /* the build this header was made with */
+#define FPGA_CORE_TAG                0xD7u   /* the build this header was made with */
 
 /* opcodes (first byte of a frame) */
 #define FPGA_CORE_OP_TIMEBASE        0x01u   /* 01 vv  timebase code */
@@ -16,6 +16,7 @@
 #define FPGA_CORE_OP_EDGE            0x07u   /* 07 vv  bits 1:0 edge mode, bits 7:4 hysteresis in codes */
 #define FPGA_CORE_OP_LEVEL           0x08u   /* 08 vv  trigger level, raw code */
 #define FPGA_CORE_OP_FORCE           0x09u   /* 09     hold a record without a trigger (see capture.sv); not a register */
+#define FPGA_CORE_OP_TPOS            0x0Au   /* 0A hh ll  trigger position P, hh = high byte (see TPOS_*); taken after ll */
 #define FPGA_CORE_OP_DBG_STAT        0xE0u   /* E0     status block */
 #define FPGA_CORE_OP_DBG_T50         0xE1u   /* E1 vv  bench: 50 MS/s sample cycles */
 #define FPGA_CORE_OP_IDENT           0xE2u   /* E2     which core is this, and what can it do */
@@ -55,7 +56,9 @@
 #define FPGA_CORE_DBG_I_TAIL         12u     /* 5B */
 #define FPGA_CORE_DBG_I_T50          13u
 #define FPGA_CORE_DBG_I_EDGE         14u     /* {hysteresis, 00, edge} */
-#define FPGA_CORE_DBG_I_NLOST        15u     /* times the PLL lost lock (repeats to the end of the frame) */
+#define FPGA_CORE_DBG_I_NLOST        15u     /* times the PLL lost lock */
+#define FPGA_CORE_DBG_I_TPOS_HI      16u     /* trigger position P (op 0A, as clamped), bits 15:8 */
+#define FPGA_CORE_DBG_I_TPOS_LO      17u     /* ... bits 7:0; the bytes after it are 00 */
 #define FPGA_CORE_DBG_STATE_LOCK     0x80u   /* state byte: PLL locked */
 #define FPGA_CORE_DBG_STATE_PAIR     0x40u   /* state byte: this frame belongs to a held pair */
 #define FPGA_CORE_DBG_STATE_FORCED   0x04u   /* state byte: the held record was forced (op 09) */
@@ -78,16 +81,22 @@
 #define FPGA_CORE_CAP_REAL50         0x04u   /* timebase 05 clocks the converters at a real 50 MHz */
 #define FPGA_CORE_CAP_LOCKRST        0x08u   /* capture held until the PLL has locked; E0 byte 15 counts losses */
 #define FPGA_CORE_CAP_FORCE          0x10u   /* op 09 holds a record without a trigger; byte 1 bit 3 of ops 04/05 marks it */
-#define FPGA_CORE_CAPS               0x1Fu
+#define FPGA_CORE_CAP_TPOS           0x20u   /* op 0A sets the trigger position; E0 bytes 16-17 read it back */
+#define FPGA_CORE_CAPS               0x3Fu
+
+/* SPI framing */
+#define FPGA_CORE_BYTE_I_W           5u      /* reply bytes 0..31 told apart */
 
 /* clock and record geometry */
 #define FPGA_CORE_CLK_HZ             125000000u /* the core clock: 25 MHz reference x 5 */
 #define FPGA_CORE_RATE50_HZ          50000000u /* sample rate at TB_50MS (converters clocked at 50 MHz) */
 #define FPGA_CORE_TB_CODES           21u     /* timebase codes 0x00..0x14; larger codes act as 0x14 */
 #define FPGA_CORE_ADDR_W             10u     /* 1024 samples per record */
-#define FPGA_CORE_PRE_LAST           511u    /* samples before the trigger: 512 */
-#define FPGA_CORE_POST_LAST          510u    /* samples from the trigger on: 512 */
-#define FPGA_CORE_TRIG_INDEX         512u    /* a held record's trigger crossing, counted from the seam */
+#define FPGA_CORE_DEPTH              1024u   /* samples per record */
+#define FPGA_CORE_TPOS_MIN           2u      /* the crossing and at least one sample after it */
+#define FPGA_CORE_TPOS_MAX           1023u   /* at least one sample before the crossing */
+#define FPGA_CORE_RST_TPOS           0x200u  /* until op 0A: the crossing in the middle, as in D6 and before */
+#define FPGA_CORE_TRIG_INDEX         512u    /* a held record's trigger crossing, counted from the seam, until op 0A */
 #define FPGA_CORE_READY_PULSE_CYCLES 1023u   /* PC0 low for this many core clock cycles (8.2 us) when a pair starts */
 #define FPGA_CORE_LOCK_OK_CYCLES     255u    /* the PLL must stay locked this many cycles (2 us) before the capture runs */
 

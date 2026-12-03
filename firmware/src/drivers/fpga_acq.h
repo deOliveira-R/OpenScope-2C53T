@@ -92,7 +92,7 @@ typedef struct {
     uint32_t polls;           /* replies read */
     uint32_t bad;             /* replies that were not a status block */
     uint32_t unlocked;        /* replies with the PLL not locked */
-    uint32_t fixed[4];        /* registers rewritten: timebase, source, level, edge */
+    uint32_t fixed[5];        /* registers rewritten: timebase, source, level, edge, trigger position */
     bool     check_on;        /* rewrite a register that differs from the firmware's copy twice running */
 } fpga_core_watch_t;
 fpga_core_watch_t fpga_core_watch(void);
@@ -139,6 +139,23 @@ uint8_t fpga_acq_trig_code_get(void);          /* reg 0x08 value in force */
 bool    fpga_apply_trigger_source(void);       /* reg 0x06 from the stored source (CH1 0x00, CH2 0x01) */
 uint8_t fpga_acq_trig_src_code_get(void);      /* reg 0x06 value last written */
 uint8_t fpga_acq_edge_reg_get(void);           /* reg 0x07 value last written (dsp/trig_edge_reg.h) */
+/* The trigger position P (op 0A, dsp/acq_tpos.h). It follows trig.x; the
+ * acquisition task writes it. force(true, p): `fpga tpos <p>`, p asked as
+ * typed, clamped as the core clamps it, the users' spans not applied (bench
+ * tests); force(false, ..): follow trig.x again. */
+typedef struct {
+    bool     has;           /* the loaded core has op 0A (CAP_TPOS); without it P stays ACQ_TPOS_RESET */
+    bool     forced;        /* `fpga tpos <P>` in force */
+    uint16_t asked;         /* the forced request, as typed */
+    uint16_t want;          /* the P the task asks for: the forced one clamped, or trig.x's within the spans */
+    uint16_t in_force;      /* the P written (or the reset value), as the core clamps it */
+    int16_t  col;           /* trig.x as P follows it (rested) */
+    uint16_t need_before, need_after;   /* the active users' spans, last worked out */
+    uint32_t looks;         /* times the task worked out the wanted P (it does so at least every ACQ_WAIT_SLICE_MS) */
+    uint32_t writes;        /* op 0A frames sent since boot */
+} fpga_tpos_info_t;
+void    fpga_acq_tpos_force(bool on, uint16_t p);
+fpga_tpos_info_t fpga_acq_tpos_info(void);
 
 /* Make the stored timebase and trigger level and the core's registers agree
  * at boot. main() calls them once the settings are loaded; they take no lock. */

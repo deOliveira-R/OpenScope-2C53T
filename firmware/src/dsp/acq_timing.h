@@ -18,11 +18,9 @@
 
 /* Samples in one record. CORE: the core's memory depth. */
 #define ACQ_REC_SAMPLES                 (1u << FPGA_CORE_ADDR_W)
-/* Where a triggered record's crossing is, counted from its oldest sample.
- * CORE: the core stores FPGA_CORE_PRE_LAST + 1 samples before it (D6: 512,
- * the middle). The record's geometry carries it (dsp/rec_geom.h); item 1
- * step s1 makes it n - P, P the core's op 0A register. */
-#define ACQ_REC_TRIG_INDEX              FPGA_CORE_TRIG_INDEX
+/* Where a triggered record's crossing is follows from the trigger position P
+ * the record was captured with (dsp/acq_tpos.h): n - P, which the record's
+ * geometry carries (rec_geom_held, dsp/rec_geom.h). */
 
 /* ---- the poll ---------------------------------------------------------- */
 
@@ -43,6 +41,16 @@
 /* How often the core's status block is read (dsp/core_status.h). CHOSEN: a
  * register that differs twice running is rewritten, i.e. within about 2 s. */
 #define ACQ_CORE_WATCH_MS               1000u
+
+/* How long trig.x must stay where it is before the trigger position follows
+ * it (dsp/acq_tpos.h). Every op 0A restarts the capture, up to a whole fill
+ * lost (2 s at 500 S/s). CHOSEN: longer than the arrow keys' gap between a
+ * press and the first repeat (ui/key_model.h: KEY_REPEAT_INITIAL, 500 ms; the
+ * repeats then come every 150 ms), so a key held to move the trigger restarts
+ * the capture once, after it is let go, and a single press does too. The
+ * screen moves the trigger at once, as far as the record in force reaches
+ * (from the middle, every column). */
+#define ACQ_TPOS_REST_MS                600u
 
 /* ---- the wait after a record ------------------------------------------- */
 

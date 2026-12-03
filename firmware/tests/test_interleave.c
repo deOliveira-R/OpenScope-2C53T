@@ -147,6 +147,25 @@ static void test_window_follows_trigger(void)
         CHECK(g.trig == cases[t].merged && g.n == N, "T %u: merged trigger index %u, want %u", T, g.trig,
               cases[t].merged);
 
+        /* the trigger position moves with the crossing: P = n - T, merged n - 2 (T - lo) */
+        if (T < N) {
+            g = geom(T);
+            g.tpos = (uint16_t)(N - T);
+            interleave_merge(a, b, &g, NULL);
+            CHECK(g.trig == cases[t].merged &&
+                  g.tpos == (cases[t].merged == REC_TRIG_NONE ? 0u : (uint16_t)(N - cases[t].merged)),
+                  "T %u: merged P %u", T, g.tpos);
+            /* a forced record with the same P: no crossing, the window and the place the same */
+            g = geom(REC_TRIG_NONE);
+            g.tpos = (uint16_t)(N - T);
+            CHECK(interleave_window_lo(&g) == cases[t].lo, "forced, P %u: window starts at %u", N - T,
+                  interleave_window_lo(&g));
+            interleave_merge(a, b, &g, NULL);
+            CHECK(g.trig == REC_TRIG_NONE &&
+                  g.tpos == (cases[t].merged == REC_TRIG_NONE ? 0u : (uint16_t)(N - cases[t].merged)),
+                  "forced, P %u: merged P %u", N - T, g.tpos);
+        }
+
         if (T >= N) continue;
         for (uint32_t i = 0; i < N; i++) { a[i] = (i < T) ? 60 : 200; b[i] = (i < T) ? 60 : 200; }
         g = geom(T);

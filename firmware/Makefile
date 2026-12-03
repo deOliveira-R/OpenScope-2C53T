@@ -125,6 +125,7 @@ C_SOURCES += src/drivers/scope_selfcal_run.c
 C_SOURCES += src/dsp/trig_edge.c
 C_SOURCES += src/dsp/trig_policy.c
 C_SOURCES += src/dsp/acq_cfg.c
+C_SOURCES += src/dsp/acq_tpos.c
 C_SOURCES += src/dsp/interleave.c
 C_SOURCES += src/dsp/interleave_cal.c
 C_SOURCES += src/drivers/meter_data.c
@@ -2257,6 +2258,24 @@ $(BUILD_DIR)/test_acq_cfg: tests/test_acq_cfg.c src/dsp/acq_cfg.c src/dsp/acq_cf
 
 .PHONY: test-acq-cfg
 test-acq-cfg: $(BUILD_DIR)/test_acq_cfg
+	$<
+
+# Trigger position (src/dsp/acq_tpos.c, item 1 s1): the core's clamp, trig.x to P,
+# the users' spans, the rest of a held key; then every trig.x with the record
+# built as the core holds it, merged or not, with and without a mask and the
+# CAN readout: the anchor exact, the window's trigger on trig.x, the mask never
+# refusing a record for its span, the stream's trig_idx; a forced record's
+# search centre.
+ACQ_TPOS_TEST_SRCS = src/dsp/acq_tpos.c src/dsp/interleave.c src/dsp/trig_edge.c src/dsp/mask_pf.c \
+                     src/ui/scope_geom.c src/dsp/sinc_interp.c
+$(BUILD_DIR)/test_acq_tpos: tests/test_acq_tpos.c $(ACQ_TPOS_TEST_SRCS) src/dsp/acq_tpos.h src/dsp/rec_geom.h \
+                            src/dsp/interleave.h src/dsp/mask_pf.h src/ui/scope_geom.h src/drivers/can_scope.h \
+                            src/stream/stream_frame.h src/drivers/fpga_core_regs.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/ui -Isrc/drivers -Isrc/decode -Isrc/stream \
+		$< $(ACQ_TPOS_TEST_SRCS) -lm -o $@
+
+.PHONY: test-acq-tpos
+test-acq-tpos: $(BUILD_DIR)/test_acq_tpos
 	$<
 
 # Stream frame encoder (src/stream/stream_frame.c, FEATURE_STREAM): header and

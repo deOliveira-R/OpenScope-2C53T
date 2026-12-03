@@ -1775,6 +1775,7 @@ void cmd_spi3_frame(void)
     uint8_t *s1 = shell_bus_scratch;
     uint8_t *s2 = shell_bus_scratch + FPGA_ADC_BUF_SIZE;
     uint32_t g0 = 0, g1 = 1;
+    rec_geom_t geom = *fpga_acq_record_geom();
     for (uint8_t tries = 0; tries < 8; tries++) {
         g0 = fpga_acq_frame_generation();
         if (g0 & 1u) {                      /* mid-commit: wait it out */
@@ -1783,6 +1784,7 @@ void cmd_spi3_frame(void)
         }
         for (uint32_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) s1[i] = c1[i];
         for (uint32_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) s2[i] = c2[i];
+        geom = *fpga_acq_record_geom();     /* the snapshot's own length and trigger index */
         g1 = fpga_acq_frame_generation();
         if (g1 == g0) break;
         vTaskDelay(pdMS_TO_TICKS(1));
@@ -1797,8 +1799,10 @@ void cmd_spi3_frame(void)
      * window shows record positions off + x / L, x = 0..300. R: record
      * samples per column x 1000 (1000 / L). L=0: a held record re-sampled at
      * R about column tx (zoom while paused, C14); off is then the
-     * one-sample-per-column window the pivot sample (off + tx) comes from. */
-    usb_debug_printf("FRAME gen=%lu coherent=%u src=CH%u off=%u soft=%u tx=%d anchor=%u ord=%u L=%u R=%lu exact=%u\r\n",
+     * one-sample-per-column window the pivot sample (off + tx) comes from.
+     * n, trig: the record's geometry (dsp/rec_geom.h): its length and the
+     * index of its trigger crossing, n - P (-1: none, e.g. a forced record). */
+    usb_debug_printf("FRAME gen=%lu coherent=%u src=CH%u off=%u soft=%u tx=%d anchor=%u ord=%u L=%u R=%lu exact=%u n=%u trig=%d\r\n",
                      (unsigned long)g1,
                      (unsigned)(g1 == g0 && !(g0 & 1u)),
                      (unsigned)src_ch, (unsigned)off,
@@ -1807,7 +1811,7 @@ void cmd_spi3_frame(void)
                      (unsigned)fpga_acq_record_time_ordered(),
                      (unsigned)scope_ui_view_factor(),
                      (unsigned long)scope_ui_view_ratio(),
-                     (unsigned)exact);
+                     (unsigned)exact, (unsigned)geom.n, rec_geom_has_trig(&geom) ? (int)geom.trig : -1);
     spi3_frame_dump("CH1", s1);
     spi3_frame_dump("CH2", s2);
 }

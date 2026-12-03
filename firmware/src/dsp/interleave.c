@@ -168,7 +168,12 @@ void interleave_merge(uint8_t *a, uint8_t *b, rec_geom_t *g, const interleave_co
         const uint32_t k = lo + i / 2u;
         a[i] = (i & 1u) ? b[k] : a[k];
     }
-    /* A[T] is now at 2 (T - lo); a crossing outside the window is not in the merged record. */
+    /* A[T] is now at 2 (T - lo); a crossing outside the window is not in the merged record. The place of
+     * the trigger position moves the same way (it is T on a triggered record), and P with it. */
     if (rec_geom_has_trig(g))
         g->trig = (g->trig >= lo && g->trig < hi) ? (uint16_t)(2u * (g->trig - lo)) : (uint16_t)REC_TRIG_NONE;
+    if (g->tpos != 0u && g->tpos <= n) {
+        const uint32_t place = n - g->tpos;
+        g->tpos = (place >= lo && place < hi) ? (uint16_t)(n - 2u * (place - lo)) : 0u;
+    }
 }

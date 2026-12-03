@@ -12,7 +12,8 @@ bool acq_cfg_equal(const acq_cfg_t *a, const acq_cfg_t *b)
            a->pos[0] == b->pos[0] && a->pos[1] == b->pos[1] &&
            a->rate_idx == b->rate_idx && a->trig_code == b->trig_code && a->trig_src == b->trig_src &&
            a->trig_edge == b->trig_edge &&
-           a->trig_level == b->trig_level && a->il == b->il && a->roll == b->roll;
+           a->trig_level == b->trig_level && a->il == b->il && a->roll == b->roll &&
+           a->tpos == b->tpos;
 }
 
 bool acq_cfg_note(acq_cfg_track_t *t, const acq_cfg_t *now, uint32_t now_ms)

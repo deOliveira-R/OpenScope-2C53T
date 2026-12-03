@@ -10,6 +10,9 @@
 #include "fpga_internal.h"
 #include "fpga_boot.h"               /* fpga_core_kind */
 #include "fpga_bus.h"                /* the bus core's turn in the loop */
+#include "can_scope.h"               /* CAN_SCOPE_AFTER_SAMPLES: the CAN readout's span */
+#include "../dsp/acq_tpos.h"         /* the trigger position P */
+#include "../ui/scope_geom.h"        /* the screen's columns, the window's span */
 
 fpga_acq_state_t acq;
 
@@ -213,7 +216,44 @@ uint32_t fpga_acq_fresh_restarts(void) { return acq_fresh_restarts; }
 
 uint32_t fpga_acq_kind_count(unsigned i) { return i < 4u ? acq_kind_n[i] : 0u; }
 
-void acq_core_ok_set(bool ok) { acq_core_ok = ok; }
+/* The trigger position (op 0A, dsp/acq_tpos.h). acq_tpos: the P in force, as
+ * the core clamps it (E0 reads that back); the record the task reads next was
+ * captured with it, because every op 0A drops a held record and only this
+ * task writes it. acq_core_tpos: the loaded core has op 0A (CAP_TPOS); one
+ * without it (a D6 kept in the core store) holds the package's reset P for
+ * good and is never sent the op. A load leaves the core at the reset P.
+ * acq_tpos_asked / acq_tpos_forced: `fpga tpos <P>`, a P for tests that the
+ * users' spans do not limit (the core clamps it as ever); not forced: P
+ * follows trig.x. acq_tpos_want_last, acq_tpos_need_last: what the task last
+ * worked out, for the shell. */
+static volatile uint16_t acq_tpos = ACQ_TPOS_RESET;
+
+static volatile bool     acq_core_tpos = false;
+
+static volatile uint16_t acq_tpos_asked = ACQ_TPOS_RESET;
+
+static volatile bool     acq_tpos_forced = false;
+
+static volatile uint16_t acq_tpos_want_last = ACQ_TPOS_RESET;
+
+static acq_tpos_need_t   acq_tpos_need_last;
+
+static acq_tpos_rest_t   s_tpos_rest;   /* the task's: trig.x at rest (dsp/acq_tpos.h) */
+
+static volatile uint32_t acq_tpos_looks;   /* times the task worked out the wanted P: the shell waits for one */
+
+static volatile uint32_t acq_tpos_writes;  /* op 0A frames sent: a held key should add one */
+
+/* A core was loaded (or the FPGA was left empty): whether it is a usable core
+ * of ours (core_ident_usable), what it can do, and its trigger position at
+ * the reset value, as every load leaves it. */
+void acq_core_ok_set(bool ok)
+{
+    const core_ident_t id = fpga_core_ident();
+    acq_core_ok = ok;
+    acq_core_tpos = ok && core_ident_has(&id, FPGA_CORE_CAP_TPOS);
+    acq_tpos = ACQ_TPOS_RESET;
+}
 
 /* Register writes asked for while no usable core was loaded (not sent). */
 static volatile uint32_t acq_reg_writes_refused = 0;
@@ -221,10 +261,11 @@ static volatile uint32_t acq_reg_writes_refused = 0;
 uint32_t fpga_acq_reg_writes_refused(void) { return acq_reg_writes_refused; }
 
 /* The firmware's own constants against the capture core's package (drivers/fpga_core_regs.h, generated):
- * a core whose record does not fit the buffers, or whose crossing is not the first sample after its
- * pre-trigger part, or with another timebase list, does not build into this firmware. The record's
- * length and trigger index come from the package's (ACQ_REC_SAMPLES, ACQ_REC_TRIG_INDEX, dsp/acq_timing.h)
- * and reach every consumer through the record's geometry (dsp/rec_geom.h). */
+ * a core whose record does not fit the buffers, or whose trigger position could leave no sample before
+ * the crossing or none after it, or with another timebase list, does not build into this firmware. The
+ * record's length comes from the package's (ACQ_REC_SAMPLES, dsp/acq_timing.h), its trigger index from
+ * the trigger position in force (n - P, rec_geom_held), and both reach every consumer through the
+ * record's geometry (dsp/rec_geom.h). */
 _Static_assert(ACQ_REC_SAMPLES == FPGA_ADC_BUF_SIZE, "the record buffers' users that still take their capacity "
                "as the record's length (FPGA_ADC_BUF_SIZE) need the core's record to fill them");
 
@@ -232,8 +273,25 @@ _Static_assert(INTERLEAVE_N == ACQ_REC_SAMPLES, "the skew estimate's record (INT
 
 _Static_assert(ACQ_REC_SAMPLES < REC_TRIG_NONE, "a record's indices fit the geometry's 16 bits, with none apart");
 
-_Static_assert(ACQ_REC_TRIG_INDEX == FPGA_CORE_PRE_LAST + 1u && ACQ_REC_TRIG_INDEX < ACQ_REC_SAMPLES,
-               "the trigger index is not the core's first sample after its pre-trigger part");
+_Static_assert(ACQ_TPOS_DEPTH == ACQ_REC_SAMPLES, "the trigger position is not counted in the core's record");
+
+_Static_assert(FPGA_CORE_TPOS_MIN >= 1u && FPGA_CORE_TPOS_MAX <= ACQ_REC_SAMPLES - 1u &&
+               ACQ_TPOS_RESET >= FPGA_CORE_TPOS_MIN && ACQ_TPOS_RESET <= FPGA_CORE_TPOS_MAX,
+               "a trigger position the core can hold leaves the crossing in the record with a sample before it "
+               "(the anchor reads rec[trig - 1])");
+
+/* The spans the record's users can ask for at most (fpga_acq_tpos_want) fit in one record, with the core's
+ * own limits: P is never squeezed between two of them. The window at one sample per column takes the
+ * trigger column's samples before the crossing and the rest of the 301 columns from it on. */
+#define ACQ_TPOS_MAX2(a, b)          ((a) > (b) ? (a) : (b))
+#define ACQ_TPOS_NEED_MAX_BEFORE     ACQ_TPOS_MAX2(ACQ_TPOS_MAX2((uint32_t)SCOPE_GEOM_TRIG_COL_MAX, IL_TPOS_NEED), \
+                                                   MASK_PF_NEED_MAX_BEFORE)
+#define ACQ_TPOS_NEED_MAX_AFTER      ACQ_TPOS_MAX2(ACQ_TPOS_MAX2((uint32_t)SCOPE_GEOM_COLS, IL_TPOS_NEED),          \
+                                                   ACQ_TPOS_MAX2(MASK_PF_NEED_MAX_AFTER, CAN_SCOPE_AFTER_SAMPLES))
+_Static_assert(ACQ_TPOS_NEED_MAX_BEFORE + ACQ_TPOS_NEED_MAX_AFTER <= ACQ_REC_SAMPLES &&
+               ACQ_TPOS_NEED_MAX_AFTER <= FPGA_CORE_TPOS_MAX &&
+               ACQ_REC_SAMPLES - ACQ_TPOS_NEED_MAX_BEFORE >= FPGA_CORE_TPOS_MIN,
+               "the record's users can ask for more samples around the crossing than one record holds");
 
 _Static_assert(SCOPE_TIMEBASE_CODE_COUNT == FPGA_CORE_TB_CODES, "timebase code count differs from the core's");
 
@@ -344,12 +402,12 @@ uint32_t fpga_acq_seam_count(unsigned i)      { return i < 2u ? acq_seam_n[i] : 
 
 /* Put a held record into time order. The core's ring is read out from
  * address 0, so the oldest sample sits at the seam s (the write pointer when
- * the record was held) and a trigger crossing ACQ_REC_TRIG_INDEX samples
- * after it (mod the record's length). The core reports s in the reply header
- * of the two reads. Both channels share it and are rotated left by s: index 0
- * becomes the oldest sample and the trigger lands at ACQ_REC_TRIG_INDEX, the
- * index the record's geometry then carries. Reads with no held record are
- * left alone.
+ * the record was held) and a trigger crossing n - P samples after it (mod the
+ * record's length n; P the trigger position in force). The core reports s in
+ * the reply header of the two reads. Both channels share it and are rotated
+ * left by s: index 0 becomes the oldest sample and the trigger lands at
+ * n - P, the index the record's geometry then carries. Reads with no held
+ * record are left alone.
  *
  * Returns the seam (0..n-1), or -1 when there is none. With unrotation off
  * (`fpga unrotate off`) the seam is returned but not applied. */
@@ -623,6 +681,93 @@ static void fpga_scope_write_reg(uint8_t reg, uint8_t val)
     SPI3_CS_DEASSERT();
 }
 
+/* The trigger position, op 0A hh ll: one frame of three bytes, the high byte
+ * first (fpga/core/rtl/cmd.sv); a register write like the others, so it drops
+ * the capture in flight. Only the acquisition task calls it, and only a core
+ * with CAP_TPOS is sent it. */
+static void fpga_scope_write_tpos(uint16_t p)
+{
+    if (!acq_core_tpos) { acq_reg_writes_refused++; return; }   /* set only with a usable core (acq_core_ok_set) */
+    acq_tpos_writes++;
+    SPI3_CS_ASSERT();
+    spi3_xfer(FPGA_CORE_OP_TPOS);
+    spi3_xfer((uint8_t)(p >> 8));
+    spi3_xfer((uint8_t)(p & 0xFFu));
+    SPI3_CS_DEASSERT();
+}
+
+/* The P the task should have in force now (dsp/acq_tpos.h): the reset P on a
+ * core without op 0A; `fpga tpos <P>` when forced; else trig.x once it has
+ * rested (ACQ_TPOS_REST_MS), laid out like the screen and kept inside the
+ * spans the record's active users need, each named where the user defines
+ * it:
+ *   the window at one sample per column with the trigger on trig.x
+ *     (scope_geom_span; a zoom of L columns per sample needs fewer), and the
+ *     crossing's own sample;
+ *   the 250 MS/s merge while it is on (IL_TPOS_NEED);
+ *   the mask test while a mask exists (mask_pf_need: its span and margin);
+ *   the CAN readout while it is on screen (CAN_SCOPE_AFTER_SAMPLES).
+ * In the merged record a span of up to half a record holds as it does in the
+ * converter record (interleave.h, IL_TPOS_NEED). Task only: it moves the
+ * rest tracker. */
+static uint16_t fpga_acq_tpos_want(uint32_t now_ms)
+{
+    if (!acq_core_tpos) return ACQ_TPOS_RESET;
+    acq_tpos_looks++;
+    const scope_state_t *ss = scope_state_get();
+    const int16_t col = acq_tpos_rest_step(&s_tpos_rest, ss != NULL ? ss->trig_x : (int16_t)SCOPE_GEOM_CENTER_COL,
+                                           now_ms, ACQ_TPOS_REST_MS);
+    if (acq_tpos_forced) return acq_tpos_clamp(acq_tpos_asked);
+    acq_tpos_need_t need = { 0u, 0u };
+    int32_t before, after;
+    scope_geom_span(1u, col, &before, &after);
+    acq_tpos_need_add(&need, (uint16_t)before, (uint16_t)(after + 1));
+    if (fpga_interleave_active())
+        acq_tpos_need_add(&need, IL_TPOS_NEED, IL_TPOS_NEED);
+    uint16_t mb, ma;
+    scope_mask_tpos_need(&mb, &ma);
+    acq_tpos_need_add(&need, mb, ma);
+    if (can_scope_screen_on())
+        acq_tpos_need_add(&need, 0u, CAN_SCOPE_AFTER_SAMPLES);
+    acq_tpos_need_last = need;
+    const uint16_t p = acq_tpos_want(col, SCOPE_GEOM_TRIG_COL_MAX, &need);
+    acq_tpos_want_last = p;
+    return p;
+}
+
+/* Put the wanted P in force when it is not: write op 0A and note that the
+ * write dropped the capture. True when it wrote. The task calls it once a
+ * pass and between the slices of its waits, so a new P does not wait for the
+ * fill under way (seconds at the slow timebases; that capture is the old P's
+ * and would be restarted anyway). */
+static bool fpga_acq_tpos_keep(void)
+{
+    const uint16_t want = fpga_acq_tpos_want(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    if (want == acq_tpos) return false;
+    fpga_scope_write_tpos(want);
+    acq_tpos = want;
+    acq_reprime_req = true;                    /* the write dropped the capture */
+    return true;
+}
+
+void fpga_acq_tpos_force(bool on, uint16_t p)
+{
+    acq_tpos_asked = p;
+    acq_tpos_forced = on;
+}
+
+fpga_tpos_info_t fpga_acq_tpos_info(void)
+{
+    const fpga_tpos_info_t i = {
+        .has = acq_core_tpos, .forced = acq_tpos_forced, .asked = acq_tpos_asked,
+        .want = acq_tpos_forced ? acq_tpos_clamp(acq_tpos_asked) : acq_tpos_want_last,
+        .in_force = acq_tpos, .col = s_tpos_rest.rested,
+        .need_before = acq_tpos_need_last.before, .need_after = acq_tpos_need_last.after,
+        .looks = acq_tpos_looks, .writes = acq_tpos_writes,
+    };
+    return i;
+}
+
 /* Roll mode state. acq_roll_on is the acquisition task's path switch; it
  * changes only inside a park (fpga_apply_roll, fpga_apply_timebase), so
  * the task never sees a reg-0x01 code and a read path that disagree. */
@@ -644,6 +789,7 @@ void fpga_acq_cfg_snapshot(acq_cfg_t *c)
     c->trig_src  = acq_trig_src_code;
     c->il        = fpga_interleave_active() ? 1u : 0u;
     c->roll      = acq_roll_on ? 1u : 0u;
+    c->tpos      = acq_tpos;
     if (ss != NULL) {
         c->vdiv[0] = ss->ch1.vdiv_idx;            c->vdiv[1] = ss->ch2.vdiv_idx;
         c->coupling[0] = (uint8_t)ss->ch1.coupling; c->coupling[1] = (uint8_t)ss->ch2.coupling;
@@ -945,7 +1091,8 @@ static bool fpga_core_watch_poll(void)
     }
     acq_core_watch.last = st;
     if (!st.locked) acq_core_watch.unlocked++;
-    const core_regs_copy_t copy = { acq_rate_idx, acq_trig_src_code, acq_trig_code, acq_edge_reg };
+    const core_regs_copy_t copy = { acq_rate_idx, acq_trig_src_code, acq_trig_code, acq_edge_reg,
+                                    acq_tpos, acq_core_tpos };
     const uint8_t diff = core_status_reg_diff(&st, &copy);
     const uint8_t fix = acq_core_watch.check_on ? core_status_to_fix(acq_core_watch_prev_diff, diff) : 0u;
     acq_core_watch_prev_diff = diff;
@@ -955,6 +1102,7 @@ static bool fpga_core_watch_poll(void)
     if (fix & CORE_REG_DIFF_SRC)  { fpga_scope_write_reg(FPGA_CORE_OP_SOURCE, copy.src);  acq_core_watch.fixed[1]++; }
     if (fix & CORE_REG_DIFF_LVL)  { fpga_scope_write_reg(FPGA_CORE_OP_LEVEL, copy.lvl);   acq_core_watch.fixed[2]++; }
     if (fix & CORE_REG_DIFF_EDGE) { fpga_scope_write_reg(FPGA_CORE_OP_EDGE, copy.edge);   acq_core_watch.fixed[3]++; }
+    if (fix & CORE_REG_DIFF_TPOS) { fpga_scope_write_tpos(copy.tpos);                      acq_core_watch.fixed[4]++; }
     acq_core_watch_prev_diff = 0u;
     acq_reprime_req = true;
     return true;
@@ -964,7 +1112,8 @@ static bool fpga_core_watch_poll(void)
  *   1. idle while the FPGA is not up, a pause is asked (the park point), no
  *      usable core is loaded, or a failed mask record is held;
  *   2. roll mode: read one paced op 03 point instead of a record;
- *   3. follow the trigger mode and edge; note writes that dropped the capture;
+ *   3. follow the trigger mode, edge and position; note writes that dropped
+ *      the capture;
  *   4. read nothing while SINGLE holds its record or the scope is stopped;
  *      on reading again, restart the capture so an old record cannot pass;
  *   5. wait one fill after the last hand-over, then poll every acq_poll_gap_ms;
@@ -1075,6 +1224,7 @@ void fpga_acq_task(void *pv)
                 acq_reprime_req = true;        /* the write dropped the capture */
             }
         }
+        (void)fpga_acq_tpos_keep();            /* trigger position (op 0A): cores with CAP_TPOS only */
         if (acq_reprime_req) {                 /* a register write dropped the capture */
             acq_reprime_req = false;
             capture_in_flight = false;
@@ -1132,13 +1282,15 @@ void fpga_acq_task(void *pv)
             /* Sleep in slices and leave for the park point as soon as a
              * pause is asked: at slow timebases the fill is seconds long
              * (2 s at 500 S/s), longer than fpga_acq_pause()'s 1 s budget.
-             * Nothing is read on the way out; the wait resumes after the
-             * pause from the same last_handover_tick. */
+             * Leave too when a new trigger position was just put in force
+             * (fpga_acq_tpos_keep): the capture restarted. Nothing is read on
+             * the way out; the wait resumes after a pause from the same
+             * last_handover_tick. */
             bool pause_asked = false;
             if ((int32_t)(earliest - now) > 0) {
                 uint32_t d = earliest - now;
                 if (d > 5000u) d = 5000u;
-                while (d > 0u && !(pause_asked = acq_pause_req)) {
+                while (d > 0u && !(pause_asked = (acq_pause_req || fpga_acq_tpos_keep()))) {
                     uint32_t slice = d > ACQ_WAIT_SLICE_MS ? ACQ_WAIT_SLICE_MS : d;
                     vTaskDelay(pdMS_TO_TICKS(slice));
                     d -= slice;
@@ -1150,9 +1302,9 @@ void fpga_acq_task(void *pv)
                 uint32_t d = next_poll - now;
                 vTaskDelay(pdMS_TO_TICKS(d > ACQ_WAIT_SLICE_MS ? ACQ_WAIT_SLICE_MS : d));
                 now = xTaskGetTickCount();
-                pause_asked = acq_pause_req;
+                pause_asked = acq_pause_req || fpga_acq_tpos_keep();
             }
-            if (pause_asked) continue;               /* to the park point at the top */
+            if (pause_asked) continue;               /* to the park point, or to restart after the op 0A */
         }
         if (acq_read_br != 0xFF)
             spi3_set_br(acq_read_br);                       /* `fpga acqbr` */
@@ -1259,8 +1411,7 @@ void fpga_acq_task(void *pv)
             acq.acq_last_rot = fpga_acq_unrotate_staging(held);
             acq_stage_ordered = acq_unrotate && acq.acq_last_rot >= 0;
             /* a forced record is in time order but has no trigger in it */
-            acq_stage_geom = rec_geom_held(ACQ_REC_SAMPLES, ACQ_REC_TRIG_INDEX, acq_stage_ordered, forced,
-                                           acq_rate_idx);
+            acq_stage_geom = rec_geom_held(ACQ_REC_SAMPLES, acq_tpos, acq_stage_ordered, forced, acq_rate_idx);
             acq_stage_il = held && fpga_interleave_active() && acq_stage_ch1 && acq_stage_ch2;
             acq_stage_kind = (uint8_t)kind;
             if (acq_stage_il)                            /* the merged record's trigger index into the geometry */

@@ -152,6 +152,16 @@ void mask_pf_reset_stats(mask_pf_t *m)
     stats_clear(m);
 }
 
+void mask_pf_need(const mask_pf_t *m, uint16_t *before, uint16_t *after)
+{
+    *before = *after = 0u;
+    if (m == NULL || m->state == MASK_PF_EMPTY) return;
+    /* frame_usable with the teaching margin: anchor - pre - HMAX >= 0 with the anchor up to
+     * MASK_PF_ANCHOR_EARLY before the trigger index; anchor - pre + SPAN + HMAX <= the record's length */
+    *before = (uint16_t)((int32_t)m->pre + (int32_t)MASK_PF_HMAX + (int32_t)MASK_PF_ANCHOR_EARLY);
+    *after  = (uint16_t)((int32_t)MASK_PF_SPAN - (int32_t)m->pre + (int32_t)MASK_PF_HMAX);
+}
+
 /* Checks shared by teach and test, in the order of mask_pf_reason_t. On
  * success *start is the record index of span column 0. */
 static mask_pf_reason_t frame_usable(const mask_pf_t *m, const mask_pf_frame_t *f,

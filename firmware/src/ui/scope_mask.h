@@ -60,6 +60,10 @@ void scope_mask_service(void);
 /* g: the committed record's geometry (dsp/rec_geom.h): its length and trigger index. */
 void scope_mask_on_commit(const volatile uint8_t *ch1, const volatile uint8_t *ch2, const rec_geom_t *g,
                           bool triggered, bool time_ordered, uint32_t gen);
+/* The samples the mask needs either side of a record's trigger index
+ * (mask_pf_need); 0 and 0 without one. The acquisition task keeps the
+ * trigger position inside them (dsp/acq_tpos.h). */
+void scope_mask_tpos_need(uint16_t *before, uint16_t *after);
 /* true while a failed record is being held (stop-on-fail): the acquisition
  * loop must not commit, so the failing record stays on the glass. */
 bool scope_mask_hold_active(void);

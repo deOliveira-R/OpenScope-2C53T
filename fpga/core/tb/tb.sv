@@ -32,11 +32,14 @@ module tb;
   integer pc0_falls = 0; time t_fall = 0;
   always @(negedge pc0) begin pc0_falls = pc0_falls + 1; t_fall = $time; end
   task frame(input [7:0] op, input [7:0] val, input integer len);   // len = bytes after the opcode
+    frame2(op, val, 8'hFF, len);
+  endtask
+  task frame2(input [7:0] op, input [7:0] val, input [7:0] val2, input integer len);   // op, val, val2, then FF
     integer t; reg [7:0] o, r;
     begin
       cs=0; #20;
       for (t=0; t<len+1; t=t+1) begin
-        o = (t==0) ? op : (t==1 ? val : 8'hFF);
+        o = (t==0) ? op : (t==1 ? val : (t==2 ? val2 : 8'hFF));
         for (j=7; j>=0; j=j-1) begin sclk=0; mosi=o[j]; #8; sclk=1; r[j]=miso; #8; end
         rx[t]=r; #30;                             // the MCU polls byte by byte
       end
@@ -94,6 +97,12 @@ module tb;
       if (bad != 0) begin $display("  FAIL A/B not from the same addresses"); errs=errs+1; end
     end
   endtask
+  // The trigger position the record checks expect (op 0A; the reset value until the tests below change it), and
+  // the converter the trigger looks at (0 = A, 1 = B).
+  integer cur_p = core_pkg::RST_TPOS, cur_srcb = 0;
+  function automatic [7:0] src_at(input integer i);
+    src_at = cur_srcb ? B[i % 1024] : A[i % 1024];
+  endfunction
   task check_record(input [7:0] lvl);
     integer bad, big, kk; reg [7:0] p, c;
     begin
@@ -104,16 +113,16 @@ module tb;
         steps = (A[kk] > A[k]) ? A[kk]-A[k] : A[k]-A[kk];
         if (steps > 1) begin big = big + 1; seam = kk; end
       end
-      p = A[(seam+511)%1024]; c = A[(seam+512)%1024];
+      p = src_at(seam + 1024 - cur_p - 1); c = src_at(seam + 1024 - cur_p);
       // B[k] is the converter sample taken just after A[k]'s: the triangle is one step further, so A - B is 39
       // (rising) or 41 (falling), 40 at a turning point. One clock of misalignment gives 38 / 42.
       bad = 0; for (k=0;k<1024;k=k+1) begin kk = A[k] - B[k]; if (kk < 39 || kk > 41) bad = bad + 1; end
-      $display("  record: seam at %0d (discontinuities %0d), samples at seam+511/+512: %h/%h, level %h, A - B outside 39..41 in %0d places",
-               seam, big, p, c, lvl, bad);
+      $display("  record: seam at %0d (discontinuities %0d), samples at seam+%0d/+%0d: %h/%h, level %h, A - B outside 39..41 in %0d places",
+               seam, big, 1024 - cur_p - 1, 1024 - cur_p, p, c, lvl, bad);
       if (big != 1) begin $display("  FAIL not one seam"); errs=errs+1; end
       hdr_checked = hdr_checked + 1;
       if (hseam != seam) begin $display("  FAIL the seam bytes say %0d, the data %0d", hseam, seam); errs=errs+1; end
-      if (!((p < lvl && c >= lvl) || (p >= lvl && c < lvl))) begin $display("  FAIL no crossing 512 after the seam"); errs=errs+1; end
+      if (!((p < lvl && c >= lvl) || (p >= lvl && c < lvl))) begin $display("  FAIL no crossing %0d after the seam", 1024 - cur_p); errs=errs+1; end
       if (bad != 0) begin $display("  FAIL A/B not from the same addresses"); errs=errs+1; end
     end
   endtask
@@ -136,15 +145,54 @@ module tb;
   task check_dir(input [7:0] lvl, input integer rising);
     reg [7:0] p, c;
     begin
-      p = A[(seam+511)%1024]; c = A[(seam+512)%1024];
+      p = src_at(seam + 1024 - cur_p - 1); c = src_at(seam + 1024 - cur_p);
       if (rising ? !(p < lvl && c >= lvl) : !(p >= lvl && c < lvl)) begin $display("  FAIL wrong direction at the trigger: %h -> %h", p, c); errs=errs+1; end
     end
   endtask
+  // op 0A tests: the positions tried, and requests outside the range with what they must clamp to
+  integer ti, sb;
+  integer tp_set [0:4];
+  integer tp_req [0:4];
+  integer tp_clamped [0:4];
+  initial begin
+    tp_set[0] = core_pkg::TPOS_MIN; tp_set[1] = 100; tp_set[2] = core_pkg::RST_TPOS; tp_set[3] = 1000; tp_set[4] = core_pkg::TPOS_MAX;
+    tp_req[0] = 0; tp_req[1] = 1; tp_req[2] = 1024; tp_req[3] = 1030; tp_req[4] = 16'hFFFF;
+    tp_clamped[0] = core_pkg::TPOS_MIN; tp_clamped[1] = core_pkg::TPOS_MIN; tp_clamped[2] = core_pkg::TPOS_MAX;
+    tp_clamped[3] = core_pkg::TPOS_MAX; tp_clamped[4] = core_pkg::TPOS_MAX;
+  end
+  task tpos_readback(input integer want);      // E0 bytes 16-17
+    begin
+      frame(8'hE0, 8'hFF, core_pkg::DBG_I_TPOS_LO);
+      if ({rx[core_pkg::DBG_I_TPOS_HI], rx[core_pkg::DBG_I_TPOS_LO]} !== 16'(want))
+        begin $display("  FAIL E0 reads P back as %0d, expected %0d", {rx[core_pkg::DBG_I_TPOS_HI], rx[core_pkg::DBG_I_TPOS_LO]}, want); errs=errs+1; end
+    end
+  endtask
+  // A hold by op 09 comes when the ring is all newer than the restart: never before DEPTH stored samples, and exactly
+  // at DEPTH when the request was there well before (EARLY_REQ_MARGIN samples: the request's own crossing delay).
+  localparam integer EARLY_REQ_MARGIN = 16;
+  integer nsince = 0, forced_holds = 0, exact_holds = 0; reg held_d = 1'b0, req_early = 1'b0;
+  always @(posedge dut.clk) begin
+    if (dut.u_cap.restart) begin nsince <= 0; req_early <= 1'b0; end
+    else begin
+      if (dut.u_cap.we) nsince <= nsince + 1;
+      if (dut.u_cap.force_ev && nsince < 1024 - EARLY_REQ_MARGIN) req_early <= 1'b1;
+    end
+    held_d <= dut.u_cap.held;
+    if (dut.u_cap.held && !held_d && dut.u_cap.forced) begin
+      forced_holds = forced_holds + 1;
+      if (req_early) exact_holds = exact_holds + 1;
+      if (nsince < 1024 || (req_early && nsince != 1024))
+        begin $display("  FAIL a record forced %0d samples after the restart (request early: %0d)", nsince, req_early); errs = errs + 1; end
+    end
+  end
   integer h, m, racev, racen, racenh; reg [9:0] wpx;
   initial begin
     #300000;
-    frame(8'hE0, 8'hFF, 13); $display("E0: %h %h state=%h tb=%h src=%h lvl=%h wp=%h%h held=%h end=%h", rx[3],rx[4],rx[5],rx[6],rx[7],rx[8],rx[9],rx[10],rx[11],rx[12]);
+    frame(8'hE0, 8'hFF, 19); $display("E0: %h %h state=%h tb=%h src=%h lvl=%h wp=%h%h held=%h end=%h, P %h%h, then %h %h", rx[3],rx[4],rx[5],rx[6],rx[7],rx[8],rx[9],rx[10],rx[11],rx[12],rx[16],rx[17],rx[18],rx[19]);
     if (rx[3] !== 8'hB5 || rx[12] !== 8'h5B || rx[5][7] !== 1'b1) begin $display("FAIL E0/lock"); errs=errs+1; end
+    //     no op 0A yet: P reads back as its reset value, bytes 1-2 stay 00 (the firmware checks them), the rest is 00
+    if ({rx[core_pkg::DBG_I_TPOS_HI], rx[core_pkg::DBG_I_TPOS_LO]} !== 16'(core_pkg::RST_TPOS) || rx[1] !== 8'h00 || rx[2] !== 8'h00
+        || rx[18] !== 8'h00 || rx[19] !== 8'h00) begin $display("FAIL E0 P read-back before op 0A"); errs=errs+1; end
     frame(8'h01, 8'h04, 1); frame(8'h02, 8'h03, 1); frame(8'h06, 8'h00, 1); frame(8'h07, 8'h00, 1); frame(8'h08, 8'h90, 1);
     frame(8'h41, 8'h00, 7);                       // a config-port read: must not be taken as "01 00"
     frame(8'hE0, 8'hFF, 13); $display("after the writes: tb=%h src=%h lvl=%h", rx[6],rx[7],rx[8]);
@@ -223,7 +271,7 @@ module tb;
     // identity
     frame(8'hE2, 8'hFF, 9);
     $display("E2: %h %h | %h %h ver %h tag %h caps %h depth %h check %h | %h", rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7], rx[8], rx[9]);
-    if (rx[0] !== 8'h80 || rx[1] !== 8'h00 || rx[2] !== 8'h4F || rx[3] !== 8'h53 || rx[4] !== 8'h01 || rx[5] !== 8'hD6 || rx[6] !== 8'h1F || rx[7] !== 8'h0A
+    if (rx[0] !== 8'h80 || rx[1] !== 8'h00 || rx[2] !== 8'h4F || rx[3] !== 8'h53 || rx[4] !== 8'h01 || rx[5] !== 8'hD7 || rx[6] !== 8'h3F || rx[7] !== 8'h0A
         || rx[8] !== (rx[2] ^ rx[3] ^ rx[4] ^ rx[5] ^ rx[6] ^ rx[7]) || rx[9] !== 8'h00) begin $display("FAIL identity"); errs=errs+1; end
     frame(8'h04, 8'hFF, 2); if (rx[1][7] !== 1'b0) begin $display("FAIL byte 1 bit 7 after E2"); errs=errs+1; end
     frame(8'h05, 8'hFF, 2);
@@ -276,9 +324,59 @@ module tb;
     pair(h); $display("op 09 during PRE, trigger arrives while armed: handed over = %0d, op 05 byte 1 = %h", h, hb1);
     if (h) begin check_record(8'h91); check_dir(8'h91, 1); end else begin $display("  FAIL expected a held record"); errs=errs+1; end
     // (d) op 09 is not a register write: it does not restart a capture in flight
-    frame(8'h08, 8'h90, 1); #3000; wpx = dut.u_cap.cnt; frame(8'h09, 8'hFF, 0); #200;
-    if (dut.u_cap.st !== 2'd0 || dut.u_cap.cnt <= wpx) begin $display("FAIL op 09 restarted the capture (state %0d)", dut.u_cap.st); errs=errs+1; end
+    //     (new_n counts the samples since the restart down: a restart would set it back up)
+    frame(8'h08, 8'h90, 1); #3000; wpx = dut.u_cap.new_n; frame(8'h09, 8'hFF, 0); #200;
+    if (dut.u_cap.st !== 2'd0 || dut.u_cap.new_n >= wpx) begin $display("FAIL op 09 restarted the capture (state %0d)", dut.u_cap.st); errs=errs+1; end
     #60000; pair(h); if (h) begin check_record(8'h90); end else begin $display("  FAIL expected a held record"); errs=errs+1; end
+    // ---- op 0A: the trigger position P (samples from the crossing on, the crossing included)
+    // (a) P in TP_SET, the trigger on either converter, rising only and falling only: the crossing is DEPTH - P
+    //     samples after the seam in the triggering converter's data, and E0 reads P back.
+    frame(8'h01, 8'h04, 1); frame(8'h08, 8'h90, 1);
+    for (ti = 0; ti < 5; ti = ti + 1)
+      for (sb = 0; sb < 2; sb = sb + 1)
+        for (m = 0; m < 2; m = m + 1) begin
+          cur_p = tp_set[ti]; cur_srcb = sb;
+          frame(8'h06, sb, 1); frame(8'h07, m ? core_pkg::EDGE_FALLING : core_pkg::EDGE_RISING, 1);
+          frame2(core_pkg::OP_TPOS, 8'(cur_p >> 8), 8'(cur_p), 2);
+          #30000; pair(h); $display("P %0d, trigger on %s, %s only: handed over = %0d", cur_p, sb ? "B" : "A", m ? "falling" : "rising", h);
+          if (h) begin check_record(8'h90); check_dir(8'h90, !m); end else begin $display("  FAIL expected a held record"); errs=errs+1; end
+          tpos_readback(cur_p);
+        end
+    // (b) requests outside TPOS_MIN..TPOS_MAX clamp to the nearer end, compared at all 16 bits (1030 is not 6)
+    frame(8'h06, 8'h00, 1); frame(8'h07, core_pkg::EDGE_RISING, 1); cur_srcb = 0;
+    for (ti = 0; ti < 5; ti = ti + 1) begin
+      frame2(core_pkg::OP_TPOS, 8'(tp_req[ti] >> 8), 8'(tp_req[ti]), 2); cur_p = tp_clamped[ti];
+      #30000; pair(h); $display("op 0A %h: P %0d, handed over = %0d", tp_req[ti][15:0], cur_p, h);
+      if (h) begin check_record(8'h90); check_dir(8'h90, 1); end else begin $display("  FAIL expected a held record"); errs=errs+1; end
+      tpos_readback(cur_p);
+    end
+    // (c) op 0A is a settings write: it drops a held record; a frame that ends after hh changes nothing
+    frame2(core_pkg::OP_TPOS, 8'h00, 8'd100, 2); cur_p = 100; #30000;
+    if (dut.u_cap.st !== core_pkg::ST_HELD) begin $display("FAIL no record held before the op 0A restart test"); errs=errs+1; end
+    frame2(core_pkg::OP_TPOS, 8'h00, 8'd200, 2); cur_p = 200; #200;
+    if (dut.u_cap.st !== core_pkg::ST_PRE) begin $display("FAIL op 0A did not restart the capture (state %0d)", dut.u_cap.st); errs=errs+1; end
+    pair(h); $display("pair right after op 0A: handed over = %0d (expect 0)", h);
+    if (h) begin $display("  FAIL"); errs=errs+1; end
+    #30000; frame(core_pkg::OP_TPOS, 8'h01, 1); #200;          // opcode and hh only
+    if (dut.u_cap.st !== core_pkg::ST_HELD) begin $display("FAIL an op 0A cut after hh restarted the capture"); errs=errs+1; end
+    tpos_readback(200);
+    pair(h); if (h) begin check_record(8'h90); check_dir(8'h90, 1); end else begin $display("  FAIL expected a held record"); errs=errs+1; end
+    // (d) op 09 with P set: nothing before the whole memory is newer than the restart, then 1024 successive samples
+    frame(8'h08, 8'hFC, 1); frame2(core_pkg::OP_TPOS, 8'h00, 8'd100, 2); cur_p = 100; frame(8'h09, 8'hFF, 0); #2000;
+    pair(h); if (h) begin $display("FAIL forced record with P 100 before the memory was all new"); errs=errs+1; end
+    #9000; want_forced = 1; pair(h); $display("op 09 with P 100, read 11 us later: handed over = %0d", h);
+    if (h) check_forced; else begin $display("  FAIL expected a forced record"); errs=errs+1; end
+    want_forced = 0;
+    // (e) P stays across re-arms (a record read) and across other register writes
+    frame(8'h08, 8'h90, 1); frame2(core_pkg::OP_TPOS, 8'(1000 >> 8), 8'(1000), 2); cur_p = 1000;
+    for (n=0; n<3; n=n+1) begin
+      #30000; pair(h); $display("P 1000, re-arm %0d: handed over = %0d", n, h);
+      if (h) begin check_record(8'h90); check_dir(8'h90, 1); end else begin $display("  FAIL expected a held record"); errs=errs+1; end
+    end
+    frame(8'h08, 8'h91, 1); #30000; pair(h); $display("P 1000 after a level write: handed over = %0d", h);
+    if (h) begin check_record(8'h91); check_dir(8'h91, 1); end else begin $display("  FAIL expected a held record"); errs=errs+1; end
+    tpos_readback(1000);
+    $display("records held by op 09: %0d; requested early: %0d, held exactly 1024 samples after the restart unless a FAIL says otherwise", forced_holds, exact_holds);
     if (errs == 0) $display("ALL CHECKS PASSED"); else $display("CHECKS FAILED: %0d", errs);
     $finish;
   end

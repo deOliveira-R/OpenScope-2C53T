@@ -42,9 +42,9 @@ static inline uint8_t trig_edge_reg_code(bool falling)
 /* Where a held record's oldest sample is: reply bytes 1-2 of op 04 / op 05,
  *   byte 1 = 0000 F V s9 s8,  byte 2 = s7..s0
  * V = 1 only when the frame reads a held record; the pointer s is then that
- * record's write pointer (a trigger, if any, is at (s + T) mod n: T the
- * core's trigger index, n its record length, FPGA_CORE_TRIG_INDEX and
- * 1 << FPGA_CORE_ADDR_W; 512 and 1024 on today's core).
+ * record's write pointer (a trigger, if any, is at (s + n - P) mod n: n the
+ * core's record length, FPGA_CORE_DEPTH, and P its trigger position,
+ * dsp/acq_tpos.h).
  * F: see trig_hdr_forced. Returns 0..1023, or -1 when no record is held. */
 static inline int trig_seam_from_hdr(uint8_t b1, uint8_t b2)
 {

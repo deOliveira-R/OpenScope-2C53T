@@ -365,7 +365,8 @@ scope_placement_t g_place = { .trig_x = -1 };
 
 /* The hardware trigger point of a time-ordered record (trig_edge_anchor_of,
  * dsp/trig_edge.h): the known index when the record's geometry names its
- * trigger index, else a search near it (near the middle when it names none).
+ * trigger index, else a search near it (when it names none, near the place
+ * of its trigger position, rec_geom_search_centre).
  * The mask test uses the same function, so it aligns on the crossing the
  * glass shows. Returns the index or -1. */
 static int hw_trigger_anchor(const scope_state_t *ss, const volatile uint8_t *buf, const rec_geom_t *g,

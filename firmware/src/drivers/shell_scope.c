@@ -7,6 +7,7 @@
 
 #include "shell_parts.h"
 #include "fault.h"            /* fpga perf: the main stack's deepest use */
+#include "../dsp/acq_tpos.h"  /* fpga tpos, fpga core: the trigger position */
 
 /* `status` ends with the timebase in force (defined with the scope commands). */
 void timebase_print_status(bool after_set);
@@ -120,13 +121,14 @@ void cmd_fpga_core(const char *args)
                          fboot.core_ident[4], fboot.core_ident[5], fboot.core_ident[6], fboot.core_ident[7], fboot.core_ident[8]);
         return;
     }
-    usb_debug_printf("core: tag %02X  protocol %u  record %u samples  caps %02X:%s%s%s%s%s\r\n",
+    usb_debug_printf("core: tag %02X  protocol %u  record %u samples  caps %02X:%s%s%s%s%s%s\r\n",
                      (unsigned)id.tag, (unsigned)id.proto, 1u << id.depth_log2, (unsigned)id.caps,
                      core_ident_has(&id, FPGA_CORE_CAP_SEAM)    ? " seam"     : "",
                      core_ident_has(&id, FPGA_CORE_CAP_EDGE)    ? " edge"     : "",
                      core_ident_has(&id, FPGA_CORE_CAP_REAL50)  ? " real50"   : "",
                      core_ident_has(&id, FPGA_CORE_CAP_LOCKRST) ? " lock-rst" : "",
-                     core_ident_has(&id, FPGA_CORE_CAP_FORCE)   ? " force"    : "");
+                     core_ident_has(&id, FPGA_CORE_CAP_FORCE)   ? " force"    : "",
+                     core_ident_has(&id, FPGA_CORE_CAP_TPOS)    ? " tpos"     : "");
     if (!fpga_acq_core_ok())
         usb_debug_printf("      NOT USABLE: this firmware needs caps %02X (seam edge real50 force); nothing is acquired\r\n",
                          (unsigned)CORE_IDENT_REQUIRED_CAPS);
@@ -150,9 +152,71 @@ void cmd_fpga_core(const char *args)
                          (unsigned)fpga_acq_rate_idx_get(), (unsigned)fpga_acq_trig_src_code_get(),
                          (unsigned)fpga_acq_trig_code_get(), (unsigned)fpga_acq_edge_reg_get(),
                          (unsigned long)w.polls, (unsigned long)w.bad, (unsigned long)w.unlocked);
-    usb_debug_printf("      registers rewritten (differed from the firmware's copy twice running; fix %s): tb %lu src %lu level %lu edge %lu\r\n",
+    const fpga_tpos_info_t tp = fpga_acq_tpos_info();
+    if (!tp.has)
+        usb_debug_printf("      trigger position P %u: this core has no op 0A; the crossing at %u of %u\r\n",
+                         (unsigned)tp.in_force, (unsigned)(ACQ_TPOS_DEPTH - tp.in_force), (unsigned)ACQ_TPOS_DEPTH);
+    else if (!w.last.valid)
+        usb_debug_printf("      trigger position P: asked %u, in force %u, read back - (no status block yet)\r\n",
+                         (unsigned)tp.want, (unsigned)tp.in_force);
+    else
+        usb_debug_printf("      trigger position P: asked %u, in force %u, read back %u\r\n",
+                         (unsigned)tp.want, (unsigned)tp.in_force, (unsigned)w.last.tpos);
+    usb_debug_printf("      registers rewritten (differed from the firmware's copy twice running; fix %s): tb %lu src %lu level %lu edge %lu P %lu\r\n",
                      w.check_on ? "on" : "off", (unsigned long)w.fixed[0], (unsigned long)w.fixed[1],
-                     (unsigned long)w.fixed[2], (unsigned long)w.fixed[3]);
+                     (unsigned long)w.fixed[2], (unsigned long)w.fixed[3], (unsigned long)w.fixed[4]);
+}
+
+/* `fpga tpos` waits this long for the acquisition task to put a new P in
+ * force. CHOSEN: the task looks at least every ACQ_WAIT_SLICE_MS (20 ms) and
+ * a record pair takes about 1 ms; ten slices. Longer means the task is not
+ * reading records (roll, a mask's stop-on-fail hold, no usable core). */
+#define TPOS_SHELL_WAIT_MS   200u
+#define TPOS_SHELL_POLL_MS   10u
+
+/* `fpga tpos [<P>|auto]`: the trigger position for tests (dsp/acq_tpos.h).
+ * <P> (0..65535, as op 0A takes it) forces it, the spans of the record's
+ * users not applied; the core clamps it to TPOS_MIN..TPOS_MAX as ever.
+ * `auto` follows trig.x again. Prints what was asked, the clamped value and
+ * the P in force once the task has written it. */
+void cmd_fpga_tpos(const char *args)
+{
+    while (*args == ' ') args++;
+    if (strcmp(args, "auto") == 0) {
+        fpga_acq_tpos_force(false, 0u);
+    } else if (*args) {
+        uint32_t p = 0;
+        if (parse_int(args, &p) != 0 || p > 0xFFFFu) {
+            usb_send_str("usage: fpga tpos [<P 0..65535>|auto]\r\n");
+            return;
+        }
+        fpga_acq_tpos_force(true, (uint16_t)p);
+    }
+    /* Two of the task's looks after the request: by the second, the first (which began after the request
+     * and saw it) has written P. */
+    const uint32_t looks0 = fpga_acq_tpos_info().looks;
+    fpga_tpos_info_t tp = fpga_acq_tpos_info();
+    for (uint32_t t = 0; tp.has && (tp.looks - looks0 < 2u || tp.in_force != tp.want) && t < TPOS_SHELL_WAIT_MS;
+         t += TPOS_SHELL_POLL_MS) {
+        vTaskDelay(pdMS_TO_TICKS(TPOS_SHELL_POLL_MS));
+        tp = fpga_acq_tpos_info();
+    }
+    if (!tp.has) {
+        usb_debug_printf("tpos: this core has no op 0A (CAP_TPOS): P stays %u, the crossing at %u of %u\r\n",
+                         (unsigned)tp.in_force, (unsigned)(ACQ_TPOS_DEPTH - tp.in_force), (unsigned)ACQ_TPOS_DEPTH);
+        return;
+    }
+    if (tp.forced)
+        usb_debug_printf("tpos: forced; asked %u, clamped %u, in force %u%s\r\n", (unsigned)tp.asked,
+                         (unsigned)tp.want, (unsigned)tp.in_force,
+                         tp.in_force == tp.want ? "" : " (not yet: the task is not reading records)");
+    else
+        usb_debug_printf("tpos: auto; trig.x %d at rest, users need %u before and %u from the crossing; "
+                         "asked %u, in force %u%s\r\n", (int)tp.col, (unsigned)tp.need_before,
+                         (unsigned)tp.need_after, (unsigned)tp.want, (unsigned)tp.in_force,
+                         tp.in_force == tp.want ? "" : " (not yet)");
+    usb_debug_printf("      a triggered record has its crossing at %u of %u; op 0A frames sent since boot: %lu\r\n",
+                     (unsigned)(ACQ_TPOS_DEPTH - tp.in_force), (unsigned)ACQ_TPOS_DEPTH, (unsigned long)tp.writes);
 }
 
 /* v x 100 rounded to the nearest integer. The shell's printf has no floats,

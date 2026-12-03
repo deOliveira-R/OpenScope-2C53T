@@ -44,6 +44,14 @@
 #define MASK_PF_HMAX   16u
 #define MASK_PF_ENV    (MASK_PF_SPAN + 2u * MASK_PF_HMAX)
 
+/* How far before the record's trigger index the anchor may be: one sample
+ * (trig_edge_anchor_known answers trig - 1 in the 250 MS/s merged record). */
+#define MASK_PF_ANCHOR_EARLY  1u
+/* The most mask_pf_need() can ask for on either side (pre anywhere in
+ * 0..MASK_PF_SPAN). */
+#define MASK_PF_NEED_MAX_BEFORE  (MASK_PF_SPAN + MASK_PF_HMAX + MASK_PF_ANCHOR_EARLY)
+#define MASK_PF_NEED_MAX_AFTER   (MASK_PF_SPAN + MASK_PF_HMAX)
+
 /* The envelope lives in a CALLER-PROVIDED buffer of this many bytes (lo and
  * hi per channel). The firmware's static RAM is full in the coldtrace image,
  * so scope_mask.c takes it from the heap on the first teach; the bounds are
@@ -204,6 +212,14 @@ mask_pf_result_t mask_pf_frame(mask_pf_t *m, const mask_pf_frame_t *f);
  * frame). `crossing` is the comparator level in record units. */
 void mask_pf_frame_locate(mask_pf_frame_t *f, const volatile uint8_t *src, const rec_geom_t *g,
                           rec_code_t crossing, int rising);
+
+/* The samples a mask needs on either side of the record's trigger index so
+ * that no record is refused for its span (MASK_PF_R_SPAN): *before below it,
+ * *after from it on (the trigger position P, dsp/acq_tpos.h). The span with
+ * the teaching margin either side, from the mask's own pre (it stays what it
+ * was taught with when trig.x moves), and MASK_PF_ANCHOR_EARLY. 0 and 0
+ * without a mask (NULL or EMPTY). */
+void mask_pf_need(const mask_pf_t *m, uint16_t *before, uint16_t *after);
 
 /* Which MASK_PF_C_* fields differ between two condition sets. */
 uint8_t mask_pf_cond_diff(const mask_pf_cond_t *a, const mask_pf_cond_t *b);

@@ -131,10 +131,11 @@ module lockstep;
       else if (kind < 63) begin val = $urandom(seed); if (($urandom(seed) % 2) == 0) val[3:2] = 0; frame(8'h07, val, 1, per, -1); end
       else if (kind < 73) frame(8'h08, (($urandom(seed) % 3) == 0) ? $urandom(seed) : 8'h60 + ($urandom(seed) % 64), 1, per, -1);
       else if (kind < 78) frame(8'h03, 8'hFF, 4, per, -1);
-      else if (kind < 84) frame(8'hE0, 8'hFF, 15 + ($urandom(seed) % 4), per, -1);
+      // E0 up to byte 15 only: bytes 16-17 read back the trigger position (new since D4, where byte 15 repeated)
+      else if (kind < 84) frame(8'hE0, 8'hFF, core_pkg::DBG_I_NLOST, per, -1);
       else if (kind < 88) begin val = $urandom(seed); val[2:0] = val[2:0] % 5; val[6:4] = val[6:4] % 5; frame(8'hE1, val, 1, per, -1); end
       else if (kind < 92) frame(8'h02, $urandom(seed), 1, per, -1);
-      else if (kind < 96) begin op = $urandom(seed); if (op == 8'hE2 || op == 8'h09) op = 8'hE3; frame(op, $urandom(seed), $urandom(seed) % 8, per, -1); end   // any opcode but E2 and 09 (new since D4)
+      else if (kind < 96) begin op = $urandom(seed); if (op == 8'hE2 || op == 8'h09 || op == 8'h0A) op = 8'hE3; frame(op, $urandom(seed), $urandom(seed) % 8, per, -1); end   // any opcode but E2, 09 and 0A (new since D4)
       else begin                                                           // a frame cut short at any bit
         r = $urandom(seed) % 6; op = (r == 0) ? 8'h04 : (r == 1) ? 8'h05 : (r == 2) ? 8'h01 : (r == 3) ? 8'h08 : (r == 4) ? 8'h07 : 8'hE0;
         frame(op, $urandom(seed), 6, per, $urandom(seed) % 40);

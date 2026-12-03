@@ -13,12 +13,13 @@
  *
  * The merged record keeps the n samples of the record it came from: the merge
  * takes A[lo..lo + n/2) and B[lo..lo + n/2), half of each converter's record,
- * the window [T - n/4, T + n/4) about the record's trigger index T (its
- * middle when it has none), clamped inside the record with room for the skew
+ * the window [T - n/4, T + n/4) about the record's trigger index T (where
+ * rec_geom_search_centre looks when it has none), clamped inside the record with room for the skew
  * FIR (interleave_window_lo). The crossing at A[T] lands at merged index
  * 2 * (T - lo), which the merge writes into the record's geometry
- * (dsp/rec_geom.h). On today's core T = 512 of 1024: the window is 256..767
- * and the crossing stays at 512. The cost is the time span: 4.1 us at
+ * (dsp/rec_geom.h), and so does the place of its trigger position (a
+ * forced record's window is centred there). With the crossing in the middle
+ * (T = 512 of 1024) the window is 256..767 and the crossing stays at 512. The cost is the time span: 4.1 us at
  * 250 MS/s instead of 8.2 us.
  *
  * CONVERTER B CORRECTION (parity ilplus), applied to B before the merge, in
@@ -82,6 +83,17 @@
  * taps span 8 merged samples each way, 4 of each converter. */
 #define IL_SKEW_REACH         ((IL_SKEW_TAPS_N - 1u) / 4u)
 #define IL_SKEW_PPM_MAX   150000      /* |tau - 0.5| <= 0.15 period: the Farrow fit range */
+/* The samples the merge needs on either side of the crossing (acq_tpos_need_t,
+ * dsp/acq_tpos.h). The window's start is clamped to IL_SKEW_REACH..n/2 -
+ * IL_SKEW_REACH, so a crossing closer than that to either end of the record
+ * falls outside it (the merged record names none); and the merged record has
+ * 2 (T - lo) samples before its crossing, lo = IL_SKEW_REACH there, which is
+ * at least the converter record's T once T >= 2 IL_SKEW_REACH (the same holds
+ * after it). So with this many on each side the merged record has at least
+ * min(the converter record's count, n/2) samples on each side of its
+ * crossing: a span of up to n/2 samples that another user asks for holds in
+ * either record. */
+#define IL_TPOS_NEED          (2u * IL_SKEW_REACH)
 
 typedef struct {
     float gain;     /* B / A slope; 1.0 = no correction (used without knots) */
@@ -124,7 +136,7 @@ uint8_t interleave_correct_b(uint8_t b, const interleave_corr_t *c);
 /* The first converter sample the merge of a record with geometry g takes:
  * the n/2-sample window centred on the trigger index (rec_geom_search_centre),
  * clamped to [IL_SKEW_REACH, n/2 - IL_SKEW_REACH]. n/4 for a record with the
- * crossing in the middle or none: 256 of 1024. */
+ * crossing in the middle, or with no place for one: 256 of 1024. */
 uint16_t interleave_window_lo(const rec_geom_t *g);
 
 /* Merge in place: `a` holds converter A's g->n samples on entry and the
@@ -132,7 +144,8 @@ uint16_t interleave_window_lo(const rec_geom_t *g);
  * b[lo..lo + n/2) is rewritten in place with corrected B (the rest of `b`
  * keeps its raw values); without one (`c` NULL or identity) `b` is only
  * read. g->trig becomes the merged record's trigger index, 2 * (T - lo), or
- * REC_TRIG_NONE when the record had none or it fell outside the window. */
+ * REC_TRIG_NONE when the record had none or it fell outside the window;
+ * g->tpos follows the place it names the same way (0 when it falls outside). */
 void interleave_merge(uint8_t *a, uint8_t *b, rec_geom_t *g, const interleave_corr_t *c);
 
 #endif

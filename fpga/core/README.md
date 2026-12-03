@@ -4,7 +4,8 @@ The FPGA design OpenScope loads into the scope's GW1N-UV2 (QN48). Written from s
 with the open tools (Yosys, nextpnr-himbaechel, Apicula) and with the vendor's, and answers the SPI commands the
 firmware already used, so one firmware image drives either design.
 
-`firmware/src/drivers/fpga_bitstream_core.h` is the build of this folder (tag `D6`), built into the firmware.
+`firmware/src/drivers/fpga_bitstream_core.h` is the build of this folder (tag `D7`: D6 and the trigger position), built
+into the firmware; on unit #2 the crossing lands at 1024 - P for P = 2..1023 on both converters and both edges.
 `firmware/src/drivers/fpga_core_regs.h` is generated from `rtl/core_pkg.sv` (opcodes, bit fields, reply byte
 positions, record geometry, the timebase divider table); the firmware names every protocol number through it and
 `make test-core-regs-header` fails when the two disagree.
@@ -14,12 +15,15 @@ positions, record geometry, the timebase divider table); the firmware names ever
 - Clocks the two 8-bit converters at 125 MHz in antiphase (250 MS/s when the firmware merges them), or both at a
   real 50 MHz for the 50 MS/s timebase, and divides down to 500 S/s for the slow ones.
 - Keeps writing both converters into one 1024-word ring. A trigger (level crossing on the chosen converter:
-  either direction, rising only or falling only, with hysteresis) stops it 512 samples later, so the crossing
-  sits in the middle of the record.
+  either direction, rising only or falling only, with hysteresis) stops it once P samples have been stored from the
+  crossing on, the crossing included: the record holds 1024 - P samples before the crossing and P from it. P, the
+  trigger position, is set by op 0A (2..1023; a request outside is clamped to the nearer end, never wrapped) and is
+  512 until then, which puts the crossing in the middle of the record as in every core before D7. Op E0 reads P back.
 - Hands the record over on ops 04 and 05 with a header that says where the oldest sample is (the seam), so the
   firmware does not have to search for it. Re-arms by itself after the pair has been read.
 - Holds a record without a trigger when asked (op 09), for Auto mode on a signal that never crosses the level:
-  1024 successive samples of both converters, in order, marked "forced" in the header. Before D6 the firmware
+  1024 successive samples of both converters, in order, marked "forced" in the header, held as soon as all 1024 are
+  newer than the last restart (whatever P is). Before D6 the firmware
   read the memory while it was being written, which is neither.
 - Pin 38 (PC0 on the MCU) pulses low when a held record starts going out.
 - Captures nothing until the PLL has locked, and counts the times lock was lost.
@@ -77,16 +81,19 @@ that is in the firmware was made with:
 | nextpnr | `deOliveira-R/nextpnr`, branch `gw1n2-alusel`, commit `52c8e5fb` (`--vopt ff_sel`: a flip-flop may take its D over the slice's SEL wire; the flip-flop on an ALU's sum is placed beside that ALU) |
 | Apicula | `deOliveira-R/apicula`, branch `gw1n2-dff6`, commit `2bd7915` (packs the SEL input, `REGn_SD`) |
 
-With those and seed 5, `build/top.fs` has sha256 `26d9c3001a4cea704ffcd90550826114ed43a3e38c8b0c0b2efdde8faa7970ee`
-(693 LUT4; clk 153.6 MHz, SCLK 76.9 MHz after routing; the vendor tool gives 135.1 and 75.1). Synthesis maps LUTs with
-`abc9 -W 1000 -dff` instead of `synth_gowin`'s `-W 500` (see `build.sh`). nextpnr's result depends strongly on the
-seed (clk 127..153 MHz over sixteen seeds, all of them above 125 / 62.5), which is why it is pinned; a build that misses
-125 / 62.5 MHz fails. `build.sh` also refuses a clock constraint that matches no net (nextpnr only warns).
+With those and seed 15, `build/top.fs` (D7) has sha256 `14e805b94a517c3d71cd656002b3ee6d6acae53e3b5ec577f5813bb96727cf98`
+(597,948 bytes; 685 LUT4, 244 ALU, 418 DFF, 1 BSRAM; clk 156.7 MHz, SCLK 75.1 MHz after routing). Synthesis maps LUTs
+with `abc9 -maxlut 4 -W 1000 -dff` instead of `synth_gowin`'s `-maxlut 8 -W 500` (see `build.sh`: with LUTs of up to 8
+inputs D7 took 1029 LUT4 and missed the clocks on 9 seeds of 16). nextpnr's result depends strongly on the seed (clk
+131.9..158.8 MHz, SCLK 72.2..78.3 MHz over sixteen seeds, all of them above 125 / 62.5), which is why it is pinned; a
+build that misses 125 / 62.5 MHz fails. `build.sh` also refuses a clock constraint that matches no net (nextpnr only
+warns). The D6 in the firmware was seed 5 with `-maxlut 8`: sha256 `26d9c3001a4cea704ffcd90550826114ed43a3e38c8b0c0b2efdde8faa7970ee`
+(693 LUT4; clk 153.6, SCLK 76.9 MHz; the vendor tool gives 135.1 and 75.1).
 
 To put a build into the firmware:
 
     python3 scripts/fs2header.py --symbol fpga_bitstream_core --size-macro FPGA_BITSTREAM_CORE_SIZE \
-        --name capcore_d6 --guard FPGA_BITSTREAM_CORE_H fpga/core/build/top.fs \
+        --name capcore_d7 --guard FPGA_BITSTREAM_CORE_H fpga/core/build/top.fs \
         firmware/src/drivers/fpga_bitstream_core.h
 
 or, for development, store it in the unit's FPGA core store without reflashing and have it load at power-on:
@@ -110,7 +117,11 @@ What Yosys 0.71 (`read_verilog -sv`, no plugin), Icarus Verilog 13 and Gowin 1.9
 - MISO changes on the rising SCLK edge (SPI mode 3) and the reply's first byte is `80`.
 - Bit 7 of byte 1 of every reply is 0: that bit leaves before the opcode has been taken in.
 - Ops `E0`..`EF` exist only in this core (`E0` status, `E1` bench tuning, `E2` identity). Do not send them to the
-  factory design. Op `09` (hold a record without a trigger) is sent only to a core whose identity has `CAP_FORCE`.
+  factory design. Op `09` (hold a record without a trigger) is sent only to a core whose identity has `CAP_FORCE`,
+  op `0A` (trigger position) only to one with `CAP_TPOS`. E0 bytes 16-17 (P) exist from D7 on; before, byte 15
+  repeated to the end of the frame.
+- The firmware keeps P as the core clamps it (`TPOS_MIN`..`TPOS_MAX`): E0 reads back the clamped value, so a copy
+  of an unclamped request would never match it.
 - A change of behaviour gets a new `TAG`, a change a firmware could misread a new `PROTO_VER`.
 - Every protocol number is named in `rtl/core_pkg.sv` and the source uses the names. Three reply bytes in `cmd.sv`
   are bit concatenations instead (state byte, first seam byte, edge read-back): built from the masks they
@@ -119,6 +130,15 @@ What Yosys 0.71 (`read_verilog -sv`, no plugin), Icarus Verilog 13 and Gowin 1.9
 
 ## Verification
 
+- **D7 (trigger position), in simulation:** `tb/lockstep_runs_d7.log`. Against D4 on the source, seeds 1-3 (12 million
+  comparisons), and on the Yosys netlist of this build's mapping (`-maxlut 4`, TAG D4, Yosys's Gowin cell models: the
+  vendor's were not at hand), seed 1 and seed 4 with op 09 (47 forced records read): no mismatch, the netlist equal to
+  the source. Op 0A is left out of that traffic (D4 does not know it), and E0 is read to byte 15 only (bytes 16-17 are
+  new). Directed testbench, added for D7: P read back before any op 0A; P = 2, 100, 512, 1000, 1023 with the trigger on
+  either converter, rising only and falling only (the crossing at seam + 1024 - P in the triggering converter's data);
+  requests 0, 1, 1024, 1030, FFFF clamped to 2, 2, 1023, 1023, 1023 (read back and in the record); op 0A drops a held
+  record, a frame cut after hh changes nothing; op 09 with P = 100; P kept over three re-arms and a level write; every
+  record held by op 09 that was asked for early comes exactly 1024 samples after its restart (the same check passes on D6).
 - **Against D4, in simulation:** `tb/lockstep_runs_d6.log` (D5: `tb/lockstep_runs_d5.log`): six seeds on the source (26 million comparisons)
   and three on the Yosys netlist (13 million), no mismatch. Three more netlist runs with op 09 in the traffic (141
   forced records read): the netlist equals the source; D4 does not know the op and is not compared there. D4 is brought to this core's state once, after the PLL has

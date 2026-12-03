@@ -6,11 +6,12 @@
  * window, exactly as it publishes the record's other flags. Every consumer
  * (the display's anchor and window, the mask test, the stream, the
  * interleave merge) reads the record's length and its trigger index here,
- * so none of them assumes "1024 samples, crossing at 512". Today's core (D6)
- * always gives n = 1024 and, on a triggered record, the crossing at 512
- * (dsp/acq_timing.h: ACQ_REC_SAMPLES, ACQ_REC_TRIG_INDEX). Item 1 moves the
- * crossing (s1: n - P, op 0A) and adds peak records (s3); both only change
- * what is published here.
+ * so none of them assumes "1024 samples, crossing at 512". The core gives
+ * n = 1024 (dsp/acq_timing.h, ACQ_REC_SAMPLES) and holds a record P samples
+ * after its crossing (the trigger position, dsp/acq_tpos.h): in time order
+ * the crossing is at n - P (rec_geom_held, the one place that says so; 512
+ * while P is the core's reset value, and always on a core without op 0A).
+ * Item 1 step s3 adds peak records, which only change what is published here.
  *
  * Pure, no RTOS or hardware: host tested through its consumers
  * (tests/test_trig_edge.c, test_interleave.c, test_mask_pf.c, test_stream.c).
@@ -38,6 +39,11 @@ typedef struct {
     uint16_t trig;       /* index of the trigger crossing, REC_TRIG_NONE when there is none: a
                           * forced record (Auto's picture without a trigger), a record left in
                           * ring order (`fpga unrotate off`), or nothing published yet */
+    uint16_t tpos;       /* the trigger position P the record was laid out with: n - tpos samples
+                          * before the place of the crossing, whether a crossing is there or not
+                          * (a forced record has none). 0 = no such place: a record left in ring
+                          * order, or nothing published yet (0 is never a P: the core's least is
+                          * FPGA_CORE_TPOS_MIN) */
     uint8_t  acq;        /* rec_acq_t */
     uint8_t  rate_idx;   /* the reg 0x01 code it was captured at; REC_RATE_NONE before the first */
 } rec_geom_t;
@@ -48,24 +54,31 @@ static inline bool rec_geom_has_trig(const rec_geom_t *g)
     return g->trig < g->n;
 }
 
-/* Where to look for a crossing in the record: at its trigger index, or, when
- * it names none, its middle (a forced record holds no crossing to look for;
- * on today's core the middle is where a triggered one would have it). */
+/* Where to look for a crossing in the record: at its trigger index; when it
+ * names none, where its trigger position would have put one (a forced record
+ * holds no crossing, but its samples are laid out like a triggered one's at
+ * the same P, so the screen shows the same, newest, part of it); else its
+ * middle (a record in ring order, or one with no trigger position). */
 static inline uint16_t rec_geom_search_centre(const rec_geom_t *g)
 {
-    return rec_geom_has_trig(g) ? g->trig : (uint16_t)(g->n / 2u);
+    if (rec_geom_has_trig(g)) return g->trig;
+    if (g->tpos != 0u && g->tpos <= g->n) return (uint16_t)(g->n - g->tpos);
+    return (uint16_t)(g->n / 2u);
 }
 
 /* The geometry of a held record as the acquisition task stages it: n
- * samples; the crossing at trig_index (counted from the record's start once
- * it is in time order) when it was put in time order and a trigger, not a
- * request (op 09, forced), held it. */
-static inline rec_geom_t rec_geom_held(uint16_t n, uint16_t trig_index, bool time_ordered, bool forced,
+ * samples, captured with trigger position tpos (P), so the crossing is at
+ * n - tpos counted from the record's start once it is in time order; it is
+ * named when the record was put in time order and a trigger, not a request
+ * (op 09, forced), held it. */
+static inline rec_geom_t rec_geom_held(uint16_t n, uint16_t tpos, bool time_ordered, bool forced,
                                        uint8_t rate_idx)
 {
+    const uint16_t place = (uint16_t)(n - tpos);
     const rec_geom_t g = {
         .n = n,
-        .trig = (time_ordered && !forced) ? trig_index : (uint16_t)REC_TRIG_NONE,
+        .trig = (time_ordered && !forced) ? place : (uint16_t)REC_TRIG_NONE,
+        .tpos = time_ordered ? tpos : 0u,
         .acq = (uint8_t)REC_ACQ_NORMAL,
         .rate_idx = rate_idx,
     };

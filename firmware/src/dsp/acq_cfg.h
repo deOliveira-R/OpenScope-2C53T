@@ -3,7 +3,7 @@
  *
  * A record is only as good as the front end it was captured with. Every
  * change of channel routing, range, coupling, position, probe, timebase,
- * trigger, interleave or roll makes the records in flight describe the OLD
+ * trigger (its position included), interleave or roll makes the records in flight describe the OLD
  * configuration, and the first ones after it can be a mixture: the FPGA may
  * hand over a record it held from before the change, the rolling buffer keeps
  * the pre-trigger samples from before it, and relays and the offset DAC take
@@ -47,6 +47,7 @@ typedef struct {
     int16_t  trig_level;            /* UI level -100..100 */
     uint8_t  il;                    /* single-channel interleave active */
     uint8_t  roll;
+    uint16_t tpos;                  /* trigger position P in force, as the core clamps it (dsp/acq_tpos.h) */
 } acq_cfg_t;
 
 typedef struct {

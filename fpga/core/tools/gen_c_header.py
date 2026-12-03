@@ -7,7 +7,7 @@
 The package is the one place where the SPI protocol's numbers live; the firmware includes the result and
 never spells an opcode itself.
 """
-import re, sys, pathlib
+import ast, operator, re, sys, pathlib
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 TB_TABLE = []
@@ -20,18 +20,34 @@ def sv_number(tok):
         return int(tok)
     return None
 
+# the operators the package's constant expressions use; SystemVerilog's integer "/" is Python's "//"
+OPERATORS = {ast.BitOr: operator.or_, ast.BitAnd: operator.and_, ast.LShift: operator.lshift,
+             ast.RShift: operator.rshift, ast.Add: operator.add, ast.Sub: operator.sub,
+             ast.Mult: operator.mul, ast.FloorDiv: operator.floordiv}
+
 def evaluate(expr, known):
-    """Numbers, known names, and | between them: all the package uses."""
-    total = 0
-    for part in expr.split("|"):
-        part = part.strip()
-        v = sv_number(part)
-        if v is None:
-            if part not in known:
-                raise SystemExit(f"gen_c_header: cannot evaluate '{expr}'")
-            v = known[part]
-        total |= v
-    return total
+    """Numbers, known names, parentheses and the OPERATORS between them: all the package uses."""
+    def fail():
+        raise SystemExit(f"gen_c_header: cannot evaluate '{expr}'")
+    def num(m):
+        v = sv_number(m.group(0))
+        return str(v) if v is not None else fail()
+    py = re.sub(r"(\d+)?'[hdb][0-9a-fA-F_]+", num, expr).replace("/", "//")
+    def ev(node):
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, int):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in known:
+            return known[node.id]
+        if isinstance(node, ast.BinOp) and type(node.op) in OPERATORS:
+            return OPERATORS[type(node.op)](ev(node.left), ev(node.right))
+        fail()
+    try:
+        tree = ast.parse(py.strip(), mode="eval")
+    except SyntaxError:
+        fail()
+    return ev(tree)
 
 def parse():
     pkg = (HERE / "rtl/core_pkg.sv").read_text()
