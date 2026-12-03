@@ -80,10 +80,16 @@ static volatile bool acq_stage_ordered = false;
 
 static volatile bool acq_pub_ordered = false;
 
-/* ...and is a triggered record: its trigger crossing is at index 512. */
-static volatile bool acq_stage_ordered_core = false;
+/* The staged / published record's geometry (dsp/rec_geom.h): its length, its
+ * trigger index (none unless it is time-ordered and a trigger held it) and
+ * the reg 0x01 code it was captured at. Before the first record: the core's
+ * length, no trigger, no rate (fpga_acq_record_rate_idx then answers with
+ * the code in force). */
+static rec_geom_t acq_stage_geom = { .n = ACQ_REC_SAMPLES, .trig = REC_TRIG_NONE,
+                                     .acq = REC_ACQ_NORMAL, .rate_idx = REC_RATE_NONE };
 
-static volatile bool acq_pub_ordered_core = false;
+static rec_geom_t acq_pub_geom = { .n = ACQ_REC_SAMPLES, .trig = REC_TRIG_NONE,
+                                   .acq = REC_ACQ_NORMAL, .rate_idx = REC_RATE_NONE };
 
 
 /* Single-channel 250 MS/s (dsp/interleave.h): the staged / published CH1
@@ -93,11 +99,10 @@ static volatile bool acq_stage_il = false;
 
 static volatile bool acq_pub_il = false;
 
-/* The reg 0x01 code the published record was captured at (0xFF: none yet).
- * acq_rate_idx follows the timebase keys even when stopped; the paused zoom
- * view and the measurements must use the held record's own rate. */
-static volatile uint8_t acq_pub_idx = 0xFF;
-
+/* The reg 0x01 code in force. The published record's own code is in its
+ * geometry (acq_pub_geom.rate_idx): acq_rate_idx follows the timebase keys
+ * even when stopped; the paused zoom view and the measurements must use the
+ * held record's own rate. */
 static volatile uint8_t acq_rate_idx;       /* defined (initialised) below */
 
 /* What the published record is (trig_acq_t, trig_policy.h): triggered, or
@@ -140,13 +145,12 @@ static void fpga_acq_frames_commit(void)
         return;   /* in-place fallback: nothing to copy */
     acq_frame_gen++;                                   /* odd: committing */
     const uint32_t c0 = DWT->CYCCNT;
-    memcpy((void *)acq_ch1_buf, acq_stage_ch1, FPGA_ADC_BUF_SIZE);
-    memcpy((void *)acq_ch2_buf, acq_stage_ch2, FPGA_ADC_BUF_SIZE);
+    memcpy((void *)acq_ch1_buf, acq_stage_ch1, acq_stage_geom.n);
+    memcpy((void *)acq_ch2_buf, acq_stage_ch2, acq_stage_geom.n);
     fpga_acq_probe_note(&acq_probes.commit, DWT->CYCCNT - c0);
     acq_pub_ordered = acq_stage_ordered;
-    acq_pub_ordered_core = acq_stage_ordered_core;
+    acq_pub_geom = acq_stage_geom;
     acq_pub_il = acq_stage_il;
-    acq_pub_idx = acq_rate_idx;
     acq_pub_kind = acq_stage_kind;
     acq_pub_cfg = acq_stage_cfg;
     acq_frame_gen++;                                   /* even: stable */
@@ -217,10 +221,19 @@ static volatile uint32_t acq_reg_writes_refused = 0;
 uint32_t fpga_acq_reg_writes_refused(void) { return acq_reg_writes_refused; }
 
 /* The firmware's own constants against the capture core's package (drivers/fpga_core_regs.h, generated):
- * a core with another record length, trigger position or timebase list does not build into this firmware. */
-_Static_assert(TRIG_EDGE_REC_N == (1u << FPGA_CORE_ADDR_W), "record length differs from the core's");
+ * a core whose record does not fit the buffers, or whose crossing is not the first sample after its
+ * pre-trigger part, or with another timebase list, does not build into this firmware. The record's
+ * length and trigger index come from the package's (ACQ_REC_SAMPLES, ACQ_REC_TRIG_INDEX, dsp/acq_timing.h)
+ * and reach every consumer through the record's geometry (dsp/rec_geom.h). */
+_Static_assert(ACQ_REC_SAMPLES == FPGA_ADC_BUF_SIZE, "the record buffers' users that still take their capacity "
+               "as the record's length (FPGA_ADC_BUF_SIZE) need the core's record to fill them");
 
-_Static_assert(TRIG_EDGE_TRIG_POS == FPGA_CORE_TRIG_INDEX, "trigger position differs from the core's");
+_Static_assert(INTERLEAVE_N == ACQ_REC_SAMPLES, "the skew estimate's record (INTERLEAVE_N) is not the core's");
+
+_Static_assert(ACQ_REC_SAMPLES < REC_TRIG_NONE, "a record's indices fit the geometry's 16 bits, with none apart");
+
+_Static_assert(ACQ_REC_TRIG_INDEX == FPGA_CORE_PRE_LAST + 1u && ACQ_REC_TRIG_INDEX < ACQ_REC_SAMPLES,
+               "the trigger index is not the core's first sample after its pre-trigger part");
 
 _Static_assert(SCOPE_TIMEBASE_CODE_COUNT == FPGA_CORE_TB_CODES, "timebase code count differs from the core's");
 
@@ -240,7 +253,8 @@ static interleave_corr_t acq_il_corr = { .gain = 1.0f, .offset = 0.0f };
 
 /* Self-calibration collector for `fpga interleave cal`. While `on`, every
  * pair the task reads (op 04 = converter A, op 05 = B, record units) adds
- * the means of its centre 512 samples, the window the merge uses. DC only:
+ * the means of its centre half, the window the merge uses for a record with
+ * its crossing in the middle (interleave_window_lo). DC only:
  * a flat input needs no common moment, so reads that found no held record
  * count too. The shell side owns the DAC and the timing. */
 static struct {
@@ -304,7 +318,7 @@ bool fpga_acq_unrotate_get(void)              { return acq_unrotate; }
 
 bool fpga_acq_record_time_ordered(void)       { return acq_pub_ordered; }
 
-bool fpga_acq_record_core_ordered(void)       { return acq_pub_ordered_core; }
+const rec_geom_t *fpga_acq_record_geom(void)  { return &acq_pub_geom; }   /* read it inside the generation check */
 
 bool fpga_acq_design_ours(void)               { return acq_design_ours; }
 
@@ -330,12 +344,14 @@ uint32_t fpga_acq_seam_count(unsigned i)      { return i < 2u ? acq_seam_n[i] : 
 
 /* Put a held record into time order. The core's ring is read out from
  * address 0, so the oldest sample sits at the seam s (the write pointer when
- * the record was held) and a trigger crossing 512 samples after it. The core
- * reports s in the reply header of the two reads. Both channels share it and
- * are rotated left by s: index 0 becomes the oldest sample and the trigger
- * lands at index 512. Reads with no held record are left alone.
+ * the record was held) and a trigger crossing ACQ_REC_TRIG_INDEX samples
+ * after it (mod the record's length). The core reports s in the reply header
+ * of the two reads. Both channels share it and are rotated left by s: index 0
+ * becomes the oldest sample and the trigger lands at ACQ_REC_TRIG_INDEX, the
+ * index the record's geometry then carries. Reads with no held record are
+ * left alone.
  *
- * Returns the seam (0..1023), or -1 when there is none. With unrotation off
+ * Returns the seam (0..n-1), or -1 when there is none. With unrotation off
  * (`fpga unrotate off`) the seam is returned but not applied. */
 static int32_t fpga_acq_unrotate_staging(bool triggered)
 {
@@ -358,7 +374,7 @@ static int32_t fpga_acq_unrotate_staging(bool triggered)
     /* In place: index 0 becomes the old index k. */
     const uint32_t c0 = DWT->CYCCNT;
     for (int c = 0; c < 2; c++)
-        trig_edge_rotate_left(bufs[c], FPGA_ADC_BUF_SIZE, k);
+        trig_edge_rotate_left(bufs[c], ACQ_REC_SAMPLES, k);
     fpga_acq_probe_note(&acq_probes.unrotate, DWT->CYCCNT - c0);
     return (int32_t)k;
 }
@@ -474,16 +490,27 @@ bool fpga_ilcal_collect(uint8_t records, uint32_t timeout_ms, il_cal_point_t *ou
  * is a signal, not glitches: the spread is then reported as 255 (not flat). */
 #define ILCAL_GLITCH      24
 
-#define ILCAL_GLITCH_MAX  77u   /* of 512: 15 %. A real signal leaves far more
-                                 * than 15 % outside +-24 codes of its mean. */
+/* The window: the merge's for a record with no trigger index (its centre
+ * half, 256..767 of 1024). The raw reads are measured before they are put in
+ * time order, and at DC any half would do. */
+static const rec_geom_t ilcal_geom = { .n = ACQ_REC_SAMPLES, .trig = REC_TRIG_NONE };
+
+#define ILCAL_N           (ACQ_REC_SAMPLES / 2u)
+
+/* 15 % of the window, rounded: 77 of 512. A real signal leaves far more than
+ * 15 % outside +-24 codes of its mean. */
+#define ILCAL_GLITCH_MAX_PCT  15u
+#define ILCAL_GLITCH_MAX      ((ILCAL_N * ILCAL_GLITCH_MAX_PCT + 50u) / 100u)
+
 static void ilcal_window(const volatile uint8_t *w, float *mean, uint8_t *spread, bool *clip)
 {
+    const unsigned lo = interleave_window_lo(&ilcal_geom), hi = lo + ILCAL_N;
     uint32_t s = 0;
-    for (unsigned i = INTERLEAVE_WIN_LO; i < INTERLEAVE_WIN_LO + 512u; i++) s += w[i];
-    const int m = (int)((s + 256u) / 512u);
+    for (unsigned i = lo; i < hi; i++) s += w[i];
+    const int m = (int)((s + ILCAL_N / 2u) / ILCAL_N);
     uint32_t s2 = 0, n = 0;
     uint8_t mn = 255, mx = 0;
-    for (unsigned i = INTERLEAVE_WIN_LO; i < INTERLEAVE_WIN_LO + 512u; i++) {
+    for (unsigned i = lo; i < hi; i++) {
         const uint8_t x = w[i];
         const int d = (int)x - m;
         if (d > ILCAL_GLITCH || d < -ILCAL_GLITCH) continue;
@@ -495,7 +522,7 @@ static void ilcal_window(const volatile uint8_t *w, float *mean, uint8_t *spread
      * (-28) clamped, so raw 255 reads 227 and anything at raw <= 28 reads 0. */
     const uint8_t rail_hi = (uint8_t)(255 + (int)FPGA_ADC_OFFSET);
     *mean   = n ? (float)s2 / (float)n : (float)m;
-    *spread = (512u - n > ILCAL_GLITCH_MAX || n == 0) ? 255u : (uint8_t)(mx - mn);
+    *spread = (ILCAL_N - n > ILCAL_GLITCH_MAX || n == 0) ? 255u : (uint8_t)(mx - mn);
     *clip   = (n == 0) || mn == 0 || mx >= rail_hi;
 }
 
@@ -576,7 +603,8 @@ float fpga_record_sample_rate(void)
  * the first record). */
 uint8_t fpga_acq_record_rate_idx(void)
 {
-    return (acq_pub_idx == 0xFFu) ? acq_rate_idx : acq_pub_idx;
+    const uint8_t r = acq_pub_geom.rate_idx;
+    return (r == REC_RATE_NONE) ? acq_rate_idx : r;
 }
 
 
@@ -764,7 +792,8 @@ void EXINT0_IRQHandler(void)
  * One CS-low frame per converter, 1027 bytes (the core's cmd.sv): while the
  * opcode goes out (0x04 = converter A, 0x05 = B) the core sends reply byte 0,
  * 0x80 on every reply (FPGA_CORE_REPLY_FIRST); bytes 1-2 are the seam header,
- * kept in acq.acq_hdr_ch1/ch2; then 1024 samples from memory address 0.
+ * kept in acq.acq_hdr_ch1/ch2; then the record's ACQ_REC_SAMPLES samples
+ * from memory address 0.
  * Each sample is stored as raw + FPGA_ADC_OFFSET, clamped to 0..255.
  * Keep the frame whole: a 2-byte frame starting 0x05 would match the Gowin
  * configuration port's ERASE_SRAM command. */
@@ -780,7 +809,7 @@ static void fpga_acq_read_channel(uint8_t opcode, volatile uint8_t *buf)
         hdr[0] = s0; hdr[1] = h1; hdr[2] = h2;
     }
 
-    for (int i = 0; i < 1024; i++) {
+    for (unsigned i = 0; i < ACQ_REC_SAMPLES; i++) {
         uint8_t raw = spi3_xfer(0xFF);
         if (i < 4) {
             if (opcode == FPGA_CORE_OP_REC_A) acq.diag_ch1_raw[i] = raw;
@@ -1065,7 +1094,7 @@ void fpga_acq_task(void *pv)
         }
         /* STOP holds the published record, as stock does: read nothing, like
          * the SINGLE hold above. Reg 0x01 may still follow the timebase keys;
-         * the held record and its rate (acq_pub_idx) stay, so the paused
+         * the held record and its rate (acq_pub_geom) stay, so the paused
          * zoom view keeps its scale. Autoset and baseline set `running`
          * first. */
         if (ss_acq != NULL && !ss_acq->running) {
@@ -1219,7 +1248,7 @@ void fpga_acq_task(void *pv)
          * The published record stays the last good one. */
         if (acq_cfg_settle_cmd != 0xFFFFu &&
             !acq_cfg_admit(&s_acq_cfg_trk, last_read_tick * portTICK_PERIOD_MS,
-                           acq_cfg_fill_ms(scope_timebase_sample_rate(acq_rate_idx)),
+                           acq_cfg_fill_ms(scope_timebase_sample_rate(acq_rate_idx), ACQ_REC_SAMPLES),
                            acq_poll_gap_ms, acq_cfg_settle_cmd ? acq_cfg_settle_cmd : ACQ_CFG_SETTLE_MS)) {
             acq_cfg_drops++;
             continue;
@@ -1229,17 +1258,18 @@ void fpga_acq_task(void *pv)
         if (acq.spi3_hw_timeouts == hw_to_before) {
             acq.acq_last_rot = fpga_acq_unrotate_staging(held);
             acq_stage_ordered = acq_unrotate && acq.acq_last_rot >= 0;
-            /* a forced record is in time order but has no trigger at 512 */
-            acq_stage_ordered_core = acq_stage_ordered && !forced;
+            /* a forced record is in time order but has no trigger in it */
+            acq_stage_geom = rec_geom_held(ACQ_REC_SAMPLES, ACQ_REC_TRIG_INDEX, acq_stage_ordered, forced,
+                                           acq_rate_idx);
             acq_stage_il = held && fpga_interleave_active() && acq_stage_ch1 && acq_stage_ch2;
             acq_stage_kind = (uint8_t)kind;
-            if (acq_stage_il)
-                interleave_merge(acq_stage_ch1, acq_stage_ch2, &acq_il_corr);
+            if (acq_stage_il)                            /* the merged record's trigger index into the geometry */
+                interleave_merge(acq_stage_ch1, acq_stage_ch2, &acq_stage_geom, &acq_il_corr);
             acq_stage_cfg = s_acq_cfg_trk.last;          /* what it was captured with */
             fpga_acq_frames_commit();
             /* Judge (or teach from) the record just committed: exactly once,
              * from the published buffers, in the only task that writes them. */
-            scope_mask_on_commit(acq_ch1_buf, acq_ch2_buf, triggered,
+            scope_mask_on_commit(acq_ch1_buf, acq_ch2_buf, &acq_pub_geom, triggered,
                                  acq_stage_ordered, fpga_acq_frame_generation());
             last_commit_tick = last_read_tick;
             acq.spi3_ok_count++;

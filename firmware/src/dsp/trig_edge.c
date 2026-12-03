@@ -1,14 +1,14 @@
 /* See trig_edge.h. Integer-only. */
 #include "trig_edge.h"
 
-#define TRIG_POS   ((int)TRIG_EDGE_TRIG_POS)
-
-int trig_edge_anchor_known(const volatile uint8_t *rec, rec_code_t crossing, int rising)
+int trig_edge_anchor_known(const volatile uint8_t *rec, uint16_t n, uint16_t trig, rec_code_t crossing,
+                           int rising)
 {
-    if (rec == 0)
+    if (rec == 0 || trig >= n)
         return -1;
     const int c = (int)crossing.v;
-    for (int i = TRIG_POS; i >= TRIG_POS - 1; i--) {
+    const int t = (int)trig;
+    for (int i = t; i >= t - 1 && i >= 1; i--) {
         const int p = (int)rec[i - 1], s = (int)rec[i];
         if (rising ? (p < c && s >= c) : (p >= c && s < c))
             return i;
@@ -16,22 +16,26 @@ int trig_edge_anchor_known(const volatile uint8_t *rec, rec_code_t crossing, int
     return -1;
 }
 
-int trig_edge_anchor(const volatile uint8_t *rec, rec_code_t crossing, int rising)
+int trig_edge_anchor(const volatile uint8_t *rec, uint16_t n, uint16_t centre, rec_code_t crossing, int rising)
 {
     const int c = (int)crossing.v;
-    if (rec == 0 || c < 4 || c > 251)
+    const int hyst = TRIG_EDGE_ANCHOR_HYST;
+    if (rec == 0 || c < hyst + 1 || c > (int)UINT8_MAX - (hyst + 1))
         return -1;
-    const int hyst = 3;
+    const int t = (int)centre;
+    int lo = t - (TRIG_EDGE_ANCHOR_REACH + TRIG_EDGE_ANCHOR_LEAD), hi = t + TRIG_EDGE_ANCHOR_REACH;
+    if (lo < 0) lo = 0;
+    if (hi > (int)n - 1) hi = (int)n - 1;
     int best = -1;
     int armed = 0;
-    for (int i = TRIG_POS - 64; i <= TRIG_POS + 48; i++) {
+    for (int i = lo; i <= hi; i++) {
         int s = (int)rec[i];
         if (!armed) {
             if (rising ? (s <= c - hyst) : (s >= c + hyst)) armed = 1;
         } else if (rising ? (s >= c) : (s <= c)) {
-            if (i >= TRIG_POS - 48) {
-                int d = i - TRIG_POS; if (d < 0) d = -d;
-                int db = best - TRIG_POS; if (db < 0) db = -db;
+            if (i >= t - TRIG_EDGE_ANCHOR_REACH) {
+                int d = i - t; if (d < 0) d = -d;
+                int db = best - t; if (db < 0) db = -db;
                 if (best < 0 || d < db) best = i;
             }
             armed = 0;                            /* re-arm for the next one */

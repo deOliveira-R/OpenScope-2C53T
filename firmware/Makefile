@@ -1025,7 +1025,7 @@ test-units-negative: tests/test_units_negative.c src/util/units.h | $(BUILD_DIR)
 # a gain as a skew, ticks as milliseconds); case 0 is the correct use.
 UNITS_C2_NEG_CASES = 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
 UNITS_C2_NEG_HDRS  = src/util/units.h src/ui/scope_measure.h src/ui/scope_roll.h \
-                     src/ui/scope_cursor.h src/dsp/trig_edge.h src/dsp/interleave.h \
+                     src/ui/scope_cursor.h src/dsp/trig_edge.h src/dsp/interleave.h src/dsp/rec_geom.h \
                      src/util/lcd_health.h
 UNITS_C2_NEG_CC    = $(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fsyntax-only -Isrc/util
 
@@ -1338,7 +1338,7 @@ test-fuse: $(BUILD_DIR)/test_fuse
 
 # The trigger anchor, the software edge search and the in-place rotation
 # (dsp/trig_edge.c), the anchor on real EXP-55/56 records.
-$(BUILD_DIR)/test_trig_edge: tests/test_trig_edge.c src/dsp/trig_edge.c src/dsp/trig_edge.h \
+$(BUILD_DIR)/test_trig_edge: tests/test_trig_edge.c src/dsp/trig_edge.c src/dsp/trig_edge.h src/dsp/rec_geom.h \
                              tests/fixtures/trig_edge_records.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Itests \
 		$< src/dsp/trig_edge.c -lm -o $@
@@ -1400,7 +1400,7 @@ test-trig-policy: $(BUILD_DIR)/test_trig_policy
 	$<
 
 # Merge, level map (line and bench knots) and skew FIR with its image spur (parity ilplus).
-$(BUILD_DIR)/test_interleave: tests/test_interleave.c src/dsp/interleave.c src/dsp/interleave.h src/dsp/interleave_skew_taps.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_interleave: tests/test_interleave.c src/dsp/interleave.c src/dsp/interleave.h src/dsp/rec_geom.h src/dsp/interleave_skew_taps.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp \
 		$< src/dsp/interleave.c -lm -o $@
 
@@ -1408,7 +1408,7 @@ test-interleave: $(BUILD_DIR)/test_interleave
 	$<
 
 # 250 MS/s self-calibration fit, knots and refusals (parity C2), skew estimate (ilplus).
-$(BUILD_DIR)/test_interleave_cal: tests/test_interleave_cal.c src/dsp/interleave_cal.c src/dsp/interleave_cal.h src/dsp/interleave.c src/dsp/interleave.h src/dsp/interleave_skew_taps.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_interleave_cal: tests/test_interleave_cal.c src/dsp/interleave_cal.c src/dsp/interleave_cal.h src/dsp/interleave.c src/dsp/interleave.h src/dsp/rec_geom.h src/dsp/interleave_skew_taps.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp \
 		$< src/dsp/interleave_cal.c src/dsp/interleave.c -lm -o $@
 
@@ -1419,7 +1419,7 @@ test-interleave-cal: $(BUILD_DIR)/test_interleave_cal
 # unit #1, aligned with the firmware's own trig_edge_anchor(); every acceptance
 # has a negative control that must come out the other way.
 $(BUILD_DIR)/test_mask_pf: tests/test_mask_pf.c src/dsp/mask_pf.c src/dsp/mask_pf.h \
-                           src/dsp/trig_edge.c src/dsp/trig_edge.h \
+                           src/dsp/trig_edge.c src/dsp/trig_edge.h src/dsp/rec_geom.h \
                            tests/fixtures/mask_pf_records.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Itests \
 		$< src/dsp/mask_pf.c src/dsp/trig_edge.c -lm -o $@
@@ -2252,8 +2252,8 @@ test-overlay-screens: $(BUILD_DIR)/test_overlay_screens
 # the settle window (fill + poll gap + settle) after one, a change between
 # the notes around a read, slow timebases, tick wrap, and which buffers hold
 # their own channel.
-$(BUILD_DIR)/test_acq_cfg: tests/test_acq_cfg.c src/dsp/acq_cfg.c src/dsp/acq_cfg.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -O1 -Wall -Wextra -Werror $< src/dsp/acq_cfg.c -o $@
+$(BUILD_DIR)/test_acq_cfg: tests/test_acq_cfg.c src/dsp/acq_cfg.c src/dsp/acq_cfg.h src/dsp/acq_timing.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O1 -Wall -Wextra -Werror -Isrc/drivers $< src/dsp/acq_cfg.c -o $@
 
 .PHONY: test-acq-cfg
 test-acq-cfg: $(BUILD_DIR)/test_acq_cfg
@@ -2265,7 +2265,7 @@ test-acq-cfg: $(BUILD_DIR)/test_acq_cfg
 # the cross-check vectors that `scripts/scope_stream.py --selftest` decodes
 # (tests/fixtures/stream/) and fails if they differ from the committed ones;
 # STREAM_VECTORS_UPDATE=1 rewrites them.
-$(BUILD_DIR)/test_stream: tests/test_stream.c src/stream/stream_frame.c src/stream/stream_frame.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_stream: tests/test_stream.c src/stream/stream_frame.c src/stream/stream_frame.h src/dsp/rec_geom.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O1 -Wall -Wextra -Werror -DFEATURE_STREAM=1 -Isrc/stream $< \
 		src/stream/stream_frame.c -o $@
 

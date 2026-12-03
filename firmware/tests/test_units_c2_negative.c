@@ -42,7 +42,7 @@ int ok(scope_roll_fifo_t *f, const uint8_t *rec, interleave_corr_t *c, lcd_healt
     const scope_cursor_reading_t dv = scope_cursor_dv(&ax, l1, l2, CUR_SECOND_MINUS_FIRST);
     return (int)v.v + (int)period.ms + (int)dt.value + (int)dv.value + (int)ctx.zero_count.v
          + scope_roll_trig_hit(f, 0, 0, level, SCOPE_ROLL_EDGE_RISING)
-         + trig_edge_anchor(rec, level, 1)
+         + trig_edge_anchor(rec, 1024u, 512u, level, 1)
          + interleave_skew_set(c, skew)
          + lcd_health_step(h, 0x9C, ms_from_ticks(ticks), 0);
 }
@@ -57,9 +57,9 @@ rec_code_t bad(void) { return scope_measure_zero_for(1, 0, -28); }
 #elif CASE == 5   /* the 0 V code used as a number without .v */
 uint8_t bad(void) { uint8_t z = scope_measure_zero_for(1, 0); return z; }
 #elif CASE == 6   /* the comparator code (raw) as the anchor's record level */
-int bad(const uint8_t *rec, adc_raw_t trig_code) { return trig_edge_anchor(rec, trig_code, 1); }
+int bad(const uint8_t *rec, adc_raw_t trig_code) { return trig_edge_anchor(rec, 1024u, 512u, trig_code, 1); }
 #elif CASE == 7   /* a bare int as the known anchor's record level */
-int bad(const uint8_t *rec) { return trig_edge_anchor_known(rec, 100, 1); }
+int bad(const uint8_t *rec) { return trig_edge_anchor_known(rec, 1024u, 512u, 100, 1); }
 #elif CASE == 8   /* the comparator code (raw) as the roll trigger level */
 int bad(const scope_roll_fifo_t *f, adc_raw_t trig_code) { return scope_roll_trig_hit(f, 0, 0, trig_code, 0); }
 #elif CASE == 9   /* a raw code as the measurement zero */

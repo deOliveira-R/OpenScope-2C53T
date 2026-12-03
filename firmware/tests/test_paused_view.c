@@ -15,6 +15,7 @@
  * [6] the two fills agree: pv_fill at ratio 1000/L over a window inside the
  *     record is scope_geom_fill byte for byte, for every zoom stock uses, and
  *     the blank span of a zoomed-out / edge window is reported exactly.
+ *     A trigger at 900 of 1024 (item 1) is the pivot like any other sample.
  * [7] the column in the cursors' ticks: for every record (code x merged) held
  *     and viewed at every code (x merged), the plan's R gives a whole number
  *     of ticks, never under one tick (0.4 ns) nor over the slowest column,
@@ -217,6 +218,13 @@ int main(void)
         CHECK(f == 0 && e == 150 + 40, "zoom in: last shown column %u (want 190: n = 1023 up to frac .9)", e);
         pv_fill(rec, 0, N, 5000000, 1000, b, SCOPE_GEOM_COLS, &f, &e);
         CHECK(f == 0 && e == 0, "nothing in view -> empty span");
+        /* a held record with its trigger near the end (item 1: the trigger
+         * index from the record's geometry, here 900 of 1024), zoomed out 4x
+         * about it at column 150: column 150 is sample 900, and the record
+         * ends at column 150 + (1023 - 900) / 4 = 180 */
+        pv_fill(rec, 0, N, 900 * 1000 - 150 * 4000, 4000, b, SCOPE_GEOM_COLS, &f, &e);
+        CHECK(f == 0 && e == 181, "trigger at 900, zoom out: last shown column %u (want 180)", e - 1u);
+        CHECK(b[150] == rec[900] && b[180] == rec[1020] && b[181] == 0, "column 150 = sample 900, blank after 180");
     }
 
     printf("[7] the held column in ticks\n");

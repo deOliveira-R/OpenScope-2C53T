@@ -520,7 +520,7 @@ static const shell_cmd_t shell_cmds[] = {
     CMD_A("fpga perf", cmd_fpga_perf, 0,
           "fpga perf [clear]               Record path timings (read, unrotate, commit, measure); main stack's deepest use\r\n"),
     CMD_A("fpga unrotate", cmd_fpga_unrotate, 0,
-          "fpga unrotate [on|off]          Time-order strobed records at the seam; trigger at 512 (default on)\r\n"),
+          "fpga unrotate [on|off]          Time-order strobed records at the seam; trigger at its index (default on)\r\n"),
     CMD_A("fpga scope trigger", cmd_fpga_scope_trigger, 0,
           "fpga scope trigger              Trigger: trig.* in force, reg 0x06/0x08, status, record kind, where the window landed\r\n"),
     CMD_A("fpga roll", cmd_fpga_roll, 0,

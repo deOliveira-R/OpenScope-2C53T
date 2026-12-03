@@ -19,7 +19,7 @@
  *     cannot silently move a mask.
  *
  *  3. REFUSE rather than guess. A record that is not strobed, not time-
- *     ordered, has no trigger crossing near index 512, or was taken under
+ *     ordered, has no trigger crossing near its trigger index (rec_geom.h), or was taken under
  *     different settings from the mask (range, timebase, trigger level...)
  *     is SKIPPED and counted by reason -- never scored. A pass rate is only
  *     worth something if every frame in it was actually comparable.
@@ -32,6 +32,8 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "rec_geom.h"         /* rec_geom_t: the record's length and trigger index */
+#include "../util/units.h"    /* rec_code_t */
 
 #define MASK_PF_SPAN   320u    /* samples tested = one per screen column */
 #define MASK_PF_NCH    2u
@@ -83,8 +85,8 @@ typedef enum {
     MASK_PF_R_NO_MASK,       /* state is EMPTY */
     MASK_PF_R_STALE,         /* captured before a stop-on-fail hold ended (see below) */
     MASK_PF_R_UNTRIGGERED,   /* AUTO free-run commit, not a strobed record */
-    MASK_PF_R_NOT_ORDERED,   /* seam not recovered: index 512 is not the trigger */
-    MASK_PF_R_NO_ANCHOR,     /* no crossing of the level near index 512 */
+    MASK_PF_R_NOT_ORDERED,   /* seam not recovered: the trigger index is not the trigger */
+    MASK_PF_R_NO_ANCHOR,     /* no crossing of the level near the trigger index */
     MASK_PF_R_SETTINGS,      /* range / timebase / trigger differ from the mask */
     MASK_PF_R_SPAN,          /* the span (+ margin, when teaching) runs off the record */
     MASK_PF_R_CLIPPED,       /* teach only: a sample sits on an ADC rail */
@@ -115,9 +117,9 @@ typedef struct {
 
 typedef struct {
     const volatile uint8_t *rec[MASK_PF_NCH];  /* NULL = channel absent */
-    uint16_t len;                   /* samples per channel record */
+    uint16_t len;                   /* samples per channel record (its geometry's n) */
     bool     triggered;             /* PC0-strobed, not an AUTO free-run commit */
-    bool     time_ordered;          /* un-rotated at its seam (trigger at 512) */
+    bool     time_ordered;          /* un-rotated at its seam (trigger at its trigger index) */
     /* The FPGA holds a completed record until it is read (EXP-53/54). While a
      * stop-on-fail hold stops the reads, it keeps the record it captured just
      * after the failing one, so the FIRST read after release is from the
@@ -194,6 +196,14 @@ void mask_pf_reset_stats(mask_pf_t *m);
  * rejects it: result.verdict SKIP + reason) and finalises when enough have
  * been taken. READY: tests it. Every call updates m->last; returns it. */
 mask_pf_result_t mask_pf_frame(mask_pf_t *m, const mask_pf_frame_t *f);
+
+/* Where a frame's record is: f->len = the record's length and f->anchor =
+ * the hardware trigger point of `src`, the trigger source's samples
+ * (trig_edge_anchor_of: the known place at the geometry's trigger index, else
+ * the search about it), or -1 when src is NULL (the source is not in the
+ * frame). `crossing` is the comparator level in record units. */
+void mask_pf_frame_locate(mask_pf_frame_t *f, const volatile uint8_t *src, const rec_geom_t *g,
+                          rec_code_t crossing, int rising);
 
 /* Which MASK_PF_C_* fields differ between two condition sets. */
 uint8_t mask_pf_cond_diff(const mask_pf_cond_t *a, const mask_pf_cond_t *b);

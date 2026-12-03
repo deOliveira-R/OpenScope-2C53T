@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "mask_pf.h"
+#include "rec_geom.h"
 
 typedef enum {
     SCOPE_MASK_REQ_TEACH = 1,   /* a = channel bits (0 = enabled channels), n = frames */
@@ -56,7 +57,8 @@ bool scope_mask_key_auto(char *text, unsigned n);
 
 /* Acquisition-task hooks. */
 void scope_mask_service(void);
-void scope_mask_on_commit(const volatile uint8_t *ch1, const volatile uint8_t *ch2,
+/* g: the committed record's geometry (dsp/rec_geom.h): its length and trigger index. */
+void scope_mask_on_commit(const volatile uint8_t *ch1, const volatile uint8_t *ch2, const rec_geom_t *g,
                           bool triggered, bool time_ordered, uint32_t gen);
 /* true while a failed record is being held (stop-on-fail): the acquisition
  * loop must not commit, so the failing record stays on the glass. */

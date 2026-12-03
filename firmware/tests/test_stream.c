@@ -224,6 +224,39 @@ static void test_record(void)
     }
 }
 
+/* A record's n and trig_idx come from its geometry (dsp/rec_geom.h), as the
+ * firmware's poll_record sends them: the trigger index the record names at
+ * 100 and 900 as at 512 (item 1: a settable trigger position), SF_TRIG_NONE
+ * for a record that names none, and the index on the wire where it was. */
+static void test_record_geom(void)
+{
+    static const struct { uint16_t trig, wire; } g[] = {
+        { 512u, 512u }, { 100u, 100u }, { 900u, 900u }, { REC_TRIG_NONE, SF_TRIG_NONE },
+    };
+    static cap_t c;
+    for (unsigned k = 0; k < sizeof g / sizeof g[0]; k++) {
+        sf_record_t r = make_record(1u, 40u);
+        r.n = 0u; r.trig_idx = 0u;
+        const rec_geom_t geom = { .n = 1024u, .trig = g[k].trig, .acq = REC_ACQ_NORMAL, .rate_idx = 10u };
+        sf_record_geom(&r, &geom);
+        CHECK(r.n == 1024u && r.trig_idx == g[k].wire);
+        cap_init(&c);
+        sf_writer_t w;
+        CHECK(sf_send_record(&w, cap_sink, &c, 9u, &r, gen_end_fn));
+        uint8_t t; uint16_t sq, l; uint32_t wire;
+        const uint8_t *p = frame_ok(c.buf, c.n, &t, &sq, &l, &wire);
+        CHECK(p && rd16(p + 16) == 1024u && rd16(p + 18) == g[k].wire);
+    }
+    /* a record of another length: n follows it */
+    sf_record_t r = make_record(1u, 40u);
+    const rec_geom_t half = { .n = 512u, .trig = 100u };
+    sf_record_geom(&r, &half);
+    CHECK(r.n == 512u && r.trig_idx == 100u);
+    const rec_geom_t past = { .n = 512u, .trig = 512u };   /* an index past the record is none */
+    sf_record_geom(&r, &past);
+    CHECK(r.trig_idx == SF_TRIG_NONE);
+}
+
 static const sf_prop_t g_props[] = {
     { 0x0101, 1 }, { 0x0102, 3 }, { 0x0201, 0 }, { 0x0301, 10 }, { 0x0404, -25 }, { 0x0602, 50000 },
 };
@@ -513,6 +546,7 @@ int main(void)
     test_writer_refuse();
     test_writer_short_long();
     test_record();
+    test_record_geom();
     test_props();
     test_lengths();
     test_busrec();

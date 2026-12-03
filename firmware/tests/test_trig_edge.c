@@ -32,6 +32,16 @@ static const int16_t FIXTURE_SEAM[] = {
 };
 _Static_assert(sizeof FIXTURE_SEAM / sizeof FIXTURE_SEAM[0] == EDGE_FIXTURE_N, "one seam per fixture record");
 
+/* The fixtures' core put the crossing at 512 of 1024 (D6). */
+#define REC_N   1024u
+#define CORE_T   512u
+
+/* A record of REC_N samples with its crossing at trig (REC_TRIG_NONE: none). */
+static rec_geom_t geom(uint16_t trig)
+{
+    return (rec_geom_t){ .n = REC_N, .trig = trig, .acq = REC_ACQ_NORMAL, .rate_idx = REC_RATE_NONE };
+}
+
 static uint32_t lcg = 12345u;
 static double urand(void) { lcg = lcg * 1664525u + 1013904223u; return (lcg >> 8) / 16777216.0; }
 
@@ -129,7 +139,7 @@ int main(void)
             for (int j = 0; j < 1024; j++) tmp[j] = EDGE_FIXTURES[i].rec[(j + k) & 1023u];
             int rising = EDGE_FIXTURES[i].label > 0;
             int c = EDGE_FIXTURES[i].crossing;
-            int a = trig_edge_anchor(tmp, RC(c), rising);
+            int a = trig_edge_anchor(tmp, REC_N, CORE_T, RC(c), rising);
             if (a < 0) continue;
             anch++;
             /* The anchor arms from 448: search the same span. It takes the
@@ -189,9 +199,11 @@ int main(void)
         const rec_code_t below = trig_level_rec((adc_raw_t){ 10 });
         CHECK(below.v == 0, "code 10 (< %d) is record level 0", ADC_REC_OFFSET);
         CHECK(trig_level_rec((adc_raw_t){ 128 }).v == 100, "code 128 is record level 100");
-        CHECK(trig_edge_anchor(rail, below, 0) == -1 && trig_edge_anchor(rail, below, 1) == -1,
+        CHECK(trig_edge_anchor(rail, REC_N, CORE_T, below, 0) == -1 &&
+              trig_edge_anchor(rail, REC_N, CORE_T, below, 1) == -1,
               "no anchor on either edge at level 0 with the record on the low rail");
-        CHECK(trig_edge_anchor(rail, RC(30), 0) >= 0 && trig_edge_anchor(rail, RC(30), 1) >= 0,
+        CHECK(trig_edge_anchor(rail, REC_N, CORE_T, RC(30), 0) >= 0 &&
+              trig_edge_anchor(rail, REC_N, CORE_T, RC(30), 1) >= 0,
               "the same record anchors on both edges at level 30 (control)");
     }
 
@@ -199,26 +211,106 @@ int main(void)
     {
         static uint8_t r[1024];
         bool exact = false;
+        const rec_geom_t g = geom(CORE_T), none = geom(REC_TRIG_NONE);
         /* a slow ramp, 1 code per 60 samples, crossing 100 at index 512: it never goes 3 counts below the level
          * inside the search window, so the search has no anchor; the known place has it */
         for (int i = 0; i < 1024; i++) r[i] = (uint8_t)(i < 512 ? 99 - (511 - i) / 60 : 100 + (i - 512) / 60);
-        CHECK(trig_edge_anchor(r, RC(100), 1) == -1, "slow rising ramp: the search finds no anchor");
-        CHECK(trig_edge_anchor_known(r, RC(100), 1) == 512, "slow rising ramp: the known place is 512");
-        CHECK(trig_edge_anchor_of(r, RC(100), 1, true, &exact) == 512 && exact, "core-ordered: 512, exact");
-        CHECK(trig_edge_anchor_of(r, RC(100), 1, false, &exact) == -1 && !exact, "not core-ordered: the search's answer");
-        CHECK(trig_edge_anchor_known(r, RC(100), 0) == -1, "wrong direction: not there");
+        CHECK(trig_edge_anchor(r, REC_N, CORE_T, RC(100), 1) == -1, "slow rising ramp: the search finds no anchor");
+        CHECK(trig_edge_anchor_known(r, REC_N, CORE_T, RC(100), 1) == 512, "slow rising ramp: the known place is 512");
+        CHECK(trig_edge_anchor_of(r, &g, RC(100), 1, &exact) == 512 && exact, "trigger index 512: 512, exact");
+        CHECK(trig_edge_anchor_of(r, &none, RC(100), 1, &exact) == -1 && !exact,
+              "no trigger index (forced): the search's answer");
+        CHECK(trig_edge_anchor_known(r, REC_N, CORE_T, RC(100), 0) == -1, "wrong direction: not there");
         for (int i = 0; i < 1024; i++) r[i] = (uint8_t)(255 - r[i]);         /* mirror: falling through 155 */
-        CHECK(trig_edge_anchor_known(r, RC(156), 0) == 512, "slow falling ramp: 512");
+        CHECK(trig_edge_anchor_known(r, REC_N, CORE_T, RC(156), 0) == 512, "slow falling ramp: 512");
         /* merged 250 MS/s record: the other converter's sample at 511 is already past the level */
         for (int i = 0; i < 1024; i++) r[i] = (uint8_t)(i < 511 ? 90 : 110);
-        CHECK(trig_edge_anchor_known(r, RC(100), 1) == 511, "merged record: crossing one index earlier");
+        CHECK(trig_edge_anchor_known(r, REC_N, CORE_T, RC(100), 1) == 511, "merged record: crossing one index earlier");
         /* the firmware's level is not where the core fired: fall back to the search */
         for (int i = 0; i < 1024; i++) r[i] = (uint8_t)(i < 520 ? 60 : 140);
-        CHECK(trig_edge_anchor_known(r, RC(100), 1) == -1, "no crossing at 511/512: not claimed");
-        CHECK(trig_edge_anchor_of(r, RC(100), 1, true, &exact) == 520 && !exact, "then the search decides (520), not exact");
+        CHECK(trig_edge_anchor_known(r, REC_N, CORE_T, RC(100), 1) == -1, "no crossing at 511/512: not claimed");
+        CHECK(trig_edge_anchor_of(r, &g, RC(100), 1, &exact) == 520 && !exact, "then the search decides (520), not exact");
         /* levels the search refuses (outside 4..251) */
         for (int i = 0; i < 1024; i++) r[i] = (uint8_t)(i < 512 ? 0 : 5);
-        CHECK(trig_edge_anchor(r, RC(2), 1) == -1 && trig_edge_anchor_known(r, RC(2), 1) == 512, "level 2: known place only");
+        CHECK(trig_edge_anchor(r, REC_N, CORE_T, RC(2), 1) == -1 &&
+              trig_edge_anchor_known(r, REC_N, CORE_T, RC(2), 1) == 512, "level 2: known place only");
+    }
+
+    printf("[12] a trigger index away from the middle (item 1: the record's geometry, not 512)\n");
+    {
+        /* (a) The unit-#1 records of [9], rotated further so that their
+         * crossing sits at T instead of 512: the anchor of the record with
+         * trigger index T is the one with 512, moved by T - 512, on every
+         * record (the known place where it holds, else the search). */
+        static const uint16_t Ts[] = { 100u, 900u };
+        static uint8_t tmp[1024];
+        for (unsigned t = 0; t < 2u; t++) {
+            const int T = (int)Ts[t];
+            int same = 0, anch = 0;
+            for (unsigned i = 0; i < EDGE_FIXTURE_N; i++) {
+                if (FIXTURE_SEAM[i] < 0) continue;
+                const uint32_t k = (uint32_t)FIXTURE_SEAM[i];
+                for (int j = 0; j < 1024; j++) tmp[j] = EDGE_FIXTURES[i].rec[(j + k) & 1023u];
+                const int rising = EDGE_FIXTURES[i].label > 0;
+                const rec_code_t c = RC(EDGE_FIXTURES[i].crossing);
+                const rec_geom_t g512 = geom(CORE_T);
+                const int a512 = trig_edge_anchor_of(tmp, &g512, c, rising, NULL);
+                if (a512 < 0) continue;
+                anch++;
+                trig_edge_rotate_left(tmp, REC_N, (uint32_t)(512 - T + 1024) & 1023u);
+                const rec_geom_t g = geom((uint16_t)T);
+                bool exact = true;
+                const int at = trig_edge_anchor_of(tmp, &g, c, rising, &exact);
+                if (at == a512 - 512 + T) same++;
+            }
+            CHECK(anch > 0 && same == anch, "fixtures with the crossing at %d: %d of %d anchors moved by %d",
+                  T, same, anch, T - 512);
+        }
+
+        /* (b) The known place is the record's trigger index, at either end;
+         *     the geometry of another index does not find it there. */
+        static uint8_t r[1024];
+        static const uint16_t Tk[] = { 100u, 900u, 1u, 1023u };
+        for (unsigned t = 0; t < 4u; t++) {
+            const int T = (int)Tk[t];
+            for (int i = 0; i < 1024; i++) r[i] = (uint8_t)(i < T ? 60 : 140);
+            bool exact = false;
+            const rec_geom_t g = geom((uint16_t)T), mid = geom(CORE_T);
+            CHECK(trig_edge_anchor_known(r, REC_N, (uint16_t)T, RC(100), 1) == T, "step at %d: known place %d", T, T);
+            CHECK(trig_edge_anchor_of(r, &g, RC(100), 1, &exact) == T && exact, "step at %d: trigger index %d, exact", T, T);
+            CHECK(trig_edge_anchor_of(r, &mid, RC(100), 1, &exact) != T, "step at %d: not found about 512", T);
+        }
+        CHECK(trig_edge_anchor_known(r, REC_N, REC_N, RC(100), 1) == -1, "an index past the record: none");
+
+        /* (c) The search about T when the known place fails (the level is not
+         *     the core's): +8 and -40 from T, within the reach; the window
+         *     clamped to the record at both ends. */
+        static const struct { uint16_t T; int step; } sc[] = {
+            { 100u, 108 }, { 900u, 860 }, { 10u, 30 }, { 1020u, 1000 }, { 1000u, 1023 },
+        };
+        for (unsigned t = 0; t < sizeof sc / sizeof sc[0]; t++) {
+            for (int i = 0; i < 1024; i++) r[i] = (uint8_t)(i < sc[t].step ? 60 : 140);
+            bool exact = true;
+            const rec_geom_t g = geom(sc[t].T);
+            CHECK(trig_edge_anchor_of(r, &g, RC(100), 1, &exact) == sc[t].step && !exact,
+                  "trigger index %u, crossing at %d: the search about it finds it", sc[t].T, sc[t].step);
+        }
+        /* outside the reach of T: not taken (it would be about 512) */
+        for (int i = 0; i < 1024; i++) r[i] = (uint8_t)(i < 512 ? 60 : 140);
+        const rec_geom_t g100 = geom(100u);
+        CHECK(trig_edge_anchor_of(r, &g100, RC(100), 1, NULL) == -1, "trigger index 100: a crossing at 512 is not its anchor");
+
+        /* (d) No trigger index: the search is about the record's middle. */
+        const rec_geom_t none = geom(REC_TRIG_NONE);
+        CHECK(rec_geom_search_centre(&none) == REC_N / 2u && !rec_geom_has_trig(&none), "none: the middle");
+        CHECK(trig_edge_anchor_of(r, &none, RC(100), 1, NULL) == 512, "none: the crossing near the middle");
+
+        /* (e) The geometry a held record is staged with. */
+        const rec_geom_t h = rec_geom_held(1024u, 512u, true, false, 0x0Cu);
+        CHECK(h.n == 1024u && h.trig == 512u && h.rate_idx == 0x0Cu && h.acq == REC_ACQ_NORMAL, "triggered: n, T, rate");
+        CHECK(rec_geom_held(1024u, 100u, true, false, 0x0Cu).trig == 100u, "the trigger index is the one given");
+        CHECK(rec_geom_held(1024u, 512u, true, true, 0x0Cu).trig == REC_TRIG_NONE, "forced: no trigger index");
+        CHECK(rec_geom_held(1024u, 512u, false, false, 0x0Cu).trig == REC_TRIG_NONE, "ring order: no trigger index");
     }
 
     printf("\n%s\n", fails ? "FAILED" : "all passed");

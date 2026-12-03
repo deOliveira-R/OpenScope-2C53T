@@ -13,7 +13,7 @@
  * The acquisition task keeps one acq_cfg_track_t. It notes the configuration
  * before and after every read (acq_cfg_note); a record read at t is admitted
  * only when the configuration has not changed during the whole window its
- * samples can come from: fill (1024 / fs) + the poll gap (a completed record
+ * samples can come from: fill (the core's record length / fs) + the poll gap (a completed record
  * waits at most one poll to be read) + a settle margin for relays, the
  * offset DAC and the routing (acq_cfg_admit). A refused record is dropped:
  * it cannot be described honestly by either configuration. The admitted
@@ -65,8 +65,10 @@ bool     acq_cfg_note(acq_cfg_track_t *t, const acq_cfg_t *now, uint32_t now_ms)
  * apply entry point that re-primes the capture; a quick off/on that ends
  * where it began): restart the window as for a change. */
 void     acq_cfg_touch(acq_cfg_track_t *t, uint32_t now_ms);
-/* Samples of one record span 1024 / fs: in whole ms, rounded up, >= 1. */
-uint32_t acq_cfg_fill_ms(float fs_hz);
+/* The rec_samples samples of one record (the core's whole ring,
+ * ACQ_REC_SAMPLES, dsp/acq_timing.h) span rec_samples / fs: in whole ms,
+ * rounded up, >= 1. */
+uint32_t acq_cfg_fill_ms(float fs_hz, uint32_t rec_samples);
 /* May a record read at read_ms be published? Only if the configuration has
  * been stable for fill + poll gap + settle before the read (modular ticks). */
 bool     acq_cfg_admit(const acq_cfg_track_t *t, uint32_t read_ms, uint32_t fill_ms,

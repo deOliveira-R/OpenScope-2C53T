@@ -13,7 +13,8 @@
  *   0x08  5 MS/s    10 samples/bit  waveform detail; an 8-byte frame does not fit
  *   0x09  2.5 MS/s   5 samples/bit  frame up to its CRC
  *   0x0A  1.25 MS/s  2.5 samples/bit whole frame incl. ACK (best for decoding)
- * The 2C53T records 512 samples after the trigger, so the frame must fit there.
+ * The record holds n - T samples from the trigger on (its geometry, dsp/rec_geom.h:
+ * 512 of 1024 on today's core), so the frame must fit there.
  */
 
 #include <stdbool.h>

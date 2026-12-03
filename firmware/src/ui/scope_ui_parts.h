@@ -323,10 +323,11 @@ typedef struct {
 } scope_placement_t;
 /* The placement the display draws with. Only view_build() writes it. */
 extern scope_placement_t g_place;
-/* Place the window on the trigger in src_buf at zoom L, into *pl; returns
+/* Place the window on the trigger in src_buf (a record with geometry g:
+ * length and trigger index, dsp/rec_geom.h) at zoom L, into *pl; returns
  * column 0's sample. */
 uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
-                                          const volatile uint8_t *src_buf, uint8_t L,
+                                          const volatile uint8_t *src_buf, const rec_geom_t *g, uint8_t L,
                                           int16_t *back_q8, scope_placement_t *pl);
 /* Place the window and fill yt_cols and g_span for both channels. */
 void view_build(const scope_state_t *ss, const volatile uint8_t *b1,

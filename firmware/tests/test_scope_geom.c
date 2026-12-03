@@ -19,7 +19,13 @@
  *   [9] fill == the interpolator on the whole record, column by column, for
  *       every zoom and windows touching both record ends (the stack copy of
  *       the source window must not shift or truncate anything);
- *  [10] a zoom that does not divide 20 falls back to one column per sample.
+ *  [10] a zoom that does not divide 20 falls back to one column per sample;
+ *  [11] a trigger index away from the middle (item 1: the record's geometry,
+ *       dsp/rec_geom.h): at T = 100 and 900 of 1024 the anchor lands on tx
+ *       wherever the record holds the window's span either side, and
+ *       otherwise the window clamps at the record's start or end and reports
+ *       the column T really landed on; at every zoom the window stays inside
+ *       the record.
  */
 #include "../src/ui/scope_geom.h"
 #include "../src/dsp/sinc_interp.h"
@@ -214,6 +220,39 @@ static void test_bad_zoom(void)
     CHECK(v.L == 1, "[10] zoom 0 must fall back to 1");
 }
 
+static void test_trigger_away_from_middle(void)
+{
+    static const int32_t Ts[2] = { 100, 900 };
+    for (int ti = 0; ti < 2; ti++) {
+        const int32_t T = Ts[ti];
+        for (int li = 0; li < 6; li++) {
+            for (int tx = 0; tx <= 300; tx += 25) {
+                scope_window_t v;
+                const int at = scope_geom_fit(&v, Ls[li], T, 0, tx, 0, N);
+                int32_t before, after;
+                scope_geom_span(Ls[li], tx, &before, &after);
+                const bool fits = T - before >= 0 && T + after <= N - 1;
+                int32_t n0, n1, na; uint8_t p, pa;
+                scope_geom_col_src(&v, 0, &n0, &p);
+                scope_geom_col_src(&v, (int)SCOPE_GEOM_COLS - 1, &n1, &p);
+                scope_geom_col_src(&v, at, &na, &pa);
+                CHECK(n0 >= 0 && n1 <= N - 1, "[11] T %d L %u tx %d: window %d..%d leaves the record",
+                      (int)T, Ls[li], tx, (int)n0, (int)n1);
+                CHECK(na == T && pa == 0, "[11] T %d L %u tx %d: column %d shows %d/%u, not T",
+                      (int)T, Ls[li], tx, at, (int)na, pa);
+                CHECK(fits ? at == tx : (T < N / 2 ? at < tx : at > tx),
+                      "[11] T %d L %u tx %d: landed on %d", (int)T, Ls[li], tx, at);
+            }
+        }
+    }
+    /* at one sample per column: T = 100 reaches columns 0..100, T = 900 columns 177..300 */
+    scope_window_t v;
+    CHECK(scope_geom_fit(&v, 1, 100, 0, 150, 0, N) == 100 && scope_geom_first_sample(&v) == 0,
+          "[11] T 100 at tx 150: the window starts at 0, T on column 100");
+    CHECK(scope_geom_fit(&v, 1, 900, 0, 150, 0, N) == 177 && scope_geom_first_sample(&v) == 723,
+          "[11] T 900 at tx 150: the window ends at 1023, T on column 177");
+}
+
 int main(void)
 {
     test_grid();
@@ -226,6 +265,7 @@ int main(void)
     test_back_fraction();
     test_fill_matches_interpolator();
     test_bad_zoom();
+    test_trigger_away_from_middle();
     if (failures == 0) {
         printf("test_scope_geom: all checks passed\n");
         return 0;

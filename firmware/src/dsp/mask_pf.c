@@ -2,7 +2,15 @@
  * per masked channel, each deriving its bound from a (2*tol_h+1)-wide window
  * of the envelope. */
 #include "mask_pf.h"
+#include "trig_edge.h"
 #include <string.h>
+
+void mask_pf_frame_locate(mask_pf_frame_t *f, const volatile uint8_t *src, const rec_geom_t *g,
+                          rec_code_t crossing, int rising)
+{
+    f->len = g->n;
+    f->anchor = src ? (int16_t)trig_edge_anchor_of(src, g, crossing, rising, NULL) : (int16_t)-1;
+}
 
 #define ENV_LO(m, c) ((m)->env + (2u * (c)) * MASK_PF_ENV)
 #define ENV_HI(m, c) ((m)->env + (2u * (c) + 1u) * MASK_PF_ENV)

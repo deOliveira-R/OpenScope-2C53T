@@ -4,7 +4,10 @@
  *   1. The in-place merge equals a straightforward out-of-place reference,
  *      for every index (the two-pass walk is the risky part).
  *   2. Order is even = A, odd = B, from the centre half of each converter.
- *   3. A trigger at converter index 512 lands at merged index 512.
+ *   3. A trigger at converter index 512 lands at merged index 512; one at
+ *      another index T (item 1: a settable trigger position) gets the window
+ *      [T - n/4, T + n/4) clamped inside the record with the skew FIR's
+ *      reach, lands at 2 (T - lo), and the geometry says so.
  *   4. A tone sampled by two converters half a sample apart merges into one
  *      record at twice the rate: no zig-zag, spectral peak at f/2fs.
  *   5. Gain/offset correction inverts a known B mismatch; identity and NULL
@@ -42,6 +45,19 @@ static int failures = 0;
 
 #define N INTERLEAVE_N
 
+/* A record of N samples with its crossing at trig (REC_TRIG_NONE: none). */
+static rec_geom_t geom(uint16_t trig)
+{
+    return (rec_geom_t){ .n = N, .trig = trig, .acq = REC_ACQ_NORMAL, .rate_idx = REC_RATE_NONE };
+}
+
+/* Today's record: the crossing at 512 of 1024. */
+static void merge512(uint8_t *a, uint8_t *b, const interleave_corr_t *c)
+{
+    rec_geom_t g = geom(512u);
+    interleave_merge(a, b, &g, c);
+}
+
 static uint8_t clamp8(double v)
 {
     if (v <= 0.0) return 0;
@@ -49,10 +65,10 @@ static uint8_t clamp8(double v)
     return (uint8_t)(v + 0.5);
 }
 
-static void reference(const uint8_t *a, const uint8_t *b, const interleave_corr_t *c, uint8_t *out)
+static void reference(const uint8_t *a, const uint8_t *b, const interleave_corr_t *c, uint32_t lo, uint8_t *out)
 {
     for (uint32_t i = 0; i < N; i++) {
-        uint32_t k = INTERLEAVE_WIN_LO + i / 2u;
+        uint32_t k = lo + i / 2u;
         out[i] = (i & 1u) ? interleave_correct_b(b[k], c) : a[k];
     }
 }
@@ -65,8 +81,8 @@ static void test_in_place_matches_reference(void)
         b[i] = (uint8_t)(i * 13u + 101u);
     }
     const interleave_corr_t c = { .gain = 0.98f, .offset = 4.0f };
-    reference(a, b, &c, ref);
-    interleave_merge(a, b, &c);
+    reference(a, b, &c, 256u, ref);
+    merge512(a, b, &c);
     int bad = 0;
     for (uint32_t i = 0; i < N; i++) bad += (a[i] != ref[i]);
     CHECK(bad == 0, "in-place merge differs from the reference at %d indices", bad);
@@ -77,7 +93,7 @@ static void test_order_and_window(void)
     uint8_t a[N], b[N];
     for (uint32_t i = 0; i < N; i++) { a[i] = (uint8_t)(i & 0xFF); b[i] = (uint8_t)(255u - (i & 0xFF)); }
     uint8_t a0[N]; memcpy(a0, a, N);
-    interleave_merge(a, b, NULL);
+    merge512(a, b, NULL);
     CHECK(a[0] == a0[256], "merged[0] must be A[256], got %u", a[0]);
     CHECK(a[1] == b[256], "merged[1] must be B[256], got %u", a[1]);
     CHECK(a[1022] == a0[767], "merged[1022] must be A[767]");
@@ -89,10 +105,58 @@ static void test_trigger_index_preserved(void)
     /* A step at converter index 512 (the un-rotated trigger) in both. */
     uint8_t a[N], b[N];
     for (uint32_t i = 0; i < N; i++) { a[i] = (i < 512) ? 60 : 200; b[i] = (i < 512) ? 60 : 200; }
-    interleave_merge(a, b, NULL);
+    rec_geom_t g = geom(512u);
+    interleave_merge(a, b, &g, NULL);
     uint32_t first_high = N;
     for (uint32_t i = 0; i < N; i++) if (a[i] == 200) { first_high = i; break; }
     CHECK(first_high == 512, "trigger step should sit at merged index 512, found %u", first_high);
+    CHECK(g.trig == 512u && g.n == N, "the geometry keeps 512 of %u, got %u of %u", (unsigned)N, g.trig, g.n);
+}
+
+/* The window follows the record's trigger index (item 1, s0b). For each T:
+ * the window's first sample, the in-place merge against the out-of-place
+ * reference at that window, the step at converter index T at merged index
+ * 2 (T - lo), and the geometry's merged trigger index. A merge that kept
+ * the fixed 256..767 window fails at T = 100 and 900. */
+static void test_window_follows_trigger(void)
+{
+    static const struct { uint16_t trig, lo, merged; } cases[] = {
+        { 512u, 256u, 512u },                     /* today's record */
+        { 100u,   4u, 192u },                     /* T - 256 < 4: clamped to the skew FIR's reach */
+        { 300u,  44u, 512u },
+        { 900u, 508u, 784u },                     /* T - 256 > 1024 - 512 - 4: clamped at the end */
+        { 700u, 444u, 512u },
+        {   2u,   4u, REC_TRIG_NONE },            /* before the window: not in the merged record */
+        { 1020u, 508u, REC_TRIG_NONE },           /* after it */
+        { REC_TRIG_NONE, 256u, REC_TRIG_NONE },   /* no crossing (forced): the centre half */
+    };
+    const interleave_corr_t c = { .gain = 0.98f, .offset = 4.0f };
+    for (unsigned t = 0; t < sizeof cases / sizeof cases[0]; t++) {
+        const uint16_t T = cases[t].trig;
+        rec_geom_t g = geom(T);
+        const uint16_t lo = interleave_window_lo(&g);
+        CHECK(lo == cases[t].lo, "T %u: window starts at %u, want %u", T, lo, cases[t].lo);
+
+        uint8_t a[N], b[N], ref[N];
+        for (uint32_t i = 0; i < N; i++) { a[i] = (uint8_t)(i * 7u + 3u); b[i] = (uint8_t)(i * 13u + 101u); }
+        reference(a, b, &c, lo, ref);
+        interleave_merge(a, b, &g, &c);
+        int bad = 0;
+        for (uint32_t i = 0; i < N; i++) bad += (a[i] != ref[i]);
+        CHECK(bad == 0, "T %u: in-place merge differs from the reference at %d indices", T, bad);
+        CHECK(g.trig == cases[t].merged && g.n == N, "T %u: merged trigger index %u, want %u", T, g.trig,
+              cases[t].merged);
+
+        if (T >= N) continue;
+        for (uint32_t i = 0; i < N; i++) { a[i] = (i < T) ? 60 : 200; b[i] = (i < T) ? 60 : 200; }
+        g = geom(T);
+        interleave_merge(a, b, &g, NULL);
+        uint32_t first_high = N;
+        for (uint32_t i = 0; i < N; i++) if (a[i] == 200) { first_high = i; break; }
+        if (cases[t].merged != REC_TRIG_NONE)
+            CHECK(first_high == cases[t].merged, "T %u: the step sits at merged %u, want %u", T, first_high,
+                  cases[t].merged);
+    }
 }
 
 /* Goertzel-ish single-bin magnitude at f cycles/sample. */
@@ -122,8 +186,8 @@ static void test_tone_doubles_rate(void)
     }
     uint8_t a2[N], b2[N];
     memcpy(a2, b, N); memcpy(b2, a, N);          /* the wrong order: B even */
-    interleave_merge(a, b, NULL);
-    interleave_merge(a2, b2, NULL);
+    merge512(a, b, NULL);
+    merge512(a2, b2, NULL);
     double sig = tone_mag(a, 0.04), img = tone_mag(a, 0.46);
     CHECK(sig > 1000.0 * img, "merged tone should dominate its interleave image (sig %.1f, image %.3f)", sig, img);
     double zig = 0, zig_wrong = 0;
@@ -267,26 +331,37 @@ static void test_skew_mechanics(void)
         CHECK(interleave_corr_set_knots(&c, k.n_knots, k.knot_a, k.knot_b), "knots refused");
         CHECK(c.skew.ppm == -49000, "setting knots dropped the skew");
     }
-    interleave_merge(a, b, &c);
+    /* At today's window (T = 512: 256..767) and at both clamped ends (T = 100
+     * and 900: 4..515 and 508..1019), where the FIR reads up to IL_SKEW_REACH
+     * samples from the record's first and last. */
+    static const uint16_t trigs[] = { 512u, 100u, 900u };
+    uint8_t a1[N], b1[N];
+    memcpy(a1, a, N); memcpy(b1, b, N);
+    for (unsigned t = 0; t < sizeof trigs / sizeof trigs[0]; t++) {
+    memcpy(a, a1, N); memcpy(b, b1, N);
+    rec_geom_t g = geom(trigs[t]);
+    const uint32_t lo = interleave_window_lo(&g);
+    interleave_merge(a, b, &g, &c);
     int bad = 0;
-    for (uint32_t k = INTERLEAVE_WIN_LO; k < INTERLEAVE_WIN_LO + N / 2; k++) {
+    for (uint32_t k = lo; k < lo + N / 2; k++) {
         double acc = 0;
         for (int j = -8; j <= 8; j++) {
             const double v = (j & 1) ? a0[(int)k + (j + 1) / 2] : interleave_map_b(b0[(int)k + j / 2], &c);
             acc += c.skew_taps[j + 8] * v;
         }
         const uint8_t want = clamp8(acc);
-        const uint32_t i = 2u * (k - INTERLEAVE_WIN_LO) + 1u;
+        const uint32_t i = 2u * (k - lo) + 1u;
         if (a[i] != want) bad++;
         if (a[i - 1] != a0[k]) bad++;
     }
-    CHECK(bad == 0, "skew path differs from the out-of-place reference at %d samples", bad);
+    CHECK(bad == 0, "T %u: skew path differs from the out-of-place reference at %d samples", trigs[t], bad);
+    }
 
     /* DC: a level stays where the map put it. */
     for (int lvl = 20; lvl <= 220; lvl += 50) {
         memset(a, lvl, N); memset(b, lvl, N);
         interleave_corr_t s; interleave_corr_identity(&s); interleave_skew_set(&s, PPM(-49000));
-        interleave_merge(a, b, &s);
+        merge512(a, b, &s);
         int moved = 0;
         for (uint32_t i = 0; i < N; i++) moved += (a[i] != lvl);
         CHECK(moved == 0, "DC %d moved at %d samples through the skew FIR", lvl, moved);
@@ -341,12 +416,12 @@ static void test_image_spur(void)
             uint8_t a[N], b[N];
             tone_record(a, b, fs[t], 0.451, true);
             interleave_corr_t k; bench_knots(&k);
-            interleave_merge(a, b, mode == 0 ? NULL : mode == 1 ? &lin : mode == 2 ? &k : &full);
+            merge512(a, b, mode == 0 ? NULL : mode == 1 ? &lin : mode == 2 ? &k : &full);
             r[mode] = image_dbc(a, fs[t]);
         }
         uint8_t ai[N], bi[N];
         tone_record(ai, bi, fs[t], 0.5, false);
-        interleave_merge(ai, bi, NULL);
+        merge512(ai, bi, NULL);
         printf("    %5.1f  %6.1f  %6.1f  %6.1f  %6.1f       %6.1f\n", fs[t], r[0], r[1], r[2], r[3],
                image_dbc(ai, fs[t]));
         if (fs[t] == 10.0) {
@@ -364,8 +439,8 @@ static void test_image_spur(void)
         uint8_t a[N], b[N], ai[N], bi[N];
         tone_record(a, b, fs[t], 0.451, true);
         tone_record(ai, bi, fs[t], 0.5, false);
-        interleave_merge(a, b, &full);
-        interleave_merge(ai, bi, NULL);
+        merge512(a, b, &full);
+        merge512(ai, bi, NULL);
         const double f = fs[t] / 250.0;
         const double db = 20.0 * log10(peak_near(a, f) / peak_near(ai, f));
         CHECK(fabs(db) < 0.1, "tone amplitude changed by %.3f dB at %.0f MHz", db, fs[t]);
@@ -377,6 +452,7 @@ int main(void)
     test_in_place_matches_reference();
     test_order_and_window();
     test_trigger_index_preserved();
+    test_window_follows_trigger();
     test_tone_doubles_rate();
     test_gain_offset_correction();
     test_piecewise_bench_levels();

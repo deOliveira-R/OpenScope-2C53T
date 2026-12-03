@@ -2,14 +2,16 @@
  * interleave — see interleave.h.
  *
  * The merge is in place without a scratch buffer. Output index i reads
- * A[256 + i/2]:
- *   - i in [0, 512) reads A[256..511]: the read index is ahead of i, so walk
+ * A[lo + i/2], lo the window's first sample (interleave_window_lo), and the
+ * two indices meet at i = 2 lo:
+ *   - i in [0, 2 lo) reads A[lo..2 lo): the read index is ahead of i, so walk
  *     upward;
- *   - i in [512, 1024) reads A[512..767]: the read index is at or behind i, so
- *     walk downward.
- * Each half writes only indices the other half never reads ([0,512) vs reads
- * of [512,768); [512,1024) vs reads of [256,512)), so the two passes do not
- * interfere and each one only overwrites A samples it has already consumed.
+ *   - i in [2 lo, n) reads A[2 lo..lo + n/2): the read index is at or behind
+ *     i, so walk downward.
+ * Each part writes only indices the other never reads ([0, 2 lo) vs reads of
+ * [2 lo, lo + n/2); [2 lo, n) vs reads of [lo, 2 lo)), so the two passes do
+ * not interfere and each one only overwrites A samples it has already
+ * consumed. With lo = 256 of 1024 the parts are the two halves.
  *
  * B is corrected first, in its own buffer, while A is still intact: the skew
  * FIR reads A neighbours, which the merge would otherwise have moved.
@@ -20,6 +22,7 @@
 #include <stddef.h>
 
 typedef char il_skew_taps_check[(IL_SKEW_TAPS == IL_SKEW_TAPS_N) ? 1 : -1];
+typedef char il_skew_reach_check[(IL_SKEW_REACH == IL_SKEW_M / 2u) ? 1 : -1];
 
 void interleave_corr_identity(interleave_corr_t *c)
 {
@@ -118,11 +121,10 @@ uint8_t interleave_correct_b(uint8_t b, const interleave_corr_t *c)
  * reads A[k + (j - 7)/2]. Walking up, B[k-4..k-1] are already overwritten, so
  * a 16-entry ring keeps the mapped values of B[k-4..k+4]; B[k+4] is still
  * raw when it enters. */
-static void skew_correct_b(const uint8_t *a, uint8_t *b, const interleave_corr_t *c)
+static void skew_correct_b(const uint8_t *a, uint8_t *b, unsigned lo, unsigned hi, const interleave_corr_t *c)
 {
     float ring[16];
-    const unsigned lo = INTERLEAVE_WIN_LO, hi = INTERLEAVE_WIN_LO + INTERLEAVE_N / 2u;
-    const unsigned h = IL_SKEW_M / 2u;       /* 4: B reach either side */
+    const unsigned h = IL_SKEW_REACH;        /* 4: B reach either side */
     const float *g = c->skew_taps;
     for (unsigned k = lo - h; k < lo + h; k++) ring[k & 15u] = interleave_map_b((float)b[k], c);
     for (unsigned k = lo; k < hi; k++) {
@@ -136,23 +138,37 @@ static void skew_correct_b(const uint8_t *a, uint8_t *b, const interleave_corr_t
     }
 }
 
-void interleave_merge(uint8_t *a, uint8_t *b, const interleave_corr_t *c)
+uint16_t interleave_window_lo(const rec_geom_t *g)
 {
-    const uint32_t half = INTERLEAVE_N / 2u;
-    const unsigned lo = INTERLEAVE_WIN_LO, hi = INTERLEAVE_WIN_LO + half;
+    const int32_t n = (int32_t)g->n;
+    int32_t lo = (int32_t)rec_geom_search_centre(g) - n / 4;
+    const int32_t lo_max = n - n / 2 - (int32_t)IL_SKEW_REACH;
+    if (lo > lo_max) lo = lo_max;
+    if (lo < (int32_t)IL_SKEW_REACH) lo = (int32_t)IL_SKEW_REACH;
+    return (uint16_t)lo;
+}
+
+void interleave_merge(uint8_t *a, uint8_t *b, rec_geom_t *g, const interleave_corr_t *c)
+{
+    const uint32_t n = g->n, half = n / 2u;
+    const unsigned lo = interleave_window_lo(g), hi = lo + half;
+    const uint32_t meet = 2u * lo;           /* out[i] reads A[lo + i/2]: ahead of i below, at or behind from here */
 
     if (!corr_is_identity(c)) {
-        if (c->skew.ppm != 0) skew_correct_b(a, b, c);
+        if (c->skew.ppm != 0) skew_correct_b(a, b, lo, hi, c);
         else for (unsigned k = lo; k < hi; k++) b[k] = interleave_correct_b(b[k], c);
     }
-    /* Upper half first, walking down: out[i] = A or B at 256 + i/2 >= 512. */
-    for (uint32_t i = INTERLEAVE_N; i-- > half; ) {
-        const uint32_t k = INTERLEAVE_WIN_LO + i / 2u;
+    /* Upper part first, walking down: out[i] = A or B at lo + i/2 >= 2 lo. */
+    for (uint32_t i = n; i-- > meet; ) {
+        const uint32_t k = lo + i / 2u;
         a[i] = (i & 1u) ? b[k] : a[k];
     }
-    /* Lower half, walking up: out[i] = A or B at 256 + i/2 < 512. */
-    for (uint32_t i = 0; i < half; i++) {
-        const uint32_t k = INTERLEAVE_WIN_LO + i / 2u;
+    /* Lower part, walking up: out[i] = A or B at lo + i/2 < 2 lo. */
+    for (uint32_t i = 0; i < meet; i++) {
+        const uint32_t k = lo + i / 2u;
         a[i] = (i & 1u) ? b[k] : a[k];
     }
+    /* A[T] is now at 2 (T - lo); a crossing outside the window is not in the merged record. */
+    if (rec_geom_has_trig(g))
+        g->trig = (g->trig >= lo && g->trig < hi) ? (uint16_t)(2u * (g->trig - lo)) : (uint16_t)REC_TRIG_NONE;
 }

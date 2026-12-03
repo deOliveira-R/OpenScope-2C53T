@@ -71,7 +71,7 @@ _ezw_pixel = .;
  * and the scheduler, the meter UART, USB transfers). */
     */fpga_acq.o(.text.EXINT0_IRQHandler .text.fpga_acq_auto_wait_get .text.fpga_acq_cfg_snapshot
                  .text.fpga_acq_post_edge_get .text.fpga_acq_rate_idx_get .text.fpga_acq_read_channel
-                 .text.fpga_acq_record_core_ordered .text.fpga_acq_task .text.fpga_acq_trig_code_get
+                 .text.fpga_acq_task .text.fpga_acq_trig_code_get
                  .text.fpga_interleave_active .text.fpga_scope_write_reg .text.spi3_set_br .text.spi3_xfer)
     */tasks.o(.text.prvAddCurrentTaskToDelayedList .text.prvResetNextTaskUnblockTime .text.uxTaskGetNumberOfTasks
               .text.vTaskDelay .text.vTaskGenericNotifyGiveFromISR .text.vTaskSuspendAll .text.vTaskSwitchContext
@@ -84,7 +84,8 @@ _ezw_pixel = .;
                    .text.scope_roll_record_code .text.scope_roll_trig_decide .text.scope_roll_trig_hit
                    .text.scope_roll_trig_step)
     */button_scan.o(.text.TMR3_GLOBAL_IRQHandler .text.pin_input_pullup .text.pin_output_pp)
-    */interleave.o(.text.interleave_correct_b .text.interleave_map_b .text.interleave_merge)
+    */interleave.o(.text.interleave_correct_b .text.interleave_map_b .text.interleave_merge
+                   .text.interleave_window_lo)
     */usbd_int.o(.text .text*)
     */key_model.o(.text.key_scan_tick)
     */scope_timebase.o(.text .text*)
@@ -131,7 +132,8 @@ _ezw_record = .;
  * refresh: the view renderers and their table, the status bar, the strip and
  * the measurements, the FFT with CMSIS, libm (cosf, log10f, sqrtf, floorf),
  * nano-printf and the soft-double helpers. */
-    */fpga_acq.o(.text.fpga_acq_frame_generation .text.fpga_acq_record_has_ch .text.fpga_acq_record_interleaved
+    */fpga_acq.o(.text.fpga_acq_frame_generation .text.fpga_acq_record_geom .text.fpga_acq_record_has_ch
+                 .text.fpga_acq_record_interleaved
                  .text.fpga_acq_probes .text.fpga_acq_record_rate_idx .text.fpga_acq_record_time_ordered .text.fpga_get_ch1_buf
                  .text.fpga_get_ch2_buf .text.fpga_record_sample_rate .text.fpga_roll_fifo .text.fpga_trigger_status)
     */status_bar.o(.text .text*)

@@ -170,7 +170,8 @@ static void test_skew_estimate(void)
                 a[k] = q8(110 + 70 * sin(2 * M_PI * 0.08 * k + ph) + 1.5 * grand());
                 b[k] = q8(110 + 70 * sin(2 * M_PI * 0.08 * (k + 0.451) + ph) + 1.5 * grand());
             }
-            interleave_merge(a, b, pass ? &c : NULL);
+            rec_geom_t g = { .n = 1024u, .trig = 512u };   /* today's record: the crossing in the middle */
+            interleave_merge(a, b, &g, pass ? &c : NULL);
             CHECK(il_skew_estimate(a, &e) == IL_SKEW_OK, "record refused (pass %d)", pass);
             s_tau += e.tau;
         }

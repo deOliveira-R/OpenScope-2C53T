@@ -56,7 +56,7 @@ fpga scope selfcal	cmd_fpga_scope_selfcal	0x00	fpga scope selfcal [cancel]     A
 fpga scope trigger	cmd_fpga_scope_trigger	0x00	fpga scope trigger              Trigger: trig.* in force, reg 0x06/0x08, status, record kind, where the window landed\r\n
 fpga scope zero	cmd_fpga_scope_zero	0x00	fpga scope zero                 Record mean vs each channel's 0 V, and the offset DAC in force\r\n
 fpga selftest	cmd_fpga_selftest	0x01	fpga selftest                   Precondition table: SPI3 clk, IDCODE anchor,\r\n                                USART2 state, every driven pin's mode+level\r\n
-fpga unrotate	cmd_fpga_unrotate	0x00	fpga unrotate [on|off]          Time-order strobed records at the seam; trigger at 512 (default on)\r\n
+fpga unrotate	cmd_fpga_unrotate	0x00	fpga unrotate [on|off]          Time-order strobed records at the seam; trigger at its index (default on)\r\n
 fpga usart	cmd_fpga_usart	0x00	fpga usart [on|off]             Bring USART2 up post-config; show CTRL1+RX\r\n
 fwapply	cmd_fwapply	0x01	fwapply                         Install the staged image over the app slot\r\n
 fwload	cmd_fwload	0x02	fwload <size> <crc32hex> [a|b]  Stage an image into W25Q cache slot a/b\r\n  then stream exactly <size> raw bytes (scripts/cdc_flash.py does both)\r\n

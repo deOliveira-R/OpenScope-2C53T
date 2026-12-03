@@ -364,14 +364,15 @@ bool tpos_px(int trig_x, int x, int dy)
 scope_placement_t g_place = { .trig_x = -1 };
 
 /* The hardware trigger point of a time-ordered record (trig_edge_anchor_of,
- * dsp/trig_edge.h): the known index when our core ordered the record, else a
- * search near index 512. The mask test uses the same function, so it aligns
- * on the crossing the glass shows. Returns the index or -1. */
-static int hw_trigger_anchor(const scope_state_t *ss, const volatile uint8_t *buf, bool *exact)
+ * dsp/trig_edge.h): the known index when the record's geometry names its
+ * trigger index, else a search near it (near the middle when it names none).
+ * The mask test uses the same function, so it aligns on the crossing the
+ * glass shows. Returns the index or -1. */
+static int hw_trigger_anchor(const scope_state_t *ss, const volatile uint8_t *buf, const rec_geom_t *g,
+                             bool *exact)
 {
-    return trig_edge_anchor_of(buf, trig_level_rec((adc_raw_t){ fpga_acq_trig_code_get() }),
-                               ss->trigger.edge == TRIG_RISING,
-                               fpga_acq_record_core_ordered(), exact);
+    return trig_edge_anchor_of(buf, g, trig_level_rec((adc_raw_t){ fpga_acq_trig_code_get() }),
+                               ss->trigger.edge == TRIG_RISING, exact);
 }
 
 /* Free-run window: from index 0. */
@@ -393,6 +394,7 @@ static uint16_t view_free_run(scope_placement_t *pl, uint8_t L)
  * edge search about the record's midline; else free-run (a flat record, or
  * no crossing: the level outside the signal, which is AUTO behaviour).
  *
+ * g is the record's geometry (dsp/rec_geom.h): its length and trigger index.
  * Returns the record index window column 0 shows (what `spi3 frame` prints
  * as off). Fills *pl: the window placed at zoom L (the plan's; 1 for the
  * general held-record path, which pivots on the column left in pl->trig_x),
@@ -400,7 +402,7 @@ static uint16_t view_free_run(scope_placement_t *pl, uint8_t L)
  * *back_q8 (may be NULL) how far before the anchor sample the crossing lies,
  * in 1/256 sample (0 when nothing was locked). */
 uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
-                                          const volatile uint8_t *src_buf, uint8_t L,
+                                          const volatile uint8_t *src_buf, const rec_geom_t *g, uint8_t L,
                                           int16_t *back_q8, scope_placement_t *pl)
 {
     pl->trig_x = -1;
@@ -409,7 +411,7 @@ uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
     if (!ss->soft_trigger || src_buf == NULL)
         return view_free_run(pl, L);
 
-    const int32_t N = (int32_t)FPGA_ADC_BUF_SIZE;
+    const int32_t N = (int32_t)g->n;
 
     /* Horizontal position: the column the trigger point should land on,
      * stock's 150 + hpos with hpos +-150 (scope_geom.h). */
@@ -420,7 +422,7 @@ uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
     scope_geom_span(L, tx, &before, &after);
 
     /* 1. Hardware anchor: a time-ordered record carries the hardware trigger
-     *    at index 512, and the crossing there is the event that fired. Our
+     *    at its trigger index, and the crossing there is the event that fired. Our
      *    core's level is exact on both converters, so either channel as the
      *    source is anchored this way. The test is on the record's state, not
      *    on the buffer address, so `spi3 frame`, which passes a snapshot
@@ -430,7 +432,7 @@ uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
      *    re-finds it on its interpolated copy for the same reason,
      *    0x08021EF0). */
     if (fpga_acq_record_time_ordered()) {
-        int a = hw_trigger_anchor(ss, src_buf, &pl->exact);
+        int a = hw_trigger_anchor(ss, src_buf, g, &pl->exact);
         if (a >= 1) {
             /* From the search, a >= 1 means the level is 4..251 and the clamp
              * in trig_level_rec() never acts; at the core's index the level
@@ -451,7 +453,7 @@ uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
      * locks regardless of DC offset; trigger.level shifts it from there
      * (SCOPE_H px == 256 counts). Min/max over the whole record. */
     uint8_t mn = 255, mx = 0;
-    for (uint16_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) {
+    for (int32_t i = 0; i < N; i++) {
         uint8_t s = src_buf[i];
         if (s < mn) mn = s;
         if (s > mx) mx = s;
@@ -472,7 +474,7 @@ uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
      *    trig_edge.h (tests/test_trig_edge.c [7]-[9]). */
     const int lo = (int)before;
     const int hi = (int)N - (int)after;           /* last anchor that fits, +1 */
-    int a = trig_edge_search(src_buf, (int)FPGA_ADC_BUF_SIZE, lo, hi, thr,
+    int a = trig_edge_search(src_buf, (int)N, lo, hi, thr,
                              ss->trigger.edge == TRIG_RISING, 3u,
                              ss->trigger.mode == TRIG_SINGLE ? 0u : 1u);
     /* -1 is no crossing. A crossing at index lo itself is treated as none
@@ -517,13 +519,14 @@ void view_build(const scope_state_t *ss, const volatile uint8_t *b1,
 {
     const volatile uint8_t *src =
         (ss->trigger.source == TRIG_SRC_CH2 && b2) ? b2 : (b1 ? b1 : b2);
-    const int32_t N = (int32_t)FPGA_ADC_BUF_SIZE;
+    const rec_geom_t g = *fpga_acq_record_geom();   /* the record's length and trigger index */
+    const int32_t N = (int32_t)g.n;
     uint32_t r = PV_RATIO_ONE;
     const uint8_t L = view_plan(ss, &r);
     g_view_first = 0;
     g_view_end = SCOPE_GEOM_COLS;
     if (L != 0u) {
-        (void)scope_soft_trigger_offset(ss, src, L, NULL, &g_place);
+        (void)scope_soft_trigger_offset(ss, src, &g, L, NULL, &g_place);
         scope_geom_fill(b1, N, &g_place.win, yt_cols[0], SCOPE_GEOM_COLS);
         scope_geom_fill(b2, N, &g_place.win, yt_cols[1], SCOPE_GEOM_COLS);
         return;
@@ -533,7 +536,7 @@ void view_build(const scope_state_t *ss, const volatile uint8_t *b1,
      * on that sample (on the crossing itself, to 1/1000 sample, when
      * zoomed in) and scale time about it. */
     int16_t back = 0;
-    (void)scope_soft_trigger_offset(ss, src, 1u, &back, &g_place);
+    (void)scope_soft_trigger_offset(ss, src, &g, 1u, &back, &g_place);
     const int32_t pc = (g_place.trig_x >= 0) ? g_place.trig_x : SCOPE_GEOM_CENTER_COL;
     int32_t pos0 = (g_place.win.u0 + pc) * 1000 - pc * (int32_t)r;
     if (r < PV_RATIO_ONE && g_place.trig_x >= 0)
@@ -573,7 +576,7 @@ uint16_t scope_ui_soft_trigger_offset(const volatile uint8_t *src_buf, int16_t *
     const scope_state_t *ss = scope_state_get();
     const uint8_t L = view_plan(ss, NULL);
     scope_placement_t pl = { .trig_x = -1 };
-    const uint16_t off = scope_soft_trigger_offset(ss, src_buf, L ? L : 1u, NULL, &pl);
+    const uint16_t off = scope_soft_trigger_offset(ss, src_buf, fpga_acq_record_geom(), L ? L : 1u, NULL, &pl);
     *trig_x = pl.trig_x;
     *anchor = pl.anchor;
     *exact  = pl.anchor == VIEW_ANCHOR_HW && pl.exact;

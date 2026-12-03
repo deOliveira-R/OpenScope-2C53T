@@ -11,11 +11,15 @@
  * timebase <= 3, with even = A and odd = B for every mask (decoded at
  * 0x08025970-0x080259D4).
  *
- * The record keeps the 1024-sample size every consumer assumes: the merge
- * takes A[256..767] and B[256..767], the centre half of each converter's
- * record. After un-rotation the trigger is at A[512], which lands at merged
- * index 2 * (512 - 256) = 512 — the same place as in a normal record. The cost
- * is the time span: 4.1 us at 250 MS/s instead of 8.2 us.
+ * The merged record keeps the n samples of the record it came from: the merge
+ * takes A[lo..lo + n/2) and B[lo..lo + n/2), half of each converter's record,
+ * the window [T - n/4, T + n/4) about the record's trigger index T (its
+ * middle when it has none), clamped inside the record with room for the skew
+ * FIR (interleave_window_lo). The crossing at A[T] lands at merged index
+ * 2 * (T - lo), which the merge writes into the record's geometry
+ * (dsp/rec_geom.h). On today's core T = 512 of 1024: the window is 256..767
+ * and the crossing stays at 512. The cost is the time span: 4.1 us at
+ * 250 MS/s instead of 8.2 us.
  *
  * CONVERTER B CORRECTION (parity ilplus), applied to B before the merge, in
  * this order:
@@ -49,8 +53,9 @@
  *    renormalised to unit DC gain so a level stays where step 1 put it, and
  *    delta = 0 is exactly the identity.
  *
- *    No record-edge case: the merge uses B[256..767], and the taps of B[k]
- *    read B[k-4..k+4] and A[k-3..k+4], all inside [252, 771] of the 1024.
+ *    No record-edge case: the taps of B[k] read B[k-4..k+4] and A[k-3..k+4]
+ *    (IL_SKEW_REACH either side), and the window is clamped so that they
+ *    stay inside the record (256..767 of 1024 reads 252..771).
  *
  * The identity (no knots, gain 1, offset 0, skew 0) leaves B untouched. All
  * numbers are the unit's own, set at run time, never compiled in.
@@ -62,14 +67,20 @@
 #include <stdbool.h>
 
 #include "../util/units.h"   /* ppm_period_t */
+#include "rec_geom.h"            /* rec_geom_t */
 
-#define INTERLEAVE_N        1024u   /* record length in and out */
-#define INTERLEAVE_WIN_LO    256u   /* first converter sample used */
+/* The merged record the skew estimate (interleave_cal.c, `fpga interleave
+ * skew measure`) analyses: today's core's record length. The merge itself
+ * takes its length from the record's geometry. */
+#define INTERLEAVE_N        1024u
 
 #define IL_KNOTS_MAX           5u     /* the self-cal's five DAC levels */
 #define IL_KNOT_SCALE        100      /* knots in 1/100 record unit */
 #define IL_KNOT_MAX_C      25500      /* 255.00 */
 #define IL_SKEW_TAPS_N        17u     /* = IL_SKEW_TAPS (interleave_skew_taps.h) */
+/* Converter samples either side of B[k] the skew FIR reads: its 17 merged
+ * taps span 8 merged samples each way, 4 of each converter. */
+#define IL_SKEW_REACH         ((IL_SKEW_TAPS_N - 1u) / 4u)
 #define IL_SKEW_PPM_MAX   150000      /* |tau - 0.5| <= 0.15 period: the Farrow fit range */
 
 typedef struct {
@@ -110,10 +121,18 @@ float interleave_map_b(float b, const interleave_corr_t *c);
 /* Correct one converter-B sample (level map only, rounded, clamped). */
 uint8_t interleave_correct_b(uint8_t b, const interleave_corr_t *c);
 
-/* Merge in place: `a` holds converter A's 1024 samples on entry and the
- * 1024-sample merged record on return. With a correction, the window
- * b[256..767] is rewritten in place with corrected B (the rest of `b` keeps
- * its raw values); without one (`c` NULL or identity) `b` is only read. */
-void interleave_merge(uint8_t *a, uint8_t *b, const interleave_corr_t *c);
+/* The first converter sample the merge of a record with geometry g takes:
+ * the n/2-sample window centred on the trigger index (rec_geom_search_centre),
+ * clamped to [IL_SKEW_REACH, n/2 - IL_SKEW_REACH]. n/4 for a record with the
+ * crossing in the middle or none: 256 of 1024. */
+uint16_t interleave_window_lo(const rec_geom_t *g);
+
+/* Merge in place: `a` holds converter A's g->n samples on entry and the
+ * g->n-sample merged record on return. With a correction, the window
+ * b[lo..lo + n/2) is rewritten in place with corrected B (the rest of `b`
+ * keeps its raw values); without one (`c` NULL or identity) `b` is only
+ * read. g->trig becomes the merged record's trigger index, 2 * (T - lo), or
+ * REC_TRIG_NONE when the record had none or it fell outside the window. */
+void interleave_merge(uint8_t *a, uint8_t *b, rec_geom_t *g, const interleave_corr_t *c);
 
 #endif

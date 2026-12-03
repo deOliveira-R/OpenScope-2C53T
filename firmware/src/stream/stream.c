@@ -266,10 +266,10 @@ static bool poll_record(void)
     r.fs_hz = fpga_record_sample_rate();
     r.s_per_div = ss->roll ? scope_roll_seconds_per_div(ss->roll_step)
                            : scope_timebase_seconds_per_div(cap.mask ? cap.rate_idx : ss->timebase_idx);
-    r.n = FPGA_ADC_BUF_SIZE;
+    /* n and trig_idx as the record states them (a forced record is in time
+     * order but has no trigger in it) */
+    sf_record_geom(&r, fpga_acq_record_geom());
     const bool ordered = fpga_acq_record_time_ordered();
-    /* a forced record is in time order but has no trigger in it */
-    r.trig_idx = fpga_acq_record_core_ordered() ? (uint16_t)(FPGA_ADC_BUF_SIZE / 2u) : (uint16_t)SF_TRIG_NONE;
     r.flags = (uint8_t)((fpga_acq_record_interleaved() ? SF_REC_INTERLEAVED : 0u) |
                         (ordered ? SF_REC_TIME_ORDERED : 0u) |
                         ((ss->roll || fpga_roll_active()) ? SF_REC_ROLL : 0u) |

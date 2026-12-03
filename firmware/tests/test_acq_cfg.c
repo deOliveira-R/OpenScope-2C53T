@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../src/dsp/acq_cfg.h"
+#include "../src/dsp/acq_timing.h"   /* ACQ_REC_SAMPLES: the core's record length */
 
 static int fails, checks;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; \
@@ -75,7 +76,7 @@ int main(void)
     one.mask = 1; one.il = 1;
     CHECK(acq_cfg_note(&t, &one, 2000u) && t.gen == 1u);
     CHECK(acq_cfg_note(&t, &c, 3000u) && t.gen == 2u && t.stable_since == 3000u);
-    const uint32_t fill = acq_cfg_fill_ms(5.0e6f);   /* 5 MSa/s: 0.2048 ms -> 1 */
+    const uint32_t fill = acq_cfg_fill_ms(5.0e6f, ACQ_REC_SAMPLES);   /* 5 MSa/s: 0.2048 ms -> 1 */
     CHECK(fill == 1u);
     CHECK(!acq_cfg_admit(&t, 3020u, fill, 30u, ACQ_CFG_SETTLE_MS));
     CHECK(acq_cfg_admit(&t, 3061u, fill, 30u, ACQ_CFG_SETTLE_MS));
@@ -97,8 +98,13 @@ int main(void)
     t.stable_since = 4001u;                          /* back to the case below */
 
     /* slow timebase: the window grows with the record */
-    CHECK(acq_cfg_fill_ms(2500.0f) == 410u);         /* 409.6 ms */
-    CHECK(acq_cfg_fill_ms(0.0f) == 1000u);
+    CHECK(ACQ_REC_SAMPLES == 1024u);                 /* today's core (D6) */
+    CHECK(acq_cfg_fill_ms(2500.0f, ACQ_REC_SAMPLES) == 410u);   /* 409.6 ms */
+    CHECK(acq_cfg_fill_ms(0.0f, ACQ_REC_SAMPLES) == 1000u);
+    /* the window follows the record's length, not a fixed 1024: 4096 samples
+     * (item 1's deeper record) at 2.5 kS/s span 1638.4 ms, 512 span 204.8 */
+    CHECK(acq_cfg_fill_ms(2500.0f, 4096u) == 1639u);
+    CHECK(acq_cfg_fill_ms(2500.0f, 512u) == 205u);
     CHECK(!acq_cfg_admit(&t, 4001u + 400u, 410u, 30u, 30u));
     CHECK(acq_cfg_admit(&t, 4001u + 470u, 410u, 30u, 30u));
 

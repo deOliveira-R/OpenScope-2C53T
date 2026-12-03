@@ -42,7 +42,9 @@ static inline uint8_t trig_edge_reg_code(bool falling)
 /* Where a held record's oldest sample is: reply bytes 1-2 of op 04 / op 05,
  *   byte 1 = 0000 F V s9 s8,  byte 2 = s7..s0
  * V = 1 only when the frame reads a held record; the pointer s is then that
- * record's write pointer (a trigger, if any, is at (s + 512) mod 1024).
+ * record's write pointer (a trigger, if any, is at (s + T) mod n: T the
+ * core's trigger index, n its record length, FPGA_CORE_TRIG_INDEX and
+ * 1 << FPGA_CORE_ADDR_W; 512 and 1024 on today's core).
  * F: see trig_hdr_forced. Returns 0..1023, or -1 when no record is held. */
 static inline int trig_seam_from_hdr(uint8_t b1, uint8_t b2)
 {
@@ -51,7 +53,7 @@ static inline int trig_seam_from_hdr(uint8_t b1, uint8_t b2)
 }
 
 /* The record with that seam was held on request (op 09), not by a trigger:
- * it has no crossing at seam + 512. Meaningful only when trig_seam_from_hdr()
+ * it has no crossing at seam + T. Meaningful only when trig_seam_from_hdr()
  * gave a seam and the core has CAP_FORCE. */
 static inline bool trig_hdr_forced(uint8_t b1)
 {

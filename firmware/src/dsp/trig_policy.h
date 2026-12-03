@@ -5,11 +5,12 @@
  * the very code the acquisition task (fpga_acq.c) and the badge (scope_furniture.c) run.
  *
  * WHAT A READ IS. OpenScope's capture core writes both converters into one
- * 1024-sample ring and HOLDS a record when a trigger completes it, or when
+ * ring (its record length) and HOLDS a record when a trigger completes it, or when
  * the firmware asks for one without a trigger (op 09). A read of ops 04/05
  * then is one of
  *   - a triggered record: one moment, both converters, in time order, the
- *     trigger crossing at index 512;
+ *     trigger crossing at the trigger index its geometry names (dsp/rec_geom.h;
+ *     512 of 1024 on today's core);
  *   - a forced record: the same, without a crossing -- Auto's picture of a
  *     signal that does not cross the level;
  *   - nothing held: the ring is still being written and the samples read are

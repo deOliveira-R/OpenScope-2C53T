@@ -34,10 +34,10 @@ void acq_cfg_touch(acq_cfg_track_t *t, uint32_t now_ms)
     t->gen++;
 }
 
-uint32_t acq_cfg_fill_ms(float fs_hz)
+uint32_t acq_cfg_fill_ms(float fs_hz, uint32_t rec_samples)
 {
     if (!(fs_hz > 0.0f)) return 1000u;            /* unknown rate: be generous */
-    const float ms = 1024.0f * 1000.0f / fs_hz;
+    const float ms = (float)rec_samples * 1000.0f / fs_hz;
     if (ms >= 60000.0f) return 60000u;
     uint32_t m = (uint32_t)ms;
     if ((float)m < ms) m++;

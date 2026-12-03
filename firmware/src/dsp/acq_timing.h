@@ -18,6 +18,11 @@
 
 /* Samples in one record. CORE: the core's memory depth. */
 #define ACQ_REC_SAMPLES                 (1u << FPGA_CORE_ADDR_W)
+/* Where a triggered record's crossing is, counted from its oldest sample.
+ * CORE: the core stores FPGA_CORE_PRE_LAST + 1 samples before it (D6: 512,
+ * the middle). The record's geometry carries it (dsp/rec_geom.h); item 1
+ * step s1 makes it n - P, P the core's op 0A register. */
+#define ACQ_REC_TRIG_INDEX              FPGA_CORE_TRIG_INDEX
 
 /* ---- the poll ---------------------------------------------------------- */
 

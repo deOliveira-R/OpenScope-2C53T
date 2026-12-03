@@ -14,10 +14,12 @@
 #include "../dsp/interleave_cal.h"
 #include "../ui/scope_roll.h"
 #include "../dsp/acq_cfg.h"
+#include "../dsp/rec_geom.h"
 #include "../dsp/core_ident.h"
 #include "../dsp/core_status.h"
 
-#define FPGA_ADC_BUF_SIZE     1024   /* samples of one converter in a record */
+#define FPGA_ADC_BUF_SIZE     1024   /* the record buffers' capacity, samples of one converter; a record's
+                                      * own length is in its geometry (fpga_acq_record_geom) */
 
 /* Converter code to record unit offset. New code uses rec_from_raw() and
  * ADC_REC_OFFSET (util/units.h); `make check-adc-offset` counts the uses left. */
@@ -57,10 +59,15 @@ float   fpga_record_sample_rate(void);         /* rate of the published record, 
 uint8_t fpga_acq_record_rate_idx(void);        /* the code the published record was captured at */
 uint8_t fpga_acq_rate_idx_get(void);
 bool    fpga_acq_record_interleaved(void);     /* published CH1 record is the merge of both converters */
-/* The published record is in time order with the trigger at index 512, and
- * its start came from the core's own reply header. */
+/* The published record is in time order: its start came from the core's own
+ * reply header. */
 bool     fpga_acq_record_time_ordered(void);
-bool     fpga_acq_record_core_ordered(void);
+/* The published record's geometry (dsp/rec_geom.h): its length n, its trigger
+ * index (REC_TRIG_NONE unless it is time-ordered and a trigger held it), its
+ * acquisition mode and rate code. Published with the samples; a reader that
+ * needs it to describe the very samples it reads copies it inside a
+ * generation check (fpga_acq_frame_generation), as for fpga_acq_record_cfg. */
+const rec_geom_t *fpga_acq_record_geom(void);
 
 /* ── the task ───────────────────────────────────────────────────────── */
 

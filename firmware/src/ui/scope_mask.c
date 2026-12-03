@@ -161,7 +161,7 @@ static mask_pf_cond_t cond_now(void)
     return c;
 }
 
-void scope_mask_on_commit(const volatile uint8_t *ch1, const volatile uint8_t *ch2,
+void scope_mask_on_commit(const volatile uint8_t *ch1, const volatile uint8_t *ch2, const rec_geom_t *g,
                           bool triggered, bool time_ordered, uint32_t gen)
 {
     /* Each commit advances the generation by 2; a larger step means a
@@ -180,19 +180,15 @@ void scope_mask_on_commit(const volatile uint8_t *ch1, const volatile uint8_t *c
     memset(&f, 0, sizeof(f));
     f.rec[0] = ch1;
     f.rec[1] = ch2;
-    f.len = FPGA_ADC_BUF_SIZE;
     f.triggered = triggered;
     f.time_ordered = time_ordered;
     f.stale = g_stale_next;
     g_stale_next = false;
     f.gen = gen;
     f.cond = cond_now();
-    f.anchor = -1;
-    if (ch1 != NULL && ss->trigger.source != TRIG_SRC_CH2)
-        f.anchor = (int16_t)trig_edge_anchor_of(ch1,
-                        trig_level_rec((adc_raw_t){ fpga_acq_trig_code_get() }),
-                        ss->trigger.edge == TRIG_RISING,
-                        time_ordered && fpga_acq_record_core_ordered(), NULL);
+    mask_pf_frame_locate(&f, ss->trigger.source != TRIG_SRC_CH2 ? ch1 : NULL, g,
+                         trig_level_rec((adc_raw_t){ fpga_acq_trig_code_get() }),
+                         ss->trigger.edge == TRIG_RISING);
 
     mask_pf_state_t before = m->state;
     mask_pf_result_t r = mask_pf_frame(m, &f);

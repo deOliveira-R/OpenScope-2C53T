@@ -16,7 +16,11 @@
  *   default tolerance     PASS   <->  zero tolerance on the same data  FAIL
  * plus each refusal path (untriggered, not ordered, no crossing, settings,
  * span, clipped teach) asserted by reason, and the statistics checked to
- * exclude refused records from the pass rate.
+ * exclude refused records from the pass rate. Last, the records moved so the
+ * crossing sits at 300 or 700 instead of 512 (item 1: a settable trigger
+ * position), located the firmware's way (mask_pf_frame_locate with the
+ * record's geometry): the same verdicts, and a geometry that still says 512
+ * as the negative control.
  */
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +35,8 @@ static int g_run, g_fail;
 
 #define CROSSING 100   /* level 0 = reg 0x08 code 128, record units = 128 - 28 */
 #define PRE      160   /* trigger mid-screen, the default horizontal position */
+#define REC_N   1024u  /* the fixtures' records: 1024 samples, */
+#define CORE_T   512u  /* the crossing at 512 (the core of the time) */
 
 static mask_pf_t M;
 static uint8_t   ENVBUF[MASK_PF_BUF_BYTES];   /* the firmware takes this from the heap */
@@ -54,7 +60,7 @@ static mask_pf_frame_t frame_of(const uint8_t *rec, int gen)
     f.len = 1024;
     f.triggered = true;
     f.time_ordered = true;
-    f.anchor = (int16_t)trig_edge_anchor(rec, (rec_code_t){ CROSSING }, 1);
+    f.anchor = (int16_t)trig_edge_anchor(rec, REC_N, CORE_T, (rec_code_t){ CROSSING }, 1);
     f.gen = (uint32_t)gen;
     f.cond = cond0();
     return f;
@@ -92,7 +98,7 @@ static void run_groups(int (*pred)(const char *), xform_t xf, int arg,
     for (unsigned i = 0; i < MASK_FIXTURE_N; i++) {
         if (!pred(MASK_FIXTURES[i].group)) continue;
         const uint8_t *r = MASK_FIXTURES[i].rec;
-        int a = trig_edge_anchor(r, (rec_code_t){ CROSSING }, 1);
+        int a = trig_edge_anchor(r, REC_N, CORE_T, (rec_code_t){ CROSSING }, 1);
         if (xf) { xf(buf, r, a, arg); r = buf; }
         mask_pf_frame_t f = frame_of(r, MASK_FIXTURES[i].gen);
         f.anchor = (int16_t)a;             /* the alignment the capture had */
@@ -157,7 +163,7 @@ int main(void)
 
     /* ── Anchors: the real function finds the crossing on every sine record. */
     for (unsigned i = 0; i < MASK_FIXTURE_N; i++) {
-        int a = trig_edge_anchor(MASK_FIXTURES[i].rec, (rec_code_t){ CROSSING }, 1);
+        int a = trig_edge_anchor(MASK_FIXTURES[i].rec, REC_N, CORE_T, (rec_code_t){ CROSSING }, 1);
         if (!strcmp(MASK_FIXTURES[i].group, "sq4hz"))
             CHECK(a < 0, "sq4hz gen %d: expected no crossing, got %d", MASK_FIXTURES[i].gen, a);
         else
@@ -329,7 +335,7 @@ int main(void)
     mask_pf_teach_begin(&M, 0x01, PRE, 2);
     static uint8_t clip[1024];
     memcpy(clip, good, 1024);
-    int ca = trig_edge_anchor(clip, (rec_code_t){ CROSSING }, 1);
+    int ca = trig_edge_anchor(clip, REC_N, CORE_T, (rec_code_t){ CROSSING }, 1);
     clip[ca - PRE + 10] = 255;
     fr = frame_of(clip, 1);
     rr = mask_pf_frame(&M, &fr);
@@ -361,6 +367,75 @@ int main(void)
           "CH2 violation: verdict %d ch %d col %d", rr.verdict, rr.first_ch, rr.first_col);
     fr.rec[1] = NULL;
     CHECK(mask_pf_frame(&M, &fr).reason == MASK_PF_R_SPAN, "masked channel missing");
+
+    /* ── The trigger index away from the middle (item 1, s0b). The records
+     *    are rotated so that their crossing moves from about 512 to about T,
+     *    and each is located from its geometry (n, T) as scope_mask_on_commit
+     *    does. A mask taught at T = 300 judges the held-out set at 300 and at
+     *    700 as it did at 512; at 100 and 900 the span (160 samples before
+     *    the trigger, 160 after, plus the margin) runs off the record. With a
+     *    geometry that still says 512 the same records are misjudged. */
+    {
+        static uint8_t rot[MASK_FIXTURE_N][1024];
+        #define AT(i, T) do { for (int j = 0; j < 1024; j++) \
+            rot[i][j] = MASK_FIXTURES[i].rec[(j + 512 - (T) + 1024) & 1023]; } while (0)
+        const rec_code_t crossing = { CROSSING };
+        const uint16_t T0 = 300u;
+        const rec_geom_t g0 = { .n = REC_N, .trig = T0 };
+        mask_pf_init(&M, ENVBUF);
+        unsigned n = 0;
+        for (unsigned i = 0; i < MASK_FIXTURE_N; i++) n += !strcmp(MASK_FIXTURES[i].group, "hpos40");
+        mask_pf_teach_begin(&M, 0x01, PRE, (uint16_t)n);
+        for (unsigned i = 0; i < MASK_FIXTURE_N; i++) {
+            if (strcmp(MASK_FIXTURES[i].group, "hpos40") != 0) continue;
+            AT(i, T0);
+            mask_pf_frame_t fm = frame_of(rot[i], MASK_FIXTURES[i].gen);
+            mask_pf_frame_locate(&fm, rot[i], &g0, crossing, 1);
+            mask_pf_frame(&M, &fm);
+        }
+        CHECK(M.state == MASK_PF_READY && M.teach_got == 6, "taught at T %u: %u of 6", T0, M.teach_got);
+        static const struct { uint16_t T; int pass, span; } at[] = {
+            { 300u, 20, 0 }, { 700u, 20, 0 }, { 100u, 0, 20 }, { 900u, 0, 20 },
+        };
+        for (unsigned t = 0; t < sizeof at / sizeof at[0]; t++) {
+            const rec_geom_t g = { .n = REC_N, .trig = at[t].T };
+            int np = 0, nspan = 0, near = 0;
+            for (unsigned i = 0; i < MASK_FIXTURE_N; i++) {
+                if (!is_heldout(MASK_FIXTURES[i].group)) continue;
+                AT(i, at[t].T);
+                mask_pf_frame_t fm = frame_of(rot[i], MASK_FIXTURES[i].gen);
+                mask_pf_frame_locate(&fm, rot[i], &g, crossing, 1);
+                const int a512 = trig_edge_anchor(MASK_FIXTURES[i].rec, REC_N, CORE_T, crossing, 1);
+                near += (fm.len == REC_N && fm.anchor == a512 - 512 + (int)at[t].T);
+                const mask_pf_result_t res = mask_pf_frame(&M, &fm);
+                np += (res.verdict == MASK_PF_V_PASS);
+                nspan += (res.reason == MASK_PF_R_SPAN);
+            }
+            CHECK(near == 20, "T %u: %d of 20 anchors at the crossing moved by %d", at[t].T, near, (int)at[t].T - 512);
+            CHECK(np == at[t].pass && nspan == at[t].span, "T %u: %d pass (want %d), %d off the record (want %d)",
+                  at[t].T, np, at[t].pass, nspan, at[t].span);
+        }
+        /* Negative control: the records at 300, located as if the crossing
+         * were at 512, anchor on none of their crossings at 300 (these sines
+         * are periodic: about 512 a crossing a whole number of periods later
+         * is found, and the verdict alone could not tell; the span refusals
+         * at 100 and 900 above can). */
+        const rec_geom_t g512 = { .n = REC_N, .trig = CORE_T };
+        int right = 0;
+        for (unsigned i = 0; i < MASK_FIXTURE_N; i++) {
+            if (!is_heldout(MASK_FIXTURES[i].group)) continue;
+            AT(i, T0);
+            mask_pf_frame_t fm = frame_of(rot[i], MASK_FIXTURES[i].gen);
+            mask_pf_frame_locate(&fm, rot[i], &g512, crossing, 1);
+            const int a512 = trig_edge_anchor(MASK_FIXTURES[i].rec, REC_N, CORE_T, crossing, 1);
+            right += (fm.anchor == a512 - 512 + (int)T0);
+        }
+        CHECK(right == 0, "records at 300 located at 512: %d of 20 anchored on the crossing at 300 (want 0)", right);
+        mask_pf_frame_t fm = frame_of(rot[0], 1);
+        mask_pf_frame_locate(&fm, NULL, &g0, crossing, 1);
+        CHECK(fm.anchor == -1 && fm.len == REC_N, "no trigger source in the frame: no anchor");
+        #undef AT
+    }
 
     printf("%d/%d checks passed\n", g_run - g_fail, g_run);
     return g_fail ? 1 : 0;

@@ -27,6 +27,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "../dsp/rec_geom.h"   /* rec_geom_t: a record's length and trigger index */
 
 #define SF_SOF0            0xFBu
 #define SF_SOF1            0x53u
@@ -171,6 +172,15 @@ typedef struct {
     uint8_t  trig_edge, trig_src, trig_mode, cap_mask;
     uint8_t  clip_mask;             /* 1.3: SF_CLIP_*, the channel's samples hold a converter rail run */
 } sf_record_t;
+
+/* A record's n and trig_idx from its geometry (dsp/rec_geom.h): the trigger
+ * index the record names, SF_TRIG_NONE when it names none (a forced record,
+ * one left in ring order). */
+static inline void sf_record_geom(sf_record_t *r, const rec_geom_t *g)
+{
+    r->n = g->n;
+    r->trig_idx = rec_geom_has_trig(g) ? g->trig : (uint16_t)SF_TRIG_NONE;
+}
 
 typedef struct {
     uint32_t    update_count, t_ms;
