@@ -93,6 +93,51 @@ void pv_fill(const volatile uint8_t *rec, int32_t lo, int32_t hi,
     if (end)   *end = e;
 }
 
+/* The lowest code and the highest of points k0..k1 of s (inside the
+ * record), the empty ones left out. False when none has a sample. */
+static bool span_of(const pv_series_t *s, int32_t k0, int32_t k1, uint8_t *lo, uint8_t *hi)
+{
+    uint8_t l = 0xFFu, h = 0x00u;
+    bool any = false;
+    for (int32_t k = k0; k <= k1; k++) {
+        const uint8_t a = s->rec[k * s->stride + s->lo_word];
+        const uint8_t b = s->rec[k * s->stride + s->hi_word];
+        if (rec_span_empty(a, b)) continue;
+        any = true;
+        if (a < l) l = a;
+        if (b > h) h = b;
+    }
+    *lo = any ? l : 0u;
+    *hi = any ? h : 0u;
+    return any;
+}
+
+void pv_fill_span(const pv_series_t *s, int32_t pos0_x1000, uint32_t ratio_x1000,
+                  uint8_t *lo, uint8_t *hi, uint16_t ncols, uint16_t *first, uint16_t *end)
+{
+    uint16_t f = ncols, e = 0;
+    const int32_t r = (int32_t)ratio_x1000;
+    for (uint16_t x = 0; x < ncols; x++) {
+        const int32_t c = pos0_x1000 + (int32_t)x * r;
+        const int32_t edge = c - r / 2;                    /* the column covers (edge, edge + r] */
+        int32_t k0 = floordiv1000(edge) + 1, k1 = floordiv1000(edge + r);
+        if (k0 > k1)                                       /* no point inside: the one whose cell holds c */
+            k0 = k1 = floordiv1000(c + (int32_t)PV_RATIO_ONE / 2);
+        if (k0 < 0) k0 = 0;
+        if (k1 > s->n - 1) k1 = s->n - 1;
+        const bool shown = s->rec != 0 && k0 <= k1 && span_of(s, k0, k1, &lo[x], &hi[x]);
+        if (!shown) {
+            lo[x] = hi[x] = 0u;
+            continue;
+        }
+        if (f == ncols) f = x;
+        e = (uint16_t)(x + 1u);
+    }
+    if (f == ncols) f = e = 0;               /* nothing of the record in view */
+    if (first) *first = f;
+    if (end)   *end = e;
+}
+
 uint8_t pv_view_plan(bool held, float fs_rec, float fs_col, uint8_t L_code,
                      uint32_t *ratio_x1000)
 {

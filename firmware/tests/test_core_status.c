@@ -34,7 +34,7 @@ int main(void)
 
     /* registers against the firmware's copies */
     s = core_status_parse(ok);
-    core_regs_copy_t c = { 0x0C, 0x00, 0xAB, 0x82, 0u, false };
+    core_regs_copy_t c = { 0x0C, 0x00, 0xAB, 0x82, 0u, false, 0u, false };
     CHECK(core_status_reg_diff(&s, &c) == 0);
     c.tb = 0x0B;  CHECK(core_status_reg_diff(&s, &c) == CORE_REG_DIFF_TB);   c.tb = 0x0C;
     c.src = 0x01; CHECK(core_status_reg_diff(&s, &c) == CORE_REG_DIFF_SRC);  c.src = 0x00;
@@ -47,7 +47,8 @@ int main(void)
 
     /* P (op 0A), bytes 16-17, from core D7 on (CAP_TPOS). A D6 repeats byte 15
      * there (the reply above: zeros), so its P is never compared. */
-    CHECK(FPGA_CORE_DBG_I_TPOS_HI == 16 && FPGA_CORE_DBG_I_TPOS_LO == 17 && CORE_STATUS_REPLY_LEN == 18);
+    CHECK(FPGA_CORE_DBG_I_TPOS_HI == 16 && FPGA_CORE_DBG_I_TPOS_LO == 17 && FPGA_CORE_DBG_I_ACQ == 18 &&
+          CORE_STATUS_REPLY_LEN == 19);
     {
         uint8_t d7[CORE_STATUS_REPLY_LEN];
         memcpy(d7, ok, sizeof d7);
@@ -55,13 +56,36 @@ int main(void)
         d7[FPGA_CORE_DBG_I_TPOS_HI] = 0x03; d7[FPGA_CORE_DBG_I_TPOS_LO] = 0xE8;   /* P = 1000 */
         const core_status_t s7 = core_status_parse(d7);
         CHECK(s7.valid && s7.tag == 0xD7 && s7.tpos == 1000u);
-        core_regs_copy_t c7 = { 0x0C, 0x00, 0xAB, 0x82, 1000u, true };
+        core_regs_copy_t c7 = { 0x0C, 0x00, 0xAB, 0x82, 1000u, true, 0u, false };
         CHECK(core_status_reg_diff(&s7, &c7) == 0);
         c7.tpos = 512u;  CHECK(core_status_reg_diff(&s7, &c7) == CORE_REG_DIFF_TPOS);
         c7.has_tpos = false; CHECK(core_status_reg_diff(&s7, &c7) == 0);           /* a core without op 0A */
         d7[FPGA_CORE_DBG_I_TPOS_HI] = d7[FPGA_CORE_DBG_I_TPOS_LO] = 0x07;          /* D6: byte 15 repeated */
-        const core_regs_copy_t c6 = { 0x0C, 0x00, 0xAB, 0x82, FPGA_CORE_RST_TPOS, false };
+        const core_regs_copy_t c6 = { 0x0C, 0x00, 0xAB, 0x82, FPGA_CORE_RST_TPOS, false, 0u, false };
         const core_status_t s6 = core_status_parse(d7);
+        CHECK(s6.valid && core_status_reg_diff(&s6, &c6) == 0);
+    }
+
+    /* reg 0B (op 0B), byte 18, from core D9 on (CAP_PEAK). D7 and D8 send 00 there, a D6
+     * byte 15 again: never compared on them. Only ACQ_PEAK is kept by the core. */
+    {
+        uint8_t d9[CORE_STATUS_REPLY_LEN];
+        memcpy(d9, ok, sizeof d9);
+        d9[FPGA_CORE_DBG_I_TAG] = 0xD9;
+        d9[FPGA_CORE_DBG_I_TPOS_HI] = 0x00; d9[FPGA_CORE_DBG_I_TPOS_LO] = 0x64;   /* P = 100 */
+        d9[FPGA_CORE_DBG_I_ACQ] = FPGA_CORE_ACQ_PEAK;
+        const core_status_t s9 = core_status_parse(d9);
+        CHECK(s9.valid && s9.tag == 0xD9 && s9.tpos == 100u && s9.acq == FPGA_CORE_ACQ_PEAK);
+        core_regs_copy_t c9 = { 0x0C, 0x00, 0xAB, 0x82, 100u, true, FPGA_CORE_ACQ_PEAK, true };
+        CHECK(core_status_reg_diff(&s9, &c9) == 0);
+        c9.acq = 0u;    CHECK(core_status_reg_diff(&s9, &c9) == CORE_REG_DIFF_ACQ);
+        c9.acq = 0xFEu; CHECK(core_status_reg_diff(&s9, &c9) == CORE_REG_DIFF_ACQ);   /* bit 0 alone counts */
+        c9.acq = 0x81u; CHECK(core_status_reg_diff(&s9, &c9) == 0);
+        c9.acq = 0u; c9.has_acq = false; CHECK(core_status_reg_diff(&s9, &c9) == 0);  /* a core without op 0B */
+        d9[FPGA_CORE_DBG_I_ACQ] = 0x07;                                              /* D6: byte 15 repeated */
+        const core_regs_copy_t c6 = { 0x0C, 0x00, 0xAB, 0x82, FPGA_CORE_RST_TPOS, false, 0u, false };
+        d9[FPGA_CORE_DBG_I_TPOS_HI] = d9[FPGA_CORE_DBG_I_TPOS_LO] = 0x07;
+        const core_status_t s6 = core_status_parse(d9);
         CHECK(s6.valid && core_status_reg_diff(&s6, &c6) == 0);
     }
 

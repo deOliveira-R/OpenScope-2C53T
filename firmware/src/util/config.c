@@ -25,10 +25,13 @@
 _Static_assert(sizeof(device_config_t) <= FLASH_REGION_RECORD_MAX,
                "device_config_t no longer fits an append record");
 
-/* The v4 -> v5 upgrade relies on v5 being v4 with fields appended before the
- * checksum: v4's checksum sat where v5's new block starts. */
+/* The upgrades rely on each version being the one before with fields
+ * appended before the checksum: v4's checksum sat where v5's block starts,
+ * v5's where v6's does. */
 _Static_assert(offsetof(device_config_t, meas_ch1_mask) == CONFIG_V4_SIZE - 4u,
-               "v5 must extend v4 at its checksum offset (config_upgrade_v4)");
+               "v5 must extend v4 at its checksum offset (config_upgrade_older)");
+_Static_assert(offsetof(device_config_t, scope_acq_mode) == CONFIG_V5_SIZE - 4u,
+               "v6 must extend v5 at its checksum offset (config_upgrade_older)");
 
 /* The settings live in their own region. This is the ONLY place the storage
  * location is named, and it is named by id — not by address — so the region
@@ -242,24 +245,28 @@ bool config_load(device_config_t *cfg)
     return true;
 }
 
-/* A v4 record (CONFIG_V4_SIZE bytes): its magic, version 4 and its own
- * byte-sum checksum over the first CONFIG_V4_SIZE - 4 bytes must all hold.
- * Then those bytes are v5's leading fields; the v5 block takes its defaults
- * and the result is restamped as v5. False (out untouched) otherwise. */
-static bool config_upgrade_v4(device_config_t *out, const uint8_t *buf, uint32_t len)
+/* An older record (v4: CONFIG_V4_SIZE bytes, v5: CONFIG_V5_SIZE): its magic,
+ * its version (the one of that size) and its own byte-sum checksum over all
+ * but its last 4 bytes must all hold. Then those bytes are this version's
+ * leading fields; the fields appended since take their defaults and the
+ * result is restamped as this version. False (out untouched) otherwise. */
+static bool config_upgrade_older(device_config_t *out, const uint8_t *buf, uint32_t len)
 {
-    const uint32_t body = CONFIG_V4_SIZE - 4u;
+    uint16_t want;
+    if (len == CONFIG_V4_SIZE)      want = 4u;
+    else if (len == CONFIG_V5_SIZE) want = 5u;
+    else return false;
+    const uint32_t body = len - 4u;
     uint32_t magic, sum = 0, stored;
     uint16_t version;
-    if (len != CONFIG_V4_SIZE) return false;
     memcpy(&magic, buf, sizeof magic);
     memcpy(&version, buf + offsetof(device_config_t, version), sizeof version);
     memcpy(&stored, buf + body, sizeof stored);
     for (uint32_t i = 0; i < body; i++) sum += buf[i];
-    if (magic != CONFIG_MAGIC || version != 4u || stored != sum) return false;
+    if (magic != CONFIG_MAGIC || version != want || stored != sum) return false;
 
     device_config_t c;
-    config_init_defaults(&c);                 /* v5 defaults, zeroed padding */
+    config_init_defaults(&c);                 /* this version's defaults, zeroed padding */
     memcpy(&c, buf, body);
     c.version  = CONFIG_VERSION;
     c.checksum = config_compute_checksum(&c);
@@ -298,10 +305,10 @@ static config_load_result_t config_try_load(device_config_t *cfg)
     if (st != FLASH_REGION_OK) {
         return CONFIG_LOAD_IO;
     }
-    if (len == CONFIG_V4_SIZE) {
-        /* The previous layout: upgraded, so an update keeps the settings. */
+    if (len == CONFIG_V4_SIZE || len == CONFIG_V5_SIZE) {
+        /* A previous layout: upgraded, so an update keeps the settings. */
         device_config_t up;
-        if (!config_upgrade_v4(&up, buf, len)) return CONFIG_LOAD_INVALID;
+        if (!config_upgrade_older(&up, buf, len)) return CONFIG_LOAD_INVALID;
         *cfg = up;
         return CONFIG_LOAD_OK;
     }

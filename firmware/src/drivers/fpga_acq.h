@@ -93,7 +93,7 @@ typedef struct {
     uint32_t polls;           /* replies read */
     uint32_t bad;             /* replies that were not a status block */
     uint32_t unlocked;        /* replies with the PLL not locked */
-    uint32_t fixed[5];        /* registers rewritten: timebase, source, level, edge, trigger position */
+    uint32_t fixed[6];        /* registers rewritten: timebase, source, level, edge, trigger position, reg 0B */
     bool     check_on;        /* rewrite a register that differs from the firmware's copy twice running */
 } fpga_core_watch_t;
 fpga_core_watch_t fpga_core_watch(void);
@@ -104,7 +104,7 @@ uint32_t fpga_acq_reg_writes_refused(void);   /* setting changes not sent: no us
 uint32_t fpga_acq_kind_count(unsigned i);      /* records by the op 05 header: 0 held, 1 not held, 2 held without a PC0 edge, 3 PC0 edge but not held */
 uint32_t fpga_acq_force_count(unsigned i);     /* AUTO without a trigger, op 09: 0 requests, 1 forced records read, 2 reads that found the record not ready */
 uint32_t fpga_acq_fresh_restarts(void);        /* core captures restarted on RUN / SINGLE arm so no stale record is shown */
-uint32_t fpga_acq_seam_count(unsigned i);      /* held records: 0 ordered by the header's seam, 1 without a seam */
+uint32_t fpga_acq_seam_count(unsigned i);      /* held records: 0 ordered by the header's seam, 1 pairs refused (headers disagree) */
 
 /* Timing probes of the record path, for sizing a deeper record (item 1,
  * step s0a): cycles of the DWT counter (started by fault_init), the last and
@@ -157,6 +157,22 @@ typedef struct {
 } fpga_tpos_info_t;
 void    fpga_acq_tpos_force(bool on, uint16_t p);
 fpga_tpos_info_t fpga_acq_tpos_info(void);
+/* The acquisition mode (op 0B, dsp/acq_mode.h): peak-detect records, asked of
+ * a core with CAP_PEAK while the setting (tb.acq), the view and the users
+ * allow it. The acquisition task writes it; every record's kind comes from
+ * its own header (the published geometry's acq). */
+typedef struct {
+    bool     has;           /* the loaded core has op 0B (CAP_PEAK): the setting can act */
+    uint8_t  setting;       /* tb.acq (acq_mode_t) */
+    uint8_t  want;          /* what op 0B should hold, last worked out (acq_mode_reg) */
+    uint8_t  in_force;      /* what it was last written (0 after a load) */
+    bool     peak_next;     /* the next capture will be a peak record: P counts points */
+    uint32_t writes;        /* op 0B frames sent since boot */
+    uint32_t peak_records;  /* peak records published since boot */
+    uint32_t refused;       /* held pairs refused: their two headers disagreed (trig_hdr_pair) */
+} fpga_acq_mode_info_t;
+fpga_acq_mode_info_t fpga_acq_mode_info(void);
+bool    fpga_acq_core_peak(void);              /* the loaded core has op 0B (CAP_PEAK) */
 
 /* Make the stored timebase and trigger level and the core's registers agree
  * at boot. main() calls them once the settings are loaded; they take no lock. */

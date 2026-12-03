@@ -13,6 +13,7 @@ package core_pkg;
   localparam logic [7:0] OP_LEVEL    = 8'h08;   // 08 vv  trigger level, raw code
   localparam logic [7:0] OP_FORCE    = 8'h09;   // 09     hold a record without a trigger (see capture.sv); not a register
   localparam logic [7:0] OP_TPOS     = 8'h0A;   // 0A hh ll  trigger position P, hh = high byte (see TPOS_*); taken after ll
+  localparam logic [7:0] OP_ACQ      = 8'h0B;   // 0B vv  acquisition mode (ACQ_*): peak-detect records (D9)
   // E0..EF exist only in OpenScope's core. Never send them to another design.
   localparam logic [7:0] OP_DBG_STAT = 8'hE0;   // E0     status block
   localparam logic [7:0] OP_DBG_T50  = 8'hE1;   // E1 vv  bench: 50 MS/s sample cycles
@@ -36,7 +37,12 @@ package core_pkg;
   localparam logic [7:0] SEAM_VALID    = 8'h04;   // byte 1 bit 2: bytes 1-2 hold the seam of a held record
   localparam logic [7:0] SEAM_HI_MASK  = 8'h03;   // byte 1 bits 1:0 = seam bits 9:8; byte 2 = seam bits 7:0
   localparam logic [7:0] SEAM_FORCED   = 8'h08;   // byte 1 bit 3, with SEAM_VALID: the record was held by op 09, not by a trigger
-  localparam logic [7:0] SEAM_B1_MASK  = 8'hF4;   // byte 1 & this == SEAM_VALID, else no seam is given
+  // SEAM_PEAK: the record holds (min, max) pairs of words, a peak-detect record (ACQ_PEAK).
+  // Bits 5:4 stay free for seam bits 11:10 of a deeper record (the 4096 prototype put them there). A firmware that
+  // knows only D8 masks bits 7:4 (F4) and so reads a peak record as "no seam given": it never takes the pairs for
+  // samples. Every free bit of byte 1 lies in that mask, so no choice would show it a valid seam.
+  localparam logic [7:0] SEAM_PEAK     = 8'h40;   // byte 1 bit 6, with SEAM_VALID: a peak-detect record (D9)
+  localparam logic [7:0] SEAM_B1_MASK  = 8'hB4;   // byte 1 & this == SEAM_VALID, else no seam is given
   localparam int SEAM_I_HI = 1;                   // reply byte with the flags and seam bits 9:8
   localparam int SEAM_I_LO = 2;                   // reply byte with seam bits 7:0
   localparam int REC_FIRST_SAMPLE = 3;            // reply byte of sample 0
@@ -67,7 +73,8 @@ package core_pkg;
   localparam int DBG_I_EDGE = 14;                 // {hysteresis, 00, edge}
   localparam int DBG_I_NLOST = 15;                // times the PLL lost lock
   localparam int DBG_I_TPOS_HI = 16;              // trigger position P (op 0A, as clamped), bits 15:8
-  localparam int DBG_I_TPOS_LO = 17;              // ... bits 7:0; the bytes after it are 00
+  localparam int DBG_I_TPOS_LO = 17;              // ... bits 7:0
+  localparam int DBG_I_ACQ = 18;                  // reg 0B as written (ACQ_* bits; D9); the bytes after it are 00
   localparam logic [7:0] DBG_STATE_LOCK = 8'h80;  // state byte: PLL locked
   localparam logic [7:0] DBG_STATE_PAIR = 8'h40;  // state byte: this frame belongs to a held pair
   localparam logic [7:0] DBG_STATE_FORCED = 8'h04;   // state byte: the held record was forced (op 09)
@@ -92,13 +99,14 @@ package core_pkg;
   localparam logic [7:0] CAP_LOCKRST = 8'h08;   // capture held until the PLL has locked; E0 byte 15 counts losses
   localparam logic [7:0] CAP_FORCE   = 8'h10;   // op 09 holds a record without a trigger; byte 1 bit 3 of ops 04/05 marks it
   localparam logic [7:0] CAP_TPOS    = 8'h20;   // op 0A sets the trigger position; E0 bytes 16-17 read it back
-  // 8'h40 is kept for peak-detect records (planned as D9), which leaves CAP_RPEAK the last free bit of this byte.
+  localparam logic [7:0] CAP_PEAK    = 8'h40;   // op 0B: peak-detect records; byte 1 bit 6 of ops 04/05 marks one; E0 byte 18
   localparam logic [7:0] CAP_RPEAK   = 8'h80;   // op 03 bytes 5-8: each converter's min and max since the op 03 before
-  localparam logic [7:0] CAPS        = CAP_SEAM | CAP_EDGE | CAP_REAL50 | CAP_LOCKRST | CAP_FORCE | CAP_TPOS | CAP_RPEAK;
+  // Every bit of this byte is now taken: a further capability needs a second capability byte.
+  localparam logic [7:0] CAPS        = CAP_SEAM | CAP_EDGE | CAP_REAL50 | CAP_LOCKRST | CAP_FORCE | CAP_TPOS | CAP_PEAK | CAP_RPEAK;
 
   // ---- SPI framing
   // The SPI slave tells reply bytes 0 .. 2^BYTE_I_W - 1 apart; later ones count as the last. It must reach the
-  // highest single byte position above (DBG_I_TPOS_LO); the samples of ops 04/05 need only "REC_FIRST_SAMPLE or later".
+  // highest single byte position above (DBG_I_ACQ); the samples of ops 04/05 need only "REC_FIRST_SAMPLE or later".
   localparam int BYTE_I_W = 5;                    // reply bytes 0..31 told apart
 
   // ---- clock and record geometry
@@ -114,6 +122,21 @@ package core_pkg;
   localparam int TPOS_MAX = DEPTH - 1;           // at least one sample before the crossing
   localparam logic [ADDR_W-1:0] RST_TPOS = DEPTH / 2;   // until op 0A: the crossing in the middle, as in D6 and before
   localparam int TRIG_INDEX = DEPTH - RST_TPOS;  // a held record's trigger crossing, counted from the seam, until op 0A
+  // ---- peak detect (op 0B, ACQ_PEAK; D9)
+  // A peak-detect record stores per point the minimum and the maximum of each converter over every converter sample
+  // since the point before (peak.sv says which samples exactly): two words, {B min, A min} at an even address,
+  // then {B max, A max}. A record then holds DEPTH / 2 points. P (op 0A) counts points in such a record: the register
+  // keeps the request clamped to TPOS_MIN..TPOS_MAX whatever the mode, and a peak record uses P or TPOS_MAX_PEAK,
+  // whichever is smaller (P = 600 is 511 points in a peak record and 600 samples again in a normal one; E0 reads
+  // the register, 600). The crossing point's min word is at (seam + DEPTH - 2P) mod DEPTH, its max word after it.
+  // A point with no converter sample in it (only right after the converter clocks change from 50 MS/s:
+  // M50_SWITCH_CYCLES) reads min > max: LIVE_EMPTY_MIN, LIVE_EMPTY_MAX.
+  localparam logic [7:0] ACQ_PEAK = 8'h01;       // reg 0B bit 0: peak-detect records where the timebase allows them
+  // Two memory writes per point need two core clock cycles per point: a divider of at least this, and not the
+  // 50 MS/s timebase (its samples follow the converter clock, two or three cycles apart). Below it, and at
+  // TB_50MS, ACQ_PEAK is ignored: the records are normal and their header says so (tb_room below).
+  localparam int PEAK_MIN_DIV = 2;               // core clock cycles per point that its two writes need
+  localparam int TPOS_MAX_PEAK = DEPTH / 2 - 1;  // at least one point before the crossing point
   localparam int READY_PULSE_CYCLES = 1023;      // PC0 low for this many core clock cycles (8.2 us) when a pair starts
   // After the converter clocks change between 125 and 50 MHz, the input registers hold no sample for this many cycles
   // (adc_front.sv va/vb). In tb/tb.sv (converter output delay 2..4 ns, outputs in mid-change for 4 ns after each
@@ -140,6 +163,8 @@ package core_pkg;
     logic [2:0] t50a;        // 50 MS/s: sample cycle of converter A (debug)
     logic [2:0] t50b;        // 50 MS/s: sample cycle of converter B (debug)
     logic [ADDR_W-1:0] tpos; // trigger position P (op 0A), already clamped to TPOS_MIN..TPOS_MAX
+    logic       acq_peak;    // reg 0B: ACQ_PEAK requested
+    logic       tb_room;     // tb_room(tb): the timebase leaves room for peak (kept with tb by cmd.sv)
   } cfg_t;
   localparam logic [7:0] RST_TB  = 8'h08;
   localparam logic [7:0] RST_SRC = 8'h00;
@@ -167,6 +192,25 @@ package core_pkg;
       8'h12: tb_divider = 18'd50000;   8'h13: tb_divider = 18'd100000;
       default: tb_divider = 18'd250000; // 0x14 and the roll codes: 500 S/s
     endcase
+  endfunction
+
+  // The timebase code leaves room for peak-detect records (PEAK_MIN_DIV, not TB_50MS): a table of all 256 codes made
+  // from tb_divider when the design is built, so in hardware it is a plain function of the code's 8 bits, with no
+  // divider and no compare. cmd.sv keeps it with the timebase (cfg_t tb_room), so only a still bit crosses to the
+  // core clock.
+  function automatic logic tb_room(input logic [7:0] tb);
+    integer c;
+    tb_room = 1'b0;
+    for (c = 0; c < 256; c = c + 1)
+      if (tb == 8'(c)) tb_room = (tb_divider(8'(c)) >= 18'(PEAK_MIN_DIV)) && (8'(c) != TB_50MS);
+  endfunction
+
+  // P -> the words a capture stores from the crossing on (the crossing's own included): P samples in a normal
+  // record, 2 min(P, TPOS_MAX_PEAK) words in a peak record.
+  function automatic logic [ADDR_W-1:0] tpos_words(input logic [ADDR_W-1:0] p, input logic peak);
+    if (!peak)                                 tpos_words = p;
+    else if (p > ADDR_W'(TPOS_MAX_PEAK))       tpos_words = ADDR_W'(2 * TPOS_MAX_PEAK);
+    else                                       tpos_words = {p[ADDR_W-2:0], 1'b0};
   endfunction
 endpackage
 `default_nettype wire

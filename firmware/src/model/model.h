@@ -642,7 +642,7 @@ extern const uint8_t model_fft_avg_counts[MODEL_FFT_AVG_STEPS];
 MODEL_PROP_FNS(ch_enabled)  MODEL_PROP_FNS(ch_vdiv)     MODEL_PROP_FNS(ch_coupling)
 MODEL_PROP_FNS(ch_probe)    MODEL_PROP_FNS(ch_bw)       MODEL_PROP_FNS(ch_pos)
 MODEL_PROP_FNS(ch_meas)     MODEL_PROP_FNS(tb_code)     MODEL_PROP_FNS(tb_roll)
-MODEL_PROP_FNS(tb_rollstep) MODEL_PROP_FNS(trig_mode)   MODEL_PROP_FNS(trig_edge)
+MODEL_PROP_FNS(tb_rollstep) MODEL_PROP_FNS(tb_acq)      MODEL_PROP_FNS(trig_mode)   MODEL_PROP_FNS(trig_edge)
 MODEL_PROP_FNS(trig_source) MODEL_PROP_FNS(trig_level)  MODEL_PROP_FNS(trig_x)
 MODEL_PROP_FNS(trig_soft)   MODEL_PROP_FNS(view_mode)   MODEL_PROP_FNS(view_persist)
 MODEL_PROP_FNS(view_math)   MODEL_PROP_FNS(view_cursor) MODEL_PROP_FNS(view_ts)
@@ -667,6 +667,7 @@ bool meas_label(const prop_desc_t *p, int32_t bit, char *out, size_t n);
 bool fft_meas_label(const prop_desc_t *p, int32_t bit, char *out, size_t n);
 extern const char *const lbl_view_mode[];
 extern const char *const lbl_view_persist[];
+extern const char *const lbl_tb_acq[];
 extern const char *const lbl_view_math[];
 extern const char *const lbl_view_cursor[];
 

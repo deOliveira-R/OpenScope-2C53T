@@ -208,6 +208,13 @@ typedef struct {
      * scope_adjust_timebase() / fpga_apply_roll() so the FPGA follows. */
     bool            roll;
     uint8_t         roll_step;
+
+    /* The acquisition mode the user asks for (tb.acq, acq_mode_t,
+     * dsp/acq_mode.h): normal records or peak-detect records. A wish: the
+     * acquisition task asks the core for peak records only where they can be
+     * drawn and no user needs samples (acq_mode_reg), and only a core with
+     * CAP_PEAK is asked at all. Persisted. */
+    uint8_t         acq_mode;
 } scope_state_t;
 
 /* The value of results setting r (view_results_t, view_table.h): true when

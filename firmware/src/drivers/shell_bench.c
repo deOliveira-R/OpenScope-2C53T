@@ -1801,8 +1801,12 @@ void cmd_spi3_frame(void)
      * R about column tx (zoom while paused, C14); off is then the
      * one-sample-per-column window the pivot sample (off + tx) comes from.
      * n, trig: the record's geometry (dsp/rec_geom.h): its length and the
-     * index of its trigger crossing, n - P (-1: none, e.g. a forced record). */
-    usb_debug_printf("FRAME gen=%lu coherent=%u src=CH%u off=%u soft=%u tx=%d anchor=%u ord=%u L=%u R=%lu exact=%u n=%u trig=%d\r\n",
+     * index of its trigger crossing, n - P (-1: none, e.g. a forced record).
+     * acq: what the record holds, from its own header. A peak record's n and
+     * trig count words, off and R points (one per column): points=n/2, and
+     * tpoint the crossing point (its min word is trig); the dumps below are
+     * its words, min then max of each point. */
+    usb_debug_printf("FRAME gen=%lu coherent=%u src=CH%u off=%u soft=%u tx=%d anchor=%u ord=%u L=%u R=%lu exact=%u n=%u trig=%d acq=%s points=%u tpoint=%d\r\n",
                      (unsigned long)g1,
                      (unsigned)(g1 == g0 && !(g0 & 1u)),
                      (unsigned)src_ch, (unsigned)off,
@@ -1811,7 +1815,9 @@ void cmd_spi3_frame(void)
                      (unsigned)fpga_acq_record_time_ordered(),
                      (unsigned)scope_ui_view_factor(),
                      (unsigned long)scope_ui_view_ratio(),
-                     (unsigned)exact, (unsigned)geom.n, rec_geom_has_trig(&geom) ? (int)geom.trig : -1);
+                     (unsigned)exact, (unsigned)geom.n, rec_geom_has_trig(&geom) ? (int)geom.trig : -1,
+                     rec_geom_is_peak(&geom) ? "peak" : "normal", (unsigned)rec_geom_points(&geom),
+                     rec_geom_has_trig(&geom) ? (int)rec_geom_trig_point(&geom) : -1);
     spi3_frame_dump("CH1", s1);
     spi3_frame_dump("CH2", s2);
 }

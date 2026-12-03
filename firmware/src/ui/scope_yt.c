@@ -102,8 +102,11 @@ typedef struct {
     bool         demo;                      /* no record has ever arrived: the demo picture */
     uint32_t     demo_phase;
     const volatile uint8_t *b1, *b2;        /* the window's columns (yt_cols): each one's lowest code ... */
-    const volatile uint8_t *h1, *h2;        /* ... and its highest: yt_cols_hi in roll, else b1, b2 (one sample) */
-    bool         spans;                     /* roll points are each step's extremes (scope_roll.h) */
+    const volatile uint8_t *h1, *h2;        /* ... and its highest: yt_cols_hi where the columns are spans
+                                             * (g_span.hi), else b1, b2 (one sample) */
+    bool         spans;                     /* each column is a span of the signal, not one instant: roll
+                                             * points that are each step's extremes (scope_roll.h), a peak
+                                             * record's points, a record zoomed out past a sample a column */
     autofit_t    a1, a2;                    /* the two maps (yt_fits); off without a record */
     pm_set_t     pm;                        /* the edge tags */
     cur_layer_t  cl;                        /* the cursor layer */
@@ -176,14 +179,17 @@ static void yt_prepare(yt_frame_t *f, const plot_pane_t *p, uint32_t frame)
     uint16_t roll_n = 0u;
     if (f->roll) roll_n = view_build_roll(&f->spans);
     f->record = f->roll ? roll_n > 0u : (fpga_data_ready() && b1 != NULL && b2 != NULL);
-    /* The columns' lowest and highest codes: a roll point's extremes, a
-     * record's one sample (the same array twice). */
+    /* The columns' lowest and highest codes: a record's one sample (the same
+     * array twice); a roll point's extremes and a span column's lowest and
+     * highest code (yt_cols_hi) are set below. */
     f->b1 = yt_cols[0];
     f->b2 = yt_cols[1];
-    f->h1 = f->roll ? yt_cols_hi[0] : yt_cols[0];
-    f->h2 = f->roll ? yt_cols_hi[1] : yt_cols[1];
+    f->h1 = yt_cols[0];
+    f->h2 = yt_cols[1];
 
     if (f->roll) {
+        f->h1 = yt_cols_hi[0];
+        f->h2 = yt_cols_hi[1];
         mask_overlay_off();
         /* Roll points are taken at the settings now in force (a change
          * empties the FIFO's meaning only as the points scroll out). */
@@ -208,6 +214,12 @@ static void yt_prepare(yt_frame_t *f, const plot_pane_t *p, uint32_t frame)
         const uint32_t vb0 = DWT->CYCCNT;
         view_build(ss, b1, b2);
         ui_scope_view_us_last = (DWT->CYCCNT - vb0) / (system_core_clock / 1000000u);
+        /* A peak record, or a held one zoomed out: each column a span. */
+        f->spans = g_span.hi;
+        if (g_span.hi) {
+            f->h1 = yt_cols_hi[0];
+            f->h2 = yt_cols_hi[1];
+        }
         mask_overlay_begin();
         /* A fitted trace is stretched over the pane's rows above
          * band_bot; a true-scale one keeps the graticule, and anything under

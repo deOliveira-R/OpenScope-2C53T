@@ -96,6 +96,7 @@ void scope_state_init(scope_state_t *s)
     s->split_prm_hidden = VIEW_SPLIT_RESULTS_HIDDEN_DEFAULT;
     s->roll = false;          /* boot is Y-T; a saved Roll is set by the input task (model_boot_apply) */
     s->roll_step = 0;
+    s->acq_mode = 0u;         /* normal (ACQ_MODE_NORMAL; a saved setting is loaded over it) */
 
     /* Cursor defaults */
     s->cursor.mode   = CURSOR_OFF;

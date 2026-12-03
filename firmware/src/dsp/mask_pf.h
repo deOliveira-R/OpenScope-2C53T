@@ -13,8 +13,10 @@
  *     (trig_edge_anchor) of a time-ordered record. Where the window sits on
  *     the glass does not move what is tested.
  *
- *  2. Units are the record's own: ADC counts vertically, samples
- *     horizontally. Volts and seconds are a display concern (scope_cal,
+ *  2. Units are the record's own: ADC counts vertically, points
+ *     horizontally (a sample, or a peak record's (min, max) point: the mask
+ *     is taught and tested on both ends of every point, so a glitch inside a
+ *     point fails it; dsp/rec_geom.h). Volts and seconds are a display concern (scope_cal,
  *     scope_timebase) and never enter the verdict, so a calibration change
  *     cannot silently move a mask.
  *
@@ -112,6 +114,8 @@ typedef struct {
     uint8_t trig_code;              /* reg 0x08 code in force */
     uint8_t trig_edge;              /* 0 rising, 1 falling */
     uint8_t trig_src;               /* 0 CH1, 1 CH2 */
+    uint8_t peak;                   /* 1: peak-detect records (mask_pf_frame_locate sets it from the
+                                     * record's geometry): a mask taught on one kind refuses the other */
 } mask_pf_cond_t;
 
 /* Bit per field of mask_pf_cond_t, for mask_pf_cond_diff(). */
@@ -122,10 +126,12 @@ typedef struct {
 #define MASK_PF_C_TRIG_LEVEL 0x10u
 #define MASK_PF_C_TRIG_EDGE  0x20u
 #define MASK_PF_C_TRIG_SRC   0x40u
+#define MASK_PF_C_ACQ        0x80u   /* the acquisition mode: samples against peak points */
 
 typedef struct {
     const volatile uint8_t *rec[MASK_PF_NCH];  /* NULL = channel absent */
-    uint16_t len;                   /* samples per channel record (its geometry's n) */
+    uint16_t len;                   /* points per channel record (its geometry's, rec_geom_points) */
+    bool     peak;                  /* the record's points are (min, max) word pairs (dsp/rec_geom.h) */
     bool     triggered;             /* PC0-strobed, not an AUTO free-run commit */
     bool     time_ordered;          /* un-rotated at its seam (trigger at its trigger index) */
     /* The FPGA holds a completed record until it is read (EXP-53/54). While a
@@ -144,7 +150,7 @@ typedef struct {
 typedef struct {
     mask_pf_verdict_t verdict;
     mask_pf_reason_t  reason;       /* SKIP / teach-reject reason, else OK */
-    uint16_t violations;            /* samples outside the mask, all channels */
+    uint16_t violations;            /* points outside the mask, all channels */
     int8_t   first_ch;              /* channel of the earliest violation, -1 */
     int16_t  first_col;             /* its column in the span, -1 */
     int16_t  worst;                 /* largest excursion beyond a bound, counts */
@@ -205,11 +211,13 @@ void mask_pf_reset_stats(mask_pf_t *m);
  * been taken. READY: tests it. Every call updates m->last; returns it. */
 mask_pf_result_t mask_pf_frame(mask_pf_t *m, const mask_pf_frame_t *f);
 
-/* Where a frame's record is: f->len = the record's length and f->anchor =
- * the hardware trigger point of `src`, the trigger source's samples
- * (trig_edge_anchor_of: the known place at the geometry's trigger index, else
- * the search about it), or -1 when src is NULL (the source is not in the
- * frame). `crossing` is the comparator level in record units. */
+/* Where a frame's record is: f->len = the record's points, f->peak and
+ * f->cond.peak its kind, and f->anchor = the hardware trigger point of
+ * `src`, the trigger source's record (trig_edge_anchor_of: the known place at
+ * the geometry's trigger index, else the search about it; in a peak record
+ * the core's crossing point, which it names exactly, or -1 when it names
+ * none), or -1 when src is NULL (the source is not in the frame).
+ * `crossing` is the comparator level in record units. */
 void mask_pf_frame_locate(mask_pf_frame_t *f, const volatile uint8_t *src, const rec_geom_t *g,
                           rec_code_t crossing, int rising);
 

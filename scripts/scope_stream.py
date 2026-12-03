@@ -62,6 +62,7 @@ BUS_CLK_HZ = 125000000      # the bus core's clock: record times are its cycles
 REC_INTERLEAVED, REC_TIME_ORDERED, REC_ROLL = 1, 2, 4
 REC_COHERENT, REC_RUNNING, REC_TRUE_SCALE = 8, 16, 32
 REC_STALE = 64              # 1.1: captured under a configuration no longer in force
+REC_PEAK = 128              # 1.5: a peak-detect record: each channel's n codes are n / 2 (min, max) points
 REC_CAP_V1_LEN = 7          # 1.1 capture block after gen_end (cap_version 1)
 REC_CAP_VERSION_CLIP = 2    # 1.3: the cap_version from which the block ends with clip_mask
 CLIP_CH1, CLIP_CH2 = 0x01, 0x02   # 1.3 RECORD clip_mask: bit by channel number
@@ -369,6 +370,7 @@ class Stats:
         self.filtered = 0
         self.rec_kinds = {}       # (kind, has trigger index) -> records
         self.stale = 0            # records flagged STALE (1.1)
+        self.peak = 0             # peak-detect records (1.5)
         self.clipped = [0, 0]     # records with CH1 / CH2 clipped at the converter (1.3 clip_mask)
 
     def props_by_name(self):
@@ -427,6 +429,8 @@ class Stats:
             self.records += 1
             if d["flags"] & REC_STALE:
                 self.stale += 1
+            if d["flags"] & REC_PEAK:
+                self.peak += 1
             for i, bit in enumerate((CLIP_CH1, CLIP_CH2)):
                 if d.get("clip_mask", 0) & bit:
                     self.clipped[i] += 1
@@ -458,8 +462,8 @@ class Stats:
         p("seq_gaps=%s crc_errors=%d truncated=%d decode_errors=%d replayed=%d" % (
             "n/a (broker-filtered stream; see !broker status)" if self.filtered else self.seq_gaps,
             self.crc_errors, self.truncated, self.decode_errors, self.replayed))
-        p("records=%d torn=%d stale=%d gen_missed=%d (records published but not received)" % (
-            self.records, self.torn, self.stale, self.gen_missed))
+        p("records=%d torn=%d stale=%d peak=%d gen_missed=%d (records published but not received)" % (
+            self.records, self.torn, self.stale, self.peak, self.gen_missed))
         p("records clipped at the converter: CH1=%d CH2=%d" % tuple(self.clipped))
         if self.rec_kinds:
             p("records by kind: " + " ".join("%s/%s=%d" % (KIND_NAMES.get(k, k).replace(" ", "_"),
@@ -702,10 +706,13 @@ def rate_per_s(times, window=2.0, now=None):
 
 def record_usable(rec):
     """(ok, why): a record to draw and accumulate. Not one flagged STALE
-    (captured under another configuration, protocol 1.1), and not one with
-    no channels or no samples."""
+    (captured under another configuration, protocol 1.1), not a peak-detect
+    record (1.5: its codes are (min, max) pairs, which this tool would read as
+    samples), and not one with no channels or no samples."""
     if rec.get("flags", 0) & REC_STALE:
         return False, "stale (captured under another configuration)"
+    if rec.get("flags", 0) & REC_PEAK:
+        return False, "peak-detect record ((min, max) points, not samples)"
     if not rec.get("ch") or rec.get("n", 0) < 2:
         return False, "no channels / samples"
     return True, ""
@@ -1525,6 +1532,10 @@ def numeric_selftest(fail):
     st_rec["flags"] |= REC_STALE
     if record_usable(st_rec)[0] or not record_usable(synth_record(codes))[0]:
         fail("record_usable and the STALE flag")
+    pk_rec = synth_record(codes)
+    pk_rec["flags"] |= REC_PEAK
+    if record_usable(pk_rec)[0]:
+        fail("record_usable takes a peak-detect record's (min, max) pairs for samples")
     empty = synth_record(codes)
     empty["ch"], empty["nch"] = [], 0
     if record_usable(empty)[0]:
@@ -1656,12 +1667,13 @@ def selftest():
                 check_frame(e[1], g, fail)
     ref = got
 
-    # 1b. protocol versions: the vectors are 1.4 (HELLO carries the feature mask, RECORD the
-    #     clip_mask); the frozen 1.1 vectors (v1_1/, the encoder before either field existed)
-    #     must decode as before, with no mask; a 1.0 HELLO too. An unknown bit keeps its number.
+    # 1b. protocol versions: the vectors are 1.5 (HELLO carries the feature mask, RECORD the
+    #     clip_mask; 1.5 only adds the RECORD flag REC_PEAK); the frozen 1.1 vectors (v1_1/, the
+    #     encoder before either field existed) must decode as before, with no mask; a 1.0 HELLO
+    #     too. An unknown bit keeps its number.
     hello = decode(T_HELLO, [g for g in got if g[0] == "frame" and g[1] == T_HELLO][0][4])
-    if hello.get("proto_minor") != 4 or hello.get("features") != 0x80000005:
-        fail("1.4 HELLO: minor %r features %r" % (hello.get("proto_minor"), hello.get("features")))
+    if hello.get("proto_minor") != 5 or hello.get("features") != 0x80000005:
+        fail("1.5 HELLO: minor %r features %r" % (hello.get("proto_minor"), hello.get("features")))
     # 1.4 BUSREC: every record's time is base + dt (a CAN SOF before the base too), and it re-encodes to the bytes
     bus = [g[4] for g in got if g[0] == "frame" and g[1] == T_BUSREC]
     if len(bus) != 1:

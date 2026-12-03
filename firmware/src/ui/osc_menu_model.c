@@ -39,7 +39,7 @@ static const char *const k_disp[OSC_DISP_COUNT]  = { "Y-T", "X-Y", "FFT", "Split
  * frequency and level on a spectrum. */
 static const char *const k_cur[OSC_CUR_COUNT]    = { "Off", "X1-X2  (time, freq.)", "Y1-Y2  (volts, level)", "Both" };
 static const char *const k_ch[OSC_CH_COUNT]      = { "Channel:", "Probe:", "Coupling:" };
-static const char *const k_trig[OSC_TRIG_COUNT]  = { "Mode:", "Edge:", "Channel:" };
+static const char *const k_trig[OSC_TRIG_COUNT]  = { "Mode:", "Edge:", "Channel:", "Acquire:" };
 static const char *const k_spec[OSC_SPEC_COUNT]  = { "Window:", "Average:", "Max hold:" };
 static const char *const k_pers[OSC_PERS_COUNT]  = { "Off", "500 ms", "1 s", "2 s", "Infinite" };
 static const char *const k_math[OSC_MATH_COUNT]  = {

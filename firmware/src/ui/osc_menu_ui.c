@@ -22,6 +22,7 @@
 #include "font.h"
 #include "theme.h"
 #include "scope_measure.h"
+#include "fpga.h"             /* fpga_acq_core_peak: the acquisition row can act */
 #include <stdio.h>
 
 #define PAGE_Y        16u
@@ -82,6 +83,15 @@ static void draw_radio(const osc_menu_state_t *s)
     }
 }
 
+/* A row whose setting cannot act with the design loaded is drawn dimmed, the
+ * way the page shows what is not built (menu_frame.h): the acquisition mode
+ * without a core that has op 0B (CAP_PEAK; a stored D8 or older). Its value
+ * is kept and can still be changed: it acts once such a core is loaded. */
+static bool row_can_act(osc_row_t row, uint8_t item)
+{
+    return !(row == OSC_ROW_TRIGGER && item == OSC_TRIG_ACQ) || fpga_acq_core_peak();
+}
+
 static void draw_values(const osc_menu_state_t *s)
 {
     const osc_row_t row = (osc_row_t)s->row;
@@ -89,7 +99,7 @@ static void draw_values(const osc_menu_state_t *s)
         char v[16];
         osc_menu_bind_text(row, i, v, sizeof v);
         menu_frame_value_row(&k_frame, (uint16_t)(CONTENT_Y + i * 30u), 26,
-                             osc_menu_item_label(row, i, 0), v, s->in_pane && s->item == i, true);
+                             osc_menu_item_label(row, i, 0), v, s->in_pane && s->item == i, row_can_act(row, i));
     }
 }
 

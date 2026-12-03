@@ -24,6 +24,7 @@
 #include "interleave.h"       /* IL_KNOTS_MAX */
 #include "ui.h"
 #include "view_table.h"
+#include "acq_mode.h"         /* acq_mode_t: tb.acq's values */
 
 #include <stdio.h>
 #include <string.h>
@@ -294,6 +295,21 @@ prop_status_t tb_rollstep_set(const prop_desc_t *p, int32_t v, uint8_t origin, p
     const scope_state_t *ss = scope_state_get();
     if (!ss->roll) { tb_rollstep_store(p, v); return PS_OK; }   /* used on the next roll */
     return roll_apply(true, (uint8_t)v, note);
+}
+
+/* The acquisition mode (dsp/acq_mode.h): the user's wish, normal or peak
+ * records. Nothing is applied here: the acquisition task asks the core for
+ * peak records while the wish, the view and the users allow it, and only a
+ * core with op 0B (CAP_PEAK) is asked; without one the Oscilloscope
+ * Settings page shows the row dimmed (osc_menu_ui.c). */
+const char *const lbl_tb_acq[ACQ_MODE_COUNT] = { "normal", "peak" };
+int32_t tb_acq_get(const prop_desc_t *p) { (void)p; return scope_state_get()->acq_mode; }
+void    tb_acq_store(const prop_desc_t *p, int32_t v) { (void)p; scope_state_get()->acq_mode = (uint8_t)v; }
+prop_status_t tb_acq_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
+{
+    (void)origin; (void)note;
+    tb_acq_store(p, v);
+    return PS_OK;
 }
 
 /* ═══ scope entry: the stored SPI3 registers (model.h) ════════════════ */

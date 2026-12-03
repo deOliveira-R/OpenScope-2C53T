@@ -283,7 +283,11 @@ static void slot_dot(const theme_t *th, trig_status_t st)
     blit_icon(SB_DOT_X + 1u, 5u, ICON_DOT, c, th->status_bar_bg);
 }
 
-/* The scope's view word. */
+/* The scope's view word. In Y-T it says what the trace is drawn from, as
+ * ROLL does: PEAK while the record on screen is a peak-detect record (its
+ * own header said so: dsp/rec_geom.h), so the word is off wherever the core
+ * gave normal records (timebases where peak does not fit) whatever tb.acq
+ * asks. Only Y-T takes peak records (view_table.h). */
 static void slot_view(const theme_t *th, const scope_state_t *ss)
 {
     const char *w;
@@ -292,7 +296,10 @@ static void slot_view(const theme_t *th, const scope_state_t *ss)
     case SCOPE_VIEW_SPLIT:     w = "SPLIT"; break;
     case SCOPE_VIEW_WATERFALL: w = "WFALL"; break;
     case SCOPE_VIEW_XY:        w = "X-Y";   break;
-    default:                   w = ss->roll ? "ROLL" : "Y-T"; break;
+    default:
+        w = ss->roll ? "ROLL"
+          : (fpga_data_ready() && rec_geom_is_peak(fpga_acq_record_geom())) ? "PEAK" : "Y-T";
+        break;
     }
     if (!slot_changed(SL_VIEW, mix_str(0u, w)))
         return;
@@ -376,8 +383,9 @@ static uint8_t info_clip(void)
     if (ss->roll) {
         m = scope_ui_plot_at_limit();
     } else {
-        if (rec_clipped(fpga_get_ch1_buf(), FPGA_ADC_BUF_SIZE)) m |= INFO_CLIP_CONVERTER(1u);
-        if (rec_clipped(fpga_get_ch2_buf(), FPGA_ADC_BUF_SIZE)) m |= INFO_CLIP_CONVERTER(2u);
+        const rec_geom_t *g = fpga_acq_record_geom();      /* samples or peak points */
+        if (rec_geom_clipped(fpga_get_ch1_buf(), g)) m |= INFO_CLIP_CONVERTER(1u);
+        if (rec_geom_clipped(fpga_get_ch2_buf(), g)) m |= INFO_CLIP_CONVERTER(2u);
     }
     if (scope_view == SCOPE_VIEW_TIME) {
         const uint8_t off = scope_ui_off_plot();

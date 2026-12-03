@@ -217,6 +217,7 @@ key_cmd_t key_map_global(const key_ctx_t *c, button_id_t btn, bool is_long);
  * test links without them. */
 uint8_t key_focus_get(void);             /* key_focus_t: what the arrows adjust */
 view_sel_t scope_view_sel(void);         /* the view on screen: view.mode, view.upper, view.lower */
+bool scope_view_takes_peak(void);        /* every view on screen draws peak records (view_takes_peak) */
 uint8_t key_active_channel_get(void);    /* 0 = CH1, 1 = CH2 */
 
 #endif /* KEY_MODEL_H */

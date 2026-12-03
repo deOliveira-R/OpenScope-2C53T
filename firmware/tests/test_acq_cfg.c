@@ -59,6 +59,7 @@ int main(void)
         case 15: d.il = 1; break;
         case 16: d.roll = 1; break;
         case 17: d.tpos = 100; break;   /* the trigger position: a record held with another P */
+        case 18: d.acq = 1; break;      /* op 0B: a record of the other kind (peak against normal) */
         default: d.mask = 2; break;
         }
         CHECK(!acq_cfg_equal(&c, &d));

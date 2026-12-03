@@ -20,6 +20,16 @@
  *     and viewed at every code (x merged), the plan's R gives a whole number
  *     of ticks, never under one tick (0.4 ns) nor over the slowest column,
  *     and its rate is the column rate the plan implies (1000 fs_rec / R).
+ * [8] the min/max decimator (pv_fill_span, item 1 s3), the function the
+ *     screen fills its columns with for a peak record and for a record
+ *     zoomed out: at one point per column it is the nearest-sample pick;
+ *     zoomed out every sample lies in exactly one column and each column is
+ *     the brute-force min / max of its samples (a one-sample glitch shows,
+ *     where the nearest pick hides it); a peak record's column takes the
+ *     lowest min and the highest max of its points (the pairs read as
+ *     samples, or the max ignored, would not); zoomed in, a column holds the
+ *     span of the point under it, a bar held across its columns; empty
+ *     points (min > max) are no data, a column of them only is blank.
  */
 #include <math.h>
 #include <stdio.h>
@@ -258,6 +268,115 @@ int main(void)
         CHECK(coarser == 0, "no held column slower than the slowest code's (%d)", coarser);
         CHECK(rate == 0, "the ticks are the plan's column rate (%d differ)", rate);
         printf("  [7] %d held views take a column other than the code's (the ratio clamp)\n", clamped);
+    }
+
+    printf("[8] the min/max decimator\n");
+    {
+        enum { NS = 1024, NC = 301 };
+        static uint8_t rec[NS], lo[NC], hi[NC], one[NC];
+        for (int i = 0; i < NS; i++) rec[i] = (uint8_t)(100 + 60 * sin(i * 0.02));
+        const rec_geom_t gn = { .n = NS, .trig = REC_TRIG_NONE, .acq = REC_ACQ_NORMAL };
+        const pv_series_t sn = pv_series_of(rec, &gn);
+        /* one sample per column: the nearest pick, lo = hi */
+        uint16_t f = 0, e = 0, f1 = 0, e1 = 0;
+        int differ = 0;
+        for (int32_t pos0 = -40500; pos0 <= 900000; pos0 += 12345) {
+            pv_fill_span(&sn, pos0, PV_RATIO_ONE, lo, hi, NC, &f, &e);
+            pv_fill(rec, 0, NS, pos0, PV_RATIO_ONE, one, NC, &f1, &e1);
+            if (f != f1 || e != e1) differ++;
+            for (uint16_t x = f; x < e; x++) if (lo[x] != one[x] || hi[x] != one[x]) differ++;
+        }
+        CHECK(differ == 0, "at one sample per column: the nearest pick (%d differ)", differ);
+
+        /* zoomed out: the columns tile the record, each the min / max of its samples */
+        static const uint32_t Rs[] = { 1001u, 1500u, 2000u, 3333u, 3402u, 10000u, 100000u };
+        int tiles = 0, wrong = 0;
+        for (unsigned k = 0; k < sizeof Rs / sizeof Rs[0]; k++) {
+            const int32_t R = (int32_t)Rs[k];
+            const int32_t pos0 = -R;                  /* the record starts inside column 1 */
+            pv_fill_span(&sn, pos0, (uint32_t)R, lo, hi, NC, &f, &e);
+            static uint8_t seen[NS];
+            memset(seen, 0, sizeof seen);
+            for (int x = 0; x < NC; x++) {
+                const int32_t c = pos0 + x * R, edge = c - R / 2;
+                uint8_t l = 255, h = 0;
+                bool any = false;
+                for (int i = 0; i < NS; i++)
+                    if ((int32_t)i * 1000 > edge && (int32_t)i * 1000 <= edge + R) {
+                        seen[i]++;
+                        any = true;
+                        if (rec[i] < l) l = rec[i];
+                        if (rec[i] > h) h = rec[i];
+                    }
+                if (any != (x >= f && x < e)) wrong++;
+                if (any && (lo[x] != l || hi[x] != h)) wrong++;
+            }
+            for (int i = 0; i < NS && (int32_t)i * 1000 <= pos0 + (NC - 1) * R + R / 2; i++)
+                if (seen[i] != 1u) tiles++;
+        }
+        CHECK(wrong == 0, "zoomed out: each column is the min and max of its samples (%d wrong)", wrong);
+        CHECK(tiles == 0, "zoomed out: every sample in exactly one column (%d not)", tiles);
+
+        /* a one-sample glitch at 5 columns of 3.4 samples: the decimator shows it, the nearest pick does not */
+        {
+            static uint8_t g[NS];
+            memset(g, 100, sizeof g);
+            g[518] = 200;                             /* between the picks of columns 152 (517) and 153 (520) */
+            const pv_series_t sg = pv_series_of(g, &gn);
+            pv_fill_span(&sg, 0, 3400u, lo, hi, NC, &f, &e);
+            pv_fill(g, 0, NS, 0, 3400u, one, NC, NULL, NULL);
+            int shown = 0, picked = 0;
+            for (int x = 0; x < NC; x++) { if (hi[x] == 200) shown++; if (one[x] == 200) picked++; }
+            CHECK(shown == 1 && picked == 0, "a one-sample glitch: in %d column of the decimator, %d of the nearest pick",
+                  shown, picked);
+        }
+
+        /* a peak record: 512 points, (min, max) words; one point's max is a glitch */
+        {
+            enum { NP = NS / 2 };
+            static uint8_t pk[NS];
+            for (int i = 0; i < NP; i++) {
+                pk[2 * i + REC_PEAK_MIN_WORD] = (uint8_t)(90 + (i % 7));
+                pk[2 * i + REC_PEAK_MAX_WORD] = (uint8_t)(110 + (i % 5));
+            }
+            pk[2 * 300 + REC_PEAK_MAX_WORD] = 230;        /* a glitch inside point 300 */
+            pk[2 * 40 + REC_PEAK_MIN_WORD] = 5;           /* and one down in point 40 */
+            const rec_geom_t gp = { .n = NS, .trig = REC_TRIG_NONE, .acq = REC_ACQ_PEAK };
+            const pv_series_t sp = pv_series_of(pk, &gp);
+            CHECK(sp.n == NP && sp.stride == 2u && sp.lo_word == 0u && sp.hi_word == 1u, "a peak record's series");
+            /* one point per column: column x is point x (+ the window's start) */
+            pv_fill_span(&sp, 150 * 1000, PV_RATIO_ONE, lo, hi, NC, &f, &e);
+            int bad = 0;
+            for (int x = f; x < e; x++)
+                if (lo[x] != pk[2 * (150 + x)] || hi[x] != pk[2 * (150 + x) + 1]) bad++;
+            CHECK(f == 0 && e == NC && bad == 0 && hi[150] == 230, "one point per column: its own span (%d bad)", bad);
+            /* zoomed out 4 points a column: the glitches each in one column, the rest the points' envelope */
+            pv_fill_span(&sp, 1500, 4000u, lo, hi, 128, &f, &e);
+            int up = 0, down = 0;
+            for (int x = f; x < e; x++) { if (hi[x] == 230) up++; if (lo[x] == 5) down++; }
+            CHECK(up == 1 && down == 1, "zoomed out: the glitches in %d and %d column", up, down);
+            /* the mutations a test must catch: the pairs read as samples, the max ignored */
+            const pv_series_t as_samples = { pk, NS, 1u, 0u, 0u };
+            pv_fill_span(&as_samples, 150 * 1000, PV_RATIO_ONE, lo, hi, NC, &f, &e);
+            CHECK(!(lo[0] == pk[300] && hi[0] == pk[301] && lo[1] == pk[302]), "pairs read as samples differ");
+            const pv_series_t no_max = { pk, NP, 2u, 0u, 0u };
+            pv_fill_span(&no_max, 150 * 1000, PV_RATIO_ONE, lo, hi, NC, &f, &e);
+            CHECK(hi[150] != 230, "the max ignored loses the glitch");
+            /* zoomed in 4 columns a point: a bar held across them, no interpolation */
+            pv_fill_span(&sp, 100 * 1000, 250u, lo, hi, 40, &f, &e);
+            int held = 0;
+            for (int x = 0; x < 40; x++) {
+                const int k = (100 * 1000 + x * 250 + 500) / 1000;   /* the point whose cell holds the column */
+                if (lo[x] == pk[2 * k] && hi[x] == pk[2 * k + 1]) held++;
+            }
+            CHECK(held == 40 && lo[0] == lo[1], "zoomed in: each column the span of its point (%d of 40)", held);
+            /* empty points (no sample: min > max, FF 00 as read and offset) lead the record: no data */
+            pk[0] = 227; pk[1] = 0; pk[2] = 227; pk[3] = 0;
+            pv_fill_span(&sp, 0, PV_RATIO_ONE, lo, hi, NC, &f, &e);
+            CHECK(f == 2 && e == NC && lo[0] == 0 && hi[0] == 0, "empty points: blank, before the span (%u..%u)", f, e);
+            pv_fill_span(&sp, 1000, 3000u, lo, hi, 64, &f, &e);
+            CHECK(f == 0 && lo[0] == pk[4] && hi[0] == pk[5], "a column with an empty point and a full one: the full one's");
+        }
     }
 
     printf(fails ? "\n%d FAILED\n" : "\nALL PASS\n", fails);

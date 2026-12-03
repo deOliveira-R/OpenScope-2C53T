@@ -287,6 +287,9 @@ static bool read_obs(sc_rec_stats_t obs[2])
     const volatile uint8_t *b1 = fpga_get_ch1_buf();
     const volatile uint8_t *b2 = fpga_get_ch2_buf();
     if (b1 == NULL || b2 == NULL) return false;
+    /* Statistics of samples: a peak record's (min, max) pairs are not. A run
+     * switches peak acquisition off (dsp/acq_mode.h): wait for a normal one. */
+    if (rec_geom_is_peak(fpga_acq_record_geom())) return false;
     /* The buffers only change inside a commit, which the generation
      * brackets, so reading them as plain bytes between two equal even
      * generations is the documented tear check (fpga.h). */

@@ -4,7 +4,7 @@
 #ifndef FPGA_CORE_REGS_H
 #define FPGA_CORE_REGS_H
 
-#define FPGA_CORE_TAG                0xD8u   /* the build this header was made with */
+#define FPGA_CORE_TAG                0xD9u   /* the build this header was made with */
 
 /* opcodes (first byte of a frame) */
 #define FPGA_CORE_OP_TIMEBASE        0x01u   /* 01 vv  timebase code */
@@ -17,6 +17,7 @@
 #define FPGA_CORE_OP_LEVEL           0x08u   /* 08 vv  trigger level, raw code */
 #define FPGA_CORE_OP_FORCE           0x09u   /* 09     hold a record without a trigger (see capture.sv); not a register */
 #define FPGA_CORE_OP_TPOS            0x0Au   /* 0A hh ll  trigger position P, hh = high byte (see TPOS_*); taken after ll */
+#define FPGA_CORE_OP_ACQ             0x0Bu   /* 0B vv  acquisition mode (ACQ_*): peak-detect records (D9) */
 #define FPGA_CORE_OP_DBG_STAT        0xE0u   /* E0     status block */
 #define FPGA_CORE_OP_DBG_T50         0xE1u   /* E1 vv  bench: 50 MS/s sample cycles */
 #define FPGA_CORE_OP_IDENT           0xE2u   /* E2     which core is this, and what can it do */
@@ -36,7 +37,8 @@
 #define FPGA_CORE_SEAM_VALID         0x04u   /* byte 1 bit 2: bytes 1-2 hold the seam of a held record */
 #define FPGA_CORE_SEAM_HI_MASK       0x03u   /* byte 1 bits 1:0 = seam bits 9:8; byte 2 = seam bits 7:0 */
 #define FPGA_CORE_SEAM_FORCED        0x08u   /* byte 1 bit 3, with SEAM_VALID: the record was held by op 09, not by a trigger */
-#define FPGA_CORE_SEAM_B1_MASK       0xF4u   /* byte 1 & this == SEAM_VALID, else no seam is given */
+#define FPGA_CORE_SEAM_PEAK          0x40u   /* byte 1 bit 6, with SEAM_VALID: a peak-detect record (D9) */
+#define FPGA_CORE_SEAM_B1_MASK       0xB4u   /* byte 1 & this == SEAM_VALID, else no seam is given */
 #define FPGA_CORE_SEAM_I_HI          1u      /* reply byte with the flags and seam bits 9:8 */
 #define FPGA_CORE_SEAM_I_LO          2u      /* reply byte with seam bits 7:0 */
 #define FPGA_CORE_REC_FIRST_SAMPLE   3u      /* reply byte of sample 0 */
@@ -64,7 +66,8 @@
 #define FPGA_CORE_DBG_I_EDGE         14u     /* {hysteresis, 00, edge} */
 #define FPGA_CORE_DBG_I_NLOST        15u     /* times the PLL lost lock */
 #define FPGA_CORE_DBG_I_TPOS_HI      16u     /* trigger position P (op 0A, as clamped), bits 15:8 */
-#define FPGA_CORE_DBG_I_TPOS_LO      17u     /* ... bits 7:0; the bytes after it are 00 */
+#define FPGA_CORE_DBG_I_TPOS_LO      17u     /* ... bits 7:0 */
+#define FPGA_CORE_DBG_I_ACQ          18u     /* reg 0B as written (ACQ_* bits; D9); the bytes after it are 00 */
 #define FPGA_CORE_DBG_STATE_LOCK     0x80u   /* state byte: PLL locked */
 #define FPGA_CORE_DBG_STATE_PAIR     0x40u   /* state byte: this frame belongs to a held pair */
 #define FPGA_CORE_DBG_STATE_FORCED   0x04u   /* state byte: the held record was forced (op 09) */
@@ -88,8 +91,9 @@
 #define FPGA_CORE_CAP_LOCKRST        0x08u   /* capture held until the PLL has locked; E0 byte 15 counts losses */
 #define FPGA_CORE_CAP_FORCE          0x10u   /* op 09 holds a record without a trigger; byte 1 bit 3 of ops 04/05 marks it */
 #define FPGA_CORE_CAP_TPOS           0x20u   /* op 0A sets the trigger position; E0 bytes 16-17 read it back */
+#define FPGA_CORE_CAP_PEAK           0x40u   /* op 0B: peak-detect records; byte 1 bit 6 of ops 04/05 marks one; E0 byte 18 */
 #define FPGA_CORE_CAP_RPEAK          0x80u   /* op 03 bytes 5-8: each converter's min and max since the op 03 before */
-#define FPGA_CORE_CAPS               0xBFu
+#define FPGA_CORE_CAPS               0xFFu
 
 /* SPI framing */
 #define FPGA_CORE_BYTE_I_W           5u      /* reply bytes 0..31 told apart */
@@ -104,6 +108,11 @@
 #define FPGA_CORE_TPOS_MAX           1023u   /* at least one sample before the crossing */
 #define FPGA_CORE_RST_TPOS           0x200u  /* until op 0A: the crossing in the middle, as in D6 and before */
 #define FPGA_CORE_TRIG_INDEX         512u    /* a held record's trigger crossing, counted from the seam, until op 0A */
+
+/* peak detect (op 0B, ACQ_PEAK; D9) */
+#define FPGA_CORE_ACQ_PEAK           0x01u   /* reg 0B bit 0: peak-detect records where the timebase allows them */
+#define FPGA_CORE_PEAK_MIN_DIV       2u      /* core clock cycles per point that its two writes need */
+#define FPGA_CORE_TPOS_MAX_PEAK      511u    /* at least one point before the crossing point */
 #define FPGA_CORE_READY_PULSE_CYCLES 1023u   /* PC0 low for this many core clock cycles (8.2 us) when a pair starts */
 #define FPGA_CORE_M50_SWITCH_CYCLES  11u
 #define FPGA_CORE_LOCK_OK_CYCLES     255u    /* the PLL must stay locked this many cycles (2 us) before the capture runs */

@@ -50,7 +50,7 @@
  * math/meter block below. A v2 record on a device updated in the field fails
  * the version check and the device comes up on defaults — which is the whole
  * point of having the field. */
-#define CONFIG_VERSION  5
+#define CONFIG_VERSION  6
 /* Bumped to 4 on 2026-11-11 (parity G5): v4 gives the signal generator's
  * duty, enable and boot policy the four bytes of the old unused float
  * siggen_offset, so the record keeps its size. A v3 record fails the version
@@ -62,6 +62,13 @@
  * the two new fields come up on their defaults. Older versions still fall
  * back to defaults. */
 #define CONFIG_V4_SIZE  56u   /* sizeof(device_config_t) at v4: checksum at 52 */
+/* Bumped to 6 on 2026-12-03 (item 1 s3): v6 appends the scope's acquisition
+ * mode (scope_acq_mode, tb.acq: normal or peak records; 60 -> 64 bytes). No
+ * padding byte was left (the layout assert below). A v5 record is UPGRADED on
+ * load like a v4 one (config_upgrade_older in config.c): its first 56 bytes
+ * are v6's, and the new field comes up on its default (normal). An older
+ * firmware reads a v6 record as the wrong size and starts on defaults. */
+#define CONFIG_V5_SIZE  60u   /* sizeof(device_config_t) at v5: checksum at 56 */
 
 /* device_config_t.sys_prefs_mark: brightness/volume/auto-off are real (C15). */
 #define CONFIG_SYS_PREFS_MARK  0xC1u
@@ -163,6 +170,10 @@ typedef struct {
      * on apply. */
     uint16_t meas_ch1_mask;
     uint16_t meas_ch2_mask;
+    /* v6 (2026-12-03): the scope's acquisition mode (tb.acq, acq_mode_t:
+     * 0 normal, 1 peak-detect records). The three bytes after it are padding
+     * (zero by the zero-init invariant). */
+    uint8_t  scope_acq_mode;
     /* Checksum */
     uint32_t checksum;           /* Sum of all bytes before this field */
 } device_config_t;
@@ -175,8 +186,10 @@ _Static_assert(offsetof(device_config_t, scope_trigger_edge) == 10u &&
                offsetof(device_config_t, last_screen) == 22u &&
                offsetof(device_config_t, view_mode) == 23u &&
                offsetof(device_config_t, siggen_frequency) == 24u &&
-               offsetof(device_config_t, checksum) == 56u &&
-               sizeof(device_config_t) == 60u, "v5 record layout");
+               offsetof(device_config_t, meas_ch2_mask) == 54u &&
+               offsetof(device_config_t, scope_acq_mode) == 56u &&
+               offsetof(device_config_t, checksum) == 60u &&
+               sizeof(device_config_t) == 64u, "v6 record layout");
 
 /* Initialize config with defaults. Memsets first — see the zero-init
  * invariant above. */

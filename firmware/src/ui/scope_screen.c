@@ -50,6 +50,10 @@ view_sel_t scope_view_sel(void)
     model_view_pair(half);
     return view_sel((uint8_t)G(P(VIEW_MODE)), half[VIEW_HALF_UPPER], half[VIEW_HALF_LOWER]);
 }
+bool scope_view_takes_peak(void)
+{
+    return view_takes_peak(scope_view_sel());
+}
 uint8_t key_focus_get(void)
 {
     return (uint8_t)key_focus_sanitize(scope_view_sel(), scope_key_focus,

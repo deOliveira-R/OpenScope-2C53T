@@ -34,6 +34,7 @@
 #define MODEL_INTERNAL
 #include "model.h"
 #include "model_persist_v5.h"
+#include "acq_mode.h"           /* tb.acq's values (v6) */
 #include "config.h"
 #include "settings_store.h"
 #include "scope_state.h"
@@ -222,6 +223,7 @@ static void ref_capture(device_config_t *cfg)
     cfg->sys_prefs_mark      = CONFIG_SYS_PREFS_MARK;
     cfg->meas_ch1_mask       = meas_select_get(0);   /* v5: Parameter Measurement */
     cfg->meas_ch2_mask       = meas_select_get(1);
+    cfg->scope_acq_mode      = ss->acq_mode;          /* v6: tb.acq */
 
     ref_stamp(cfg);
 }
@@ -270,6 +272,8 @@ static void ref_apply(const device_config_t *cfg)
     /* v5: the measurement selection (meas_select_set drops bits above 12). */
     meas_select_set(0, cfg->meas_ch1_mask);
     meas_select_set(1, cfg->meas_ch2_mask);
+    /* v6: the acquisition mode, a value no firmware writes -> normal. */
+    scope_state_get()->acq_mode = ref_clamp_idx(cfg->scope_acq_mode, ACQ_MODE_COUNT, ACQ_MODE_NORMAL);
 
     /* Signal generator (parity G5). Clamped, NaN-safe: a float field that is
      * not a number or not in range falls back to stock's factory value
@@ -387,7 +391,7 @@ static void ref_defaults(device_config_t *cfg)
      * they agree. A saved record keeps its own CH2 set. */
     cfg->meas_ch1_mask        = (uint16_t)((1u << 0) | (1u << 1) | (1u << 2) | (1u << 8) | (1u << 10));
     cfg->meas_ch2_mask        = cfg->meas_ch1_mask;
-
+    cfg->scope_acq_mode       = 0;  /* v6: tb.acq normal */
 
     /* Compute and store checksum */
     cfg->checksum = config_compute_checksum(cfg);
@@ -648,17 +652,23 @@ static void test_table_coverage(void)
             }
         }
     }
-    /* every payload byte between the header and the checksum is one row's:
-     * the struct has no padding left (11 was padding until meter.link took
-     * it, 22 until the last screen did, 23 until view.mode did) */
+    /* every payload byte between the header and the checksum is one row's,
+     * but the three bytes the compiler pads after v6's acquisition mode
+     * (11 was padding until meter.link took it, 22 until the last screen did,
+     * 23 until view.mode did) */
     for (unsigned b = offsetof(device_config_t, scope_ch1_vdiv); b < offsetof(device_config_t, checksum); b++)
-        CHECKF(owner[b] == 1, "record byte %u has no row", b);
+        if (b <= offsetof(device_config_t, scope_acq_mode))
+            CHECKF(owner[b] == 1, "record byte %u has no row", b);
+        else
+            CHECKF(owner[b] == 0, "padding byte %u has a row", b);
     CHECK(offsetof(device_config_t, scope_trigger_level) == 12u);
     CHECK(offsetof(device_config_t, meter_link) == 11u);
     CHECK(offsetof(device_config_t, last_screen) == 22u);
     CHECK(offsetof(device_config_t, view_mode) == 23u);
     CHECK(offsetof(device_config_t, siggen_frequency) == 24u);
-    CHECK(sizeof(device_config_t) == 60u && CONFIG_VERSION == 5);
+    CHECK(sizeof(device_config_t) == 64u && CONFIG_VERSION == 6);
+    CHECK(offsetof(device_config_t, scope_acq_mode) == 56u && offsetof(device_config_t, checksum) == 60u);
+    CHECK((P(TB_ACQ)->flags & PF_PERSIST) && !(P(TB_ACQ)->flags & PF_SESSION));
     CHECK((P(VIEW_MODE)->flags & PF_PERSIST) && !(P(VIEW_MODE)->flags & PF_SESSION));
     CHECK((P(TB_ROLL)->flags & PF_PERSIST) && !(P(TB_ROLL)->flags & PF_SESSION));
 

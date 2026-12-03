@@ -1339,9 +1339,9 @@ static void test_flash(void)
     CHECK(record_programs(nor_programs[1], newest(NULL)));       /* header + payload (+ a page crossing) */
     CHECK(memcmp(settings_was, region_bytes(FLASH_REGION_SETTINGS), sizeof settings_was) == 0);
     CHECK(settings_store_get_status()->writes == sw && nor_programs[0] == sp && nor_erases[0] == 0);
-    /* the settings record is the 60-byte v5 one, as before */
+    /* the settings record is the 64-byte v6 one (config.h) */
     device_config_t cfg;
-    CHECK(config_load(&cfg) && sizeof cfg == 60u && cfg.version == CONFIG_VERSION);
+    CHECK(config_load(&cfg) && sizeof cfg == 64u && cfg.version == CONFIG_VERSION);
     /* a clear: one tombstone, the settings log untouched again */
     uint32_t p1 = nor_programs[1];
     CHECK(session_snapshot_clear() && nor_programs[1] >= p1 + 2u && nor_programs[1] <= p1 + 3u &&

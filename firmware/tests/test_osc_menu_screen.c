@@ -156,7 +156,7 @@ static void test_table(void)
         { OSC_ROW_CH2, OSC_CH_ENABLE, "ch2.enabled" }, { OSC_ROW_CH2, OSC_CH_PROBE, "ch2.probe" },
         { OSC_ROW_CH2, OSC_CH_COUPLING, "ch2.coupling" },
         { OSC_ROW_TRIGGER, OSC_TRIG_MODE, "trig.mode" }, { OSC_ROW_TRIGGER, OSC_TRIG_EDGE, "trig.edge" },
-        { OSC_ROW_TRIGGER, OSC_TRIG_SOURCE, "trig.source" },
+        { OSC_ROW_TRIGGER, OSC_TRIG_SOURCE, "trig.source" }, { OSC_ROW_TRIGGER, OSC_TRIG_ACQ, "tb.acq" },
         { OSC_ROW_SPECTRUM, OSC_SPEC_WINDOW, "fft.window" }, { OSC_ROW_SPECTRUM, OSC_SPEC_AVG, "fft.avg" },
         { OSC_ROW_SPECTRUM, OSC_SPEC_MAXHOLD, "fft.maxhold" },
     };

@@ -324,7 +324,10 @@ static void test_values(void)
     CHECK("BACK returns to the rail", key(OSC_KEY_BACK) == OSC_RES_REDRAW && !S()->in_pane);
     osc_menu_open(OSC_ROW_TRIGGER);
     key(OSC_KEY_RIGHT); key(OSC_KEY_UP);
-    CHECK("Trigger: three rows, UP from Mode wraps to Channel", S()->item == OSC_TRIG_SOURCE);
+    CHECK("Trigger: four rows, UP from Mode wraps to Acquire", S()->item == OSC_TRIG_ACQ);
+    CHECK("Trigger's last row is the acquisition mode",
+          strcmp(osc_menu_item_label(OSC_ROW_TRIGGER, OSC_TRIG_ACQ, 0), "Acquire:") == 0 &&
+          osc_menu_item_is_value(OSC_ROW_TRIGGER, OSC_TRIG_ACQ));
 }
 
 /* ── Measure pane ───────────────────────────────────────────────────── */
@@ -516,7 +519,7 @@ static void test_locked(void)
     CHECK("LEFT changes the value (VALUES pane), stays put",
           r == OSC_RES_REDRAW && A.kind == OSC_ACT_CHANGE && A.dir == -1 && A.row == OSC_ROW_TRIGGER && S()->in_pane);
     key(OSC_KEY_UP);
-    CHECK("UP wraps inside the pane", S()->item == OSC_TRIG_SOURCE && S()->row == OSC_ROW_TRIGGER);
+    CHECK("UP wraps inside the pane", S()->item == OSC_TRIG_ACQ && S()->row == OSC_ROW_TRIGGER);
     osc_menu_open_locked(OSC_ROW_PARAM);
     CHECK("opening another locked pane while open switches to it, locked",
           S()->row == OSC_ROW_PARAM && S()->in_pane && S()->locked && S()->item == OSC_PRM_CHIP0);

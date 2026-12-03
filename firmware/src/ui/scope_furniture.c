@@ -340,7 +340,11 @@ static void draw_mask_slot(const theme_t *th)
                  (unsigned long)m.tested);
         c = th->warning;
     } else if (m.last.verdict == MASK_PF_V_SKIP) {
-        snprintf(b, sizeof(b), "MASK skip: %s", mask_skip_short(m.last.reason));
+        /* A mask taught on normal records refuses peak records and the other
+         * way round (mask_pf_cond_t.peak): say which setting it is. */
+        snprintf(b, sizeof(b), "MASK skip: %s",
+                 (m.last.reason == MASK_PF_R_SETTINGS && (m.last.cond_diff & MASK_PF_C_ACQ) != 0u)
+                     ? "acq mode" : mask_skip_short(m.last.reason));
         c = th->highlight;
     } else if (m.tested == 0u) {
         snprintf(b, sizeof(b), "MASK ready");
@@ -389,10 +393,10 @@ void scope_ui_mask_slot_refresh(void)
     }
 }
 
-/* Freq for one channel, from the spectral estimator, HELD across a short run
- * of refusals. `need` false (no Freq/Peri cell for that channel) skips the
- * estimate and forgets the hold, so a later selection never shows an old
- * reading.
+/* Freq for one channel, from the spectral estimator (fe: it answered hz;
+ * freq_estimate, measure_live_peak), HELD across a short run of refusals.
+ * `need` false (no Freq/Peri cell for that channel) skips the estimate and
+ * forgets the hold, so a later selection never shows an old reading.
  *
  * Freq is spectral, not edge-counted, and the estimator declines rather than
  * guesses. Edge counting (fs / period in samples) measured +1.6% to +112%
@@ -410,8 +414,7 @@ void scope_ui_mask_slot_refresh(void)
  * strobe at the tearing rate. After FREQ_HOLD_FRAMES consecutive refusals it
  * blanks, because a stale number with no expiry is a wrong number.
  */
-static float freq_held(uint8_t ch, bool need, bool have,
-                       const volatile uint8_t *buf, float fs)
+static float freq_held(uint8_t ch, bool need, bool fe, float hz)
 {
     static float    freq_hz[2];
     static uint16_t freq_stale[2];
@@ -422,26 +425,8 @@ static float freq_held(uint8_t ch, bool need, bool have,
         freq_stale[ch] = FREQ_HOLD_FRAMES;
         return 0.0f;
     }
-    /* The acquisition buffer is `volatile` because the acq task fills it.
-     * The estimator only reads, and its coherence gate refuses torn records,
-     * so an MCU-side tear can produce a refusal but never a wrong number.
-     * The generation retry recovers those refusals: a commit landing
-     * mid-estimate re-runs the estimate on the settled frame instead of
-     * burning a hold frame. */
-    _Static_assert(FPGA_ADC_BUF_SIZE == SCOPE_FREQ_MAX_N,
-                   "estimator window must match the capture buffer");
-    scope_freq_t fr;
-    bool fe = false;
-    if (have && buf != NULL) {
-        for (int attempt = 0; attempt < 3; attempt++) {
-            uint32_t g0 = fpga_acq_frame_generation();
-            fe = scope_freq_estimate((const uint8_t *)buf, FPGA_ADC_BUF_SIZE, fs, &fr);
-            if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
-                break;
-        }
-    }
     if (fe) {
-        freq_hz[ch] = fr.hz;
+        freq_hz[ch] = hz;
         freq_stale[ch] = 0u;
     } else if (freq_stale[ch] < FREQ_HOLD_FRAMES) {
         freq_stale[ch]++;
@@ -451,9 +436,67 @@ static float freq_held(uint8_t ch, bool need, bool have,
     return freq_hz[ch];
 }
 
+/* The spectral estimate of a record of samples, for freq_held. The
+ * acquisition buffer is `volatile` because the acq task fills it. The
+ * estimator only reads, and its coherence gate refuses torn records, so an
+ * MCU-side tear can produce a refusal but never a wrong number. The
+ * generation retry recovers those refusals: a commit landing mid-estimate
+ * re-runs the estimate on the settled frame instead of burning a hold
+ * frame. False when declined (or not asked: need false, no record). */
+static bool freq_estimate(bool need, bool have, const volatile uint8_t *buf, float fs, float *hz)
+{
+    _Static_assert(FPGA_ADC_BUF_SIZE == SCOPE_FREQ_MAX_N,
+                   "estimator window must match the capture buffer");
+    scope_freq_t fr;
+    bool fe = false;
+    if (need && have && buf != NULL) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            uint32_t g0 = fpga_acq_frame_generation();
+            fe = scope_freq_estimate((const uint8_t *)buf, FPGA_ADC_BUF_SIZE, fs, &fr);
+            if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
+                break;
+        }
+    }
+    *hz = fe ? fr.hz : 0.0f;
+    return fe;
+}
+
+/* One channel of a peak-detect record (dsp/rec_geom.h): the envelope of its
+ * points (scope_env_analyse: Vmax, Vmin, Vp-p and Amp from the extremes,
+ * untrimmed; the rest on the midpoints), and, when need_f and the envelope
+ * is thin, the spectral estimate on the midpoints at the record's point
+ * rate (fs: one point per sample period of its code). Tear-checked like
+ * measure_live_channel; the estimate reads the midpoints of the same pass.
+ * False when there is no record, or fewer than 2 points with a sample. */
+static bool measure_live_peak(const volatile uint8_t *buf, uint16_t points, bool need_f, float fs,
+                              scope_measure_t *m, bool *thin, bool *fe, float *hz)
+{
+    memset(m, 0, sizeof(*m));
+    *thin = *fe = false;
+    *hz = 0.0f;
+    if (!fpga_data_ready() || buf == NULL)
+        return false;
+    bool ok = false;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        uint32_t g0 = fpga_acq_frame_generation();
+        uint16_t n_mid;
+        const uint8_t *rec = (const uint8_t *)buf;
+        ok = scope_env_analyse(rec + REC_PEAK_MIN_WORD, rec + REC_PEAK_MAX_WORD, (uint8_t)REC_PEAK_WORDS_PER_POINT,
+                               points, scope_env_mid_scratch, &n_mid, m, thin);
+        scope_freq_t fr;
+        *fe = ok && need_f && *thin && scope_freq_estimate(scope_env_mid_scratch, n_mid, fs, &fr);
+        *hz = *fe ? fr.hz : 0.0f;
+        if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
+            break;
+    }
+    return ok;
+}
+
 /* The twelve values of each channel from the live record into p1, p2 (L:
  * which cells are shown, so which channels and whether Freq or Peri need the
- * spectral estimate). */
+ * spectral estimate). A peak-detect record is measured as an envelope
+ * (measure_live_peak, scope_env_params): the cells measured on the
+ * midpoints read "--" while its points are wide. */
 static void strip_measure(const scope_state_t *ss, const mstrip_layout_t *L, scope_params_t *p1,
                           scope_params_t *p2)
 {
@@ -463,10 +506,23 @@ static void strip_measure(const scope_state_t *ss, const mstrip_layout_t *L, sco
         if (L->cell[k].prm == SCOPE_PRM_FREQ || L->cell[k].prm == SCOPE_PRM_PERI)
             need_f[L->cell[k].ch] = true;
     }
-    scope_measure_t m1, m2;
-    const volatile uint8_t *b1 = fpga_get_ch1_buf(), *b2 = fpga_get_ch2_buf();
-    const bool have1 = cells[0] && fpga_acq_record_has_ch(0u) && measure_live_channel(b1, &m1);
-    const bool have2 = cells[1] && fpga_acq_record_has_ch(1u) && measure_live_channel(b2, &m2);
+    scope_measure_t m[2];
+    const volatile uint8_t *const b[2] = { fpga_get_ch1_buf(), fpga_get_ch2_buf() };
+    const rec_geom_t g = *fpga_acq_record_geom();
+    const bool peak = rec_geom_is_peak(&g);
+    const float rec_fs = record_rate_for_display(ss);
+    bool have[2], thin[2] = { false, false }, fe[2];
+    float hz[2];
+    for (uint8_t ch = 0; ch < 2u; ch++) {
+        const bool want = cells[ch] && fpga_acq_record_has_ch(ch);
+        if (peak) {
+            have[ch] = want && measure_live_peak(b[ch], rec_geom_points(&g), need_f[ch], rec_fs, &m[ch], &thin[ch],
+                                                 &fe[ch], &hz[ch]);
+        } else {
+            have[ch] = want && measure_live_channel(b[ch], &m[ch]);
+            fe[ch] = freq_estimate(need_f[ch], have[ch], b[ch], rec_fs, &hz[ch]);
+        }
+    }
 
     /* The 12 measurements, per channel. All arithmetic is in
      * scope_params_compute(): time uses the PUBLISHED record's rate
@@ -476,18 +532,19 @@ static void strip_measure(const scope_state_t *ss, const mstrip_layout_t *L, sco
      * periods from the checked crossing period of a whole record, else
      * "--" (scope_params_compute). A channel with no record refuses
      * all twelve ("--"). */
-    const float rec_fs = record_rate_for_display(ss);
+    scope_params_t *const out[2] = { p1, p2 };
     scope_prm_ctx_t ctx;
     ctx.sample_rate.hz  = rec_fs;
     ctx.record_whole    = fpga_acq_record_time_ordered();   /* un-rotated: one stretch */
-    ctx.volts_per_count.vpc = view_vpc(ss, 0u);
-    ctx.freq_hz         = freq_held(0u, need_f[0], have1, b1, rec_fs);
-    ctx.zero_count.v    = view_zero(ss, 0u);
-    scope_params_compute(have1 ? &m1 : NULL, &ctx, p1);
-    ctx.volts_per_count.vpc = view_vpc(ss, 1u);
-    ctx.freq_hz         = freq_held(1u, need_f[1], have2, b2, rec_fs);
-    ctx.zero_count.v    = view_zero(ss, 1u);
-    scope_params_compute(have2 ? &m2 : NULL, &ctx, p2);
+    for (uint8_t ch = 0; ch < 2u; ch++) {
+        ctx.volts_per_count.vpc = view_vpc(ss, ch);
+        ctx.freq_hz         = freq_held(ch, need_f[ch], fe[ch], hz[ch]);
+        ctx.zero_count.v    = view_zero(ss, ch);
+        if (peak)
+            scope_env_params(have[ch] ? &m[ch] : NULL, thin[ch], &ctx, out[ch]);
+        else
+            scope_params_compute(have[ch] ? &m[ch] : NULL, &ctx, out[ch]);
+    }
 }
 
 /*

@@ -236,7 +236,11 @@ fft_src_t fft_prepare_input(int16_t *sbuf, uint16_t *n_out,
             uint32_t g0 = fpga_acq_frame_generation();
             fft_source_now(sel);
             n = 0;
-            if (sel->state == FFT_SEL_OK)
+            /* A transform needs samples: a peak record's (min, max) pairs are
+             * not (dsp/rec_geom.h). The spectrum views switch peak
+             * acquisition off (dsp/acq_mode.h); the record published before
+             * that is not transformed, and nothing is shown until the next. */
+            if (sel->state == FFT_SEL_OK && !rec_geom_is_peak(fpga_acq_record_geom()))
                 n = fft_live_prepare((const uint8_t *)fft_source_buf(sel), FPGA_ADC_BUF_SIZE,
                                      sbuf, FFT_SIZE);
             if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)

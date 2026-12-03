@@ -267,8 +267,10 @@ static bool poll_record(void)
     r.s_per_div = ss->roll ? scope_roll_seconds_per_div(ss->roll_step)
                            : scope_timebase_seconds_per_div(cap.mask ? cap.rate_idx : ss->timebase_idx);
     /* n and trig_idx as the record states them (a forced record is in time
-     * order but has no trigger in it) */
-    sf_record_geom(&r, fpga_acq_record_geom());
+     * order but has no trigger in it; a peak record's words are (min, max)
+     * points, its trig_idx the min word of the crossing point) */
+    const rec_geom_t g = *fpga_acq_record_geom();         /* inside the generation check */
+    sf_record_geom(&r, &g);
     const bool ordered = fpga_acq_record_time_ordered();
     r.flags = (uint8_t)((fpga_acq_record_interleaved() ? SF_REC_INTERLEAVED : 0u) |
                         (ordered ? SF_REC_TIME_ORDERED : 0u) |
@@ -276,7 +278,8 @@ static bool poll_record(void)
                         SF_REC_COHERENT |      /* every published record is one moment on both channels */
                         (ss->running ? SF_REC_RUNNING : 0u) |
                         (ss->true_scale ? SF_REC_TRUE_SCALE : 0u) |
-                        (acq_cfg_equal(&cap, &now) ? 0u : SF_REC_STALE));
+                        (acq_cfg_equal(&cap, &now) ? 0u : SF_REC_STALE) |
+                        (rec_geom_is_peak(&g) ? SF_REC_PEAK : 0u));
     r.kind = fpga_acq_record_kind();
     r.tb_code = cap.rate_idx;
     /* The channels the record holds, as captured (not the enables now). */
@@ -289,7 +292,7 @@ static bool poll_record(void)
     r.trig_mode  = cap.trig_mode;
     r.cap_mask   = cap.mask;
     /* Clip mask: a channel's bit is set when the samples this frame sends are
-     * clipped (units.h rec_clipped, the rule the screen's badge uses): the
+     * clipped (rec_geom_clipped, the rule the screen's badge uses): the
      * input went past the range and the record holds the
      * rail, not the signal. It is in the stream so a host does not draw or
      * analyse cut-off data as if it were the signal, and does not need to
@@ -297,7 +300,7 @@ static bool poll_record(void)
      * generation check below, so a record replaced meanwhile is not sent
      * with another record's mask. */
     for (uint8_t i = 0; i < r.nch; i++)
-        if (rec_clipped(r.ch[i].codes, r.n))
+        if (rec_geom_clipped(r.ch[i].codes, &g))
             r.clip_mask |= r.ch[i].ch ? SF_CLIP_CH2 : SF_CLIP_CH1;
     if (fpga_acq_frame_generation() != g0) return false;  /* a commit hit the metadata: next pass */
 

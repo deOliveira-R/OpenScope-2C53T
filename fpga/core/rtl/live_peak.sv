@@ -1,5 +1,5 @@
 // Roll extremes (op 03, CAP_RPEAK): the running minimum and maximum of every sample of each converter since the
-// last op 03. In roll mode the firmware polls op 03 once per roll step (a few ms to 800 ms) and gets one sample
+// last op 03. (peak.sv uses a second one, taken at every point, for the points of a peak-detect record.) In roll mode the firmware polls op 03 once per roll step (a few ms to 800 ms) and gets one sample
 // per converter from bytes 2 and 4; anything faster than the step would alias. These extremes cover every
 // sample in between, so the trace shows the envelope instead.
 //

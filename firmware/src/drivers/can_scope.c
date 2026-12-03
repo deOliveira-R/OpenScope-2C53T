@@ -59,6 +59,10 @@ static bool capture_locked(can_bus_report_t *rep, uint32_t *gen)
     for (uint8_t tries = 0; tries < 8; tries++) {
         uint32_t g0 = fpga_acq_frame_generation();
         if (g0 & 1u) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }   /* mid-commit */
+        /* The decoder reads samples: never a peak record's (min, max) pairs.
+         * The readout switches peak acquisition off (dsp/acq_mode.h); the
+         * record published before that is not decoded. */
+        if (rec_geom_is_peak(fpga_acq_record_geom())) return false;
         bool rotated = !fpga_acq_record_time_ordered();
         float fs = can_scope_sample_rate(fpga_acq_rate_idx_get());
         can_bus_analyse(c1, c2, FPGA_ADC_BUF_SIZE, fs, rotated ? 1u : 0u,

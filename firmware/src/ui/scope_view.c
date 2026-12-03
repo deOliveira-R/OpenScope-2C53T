@@ -294,14 +294,16 @@ static inline uint8_t pv_vscale(uint8_t v, int8_t ch)
     return (uint8_t)pv_y_map((int)v, 0, zc, zn, kc, kn, 0, 255);
 }
 
-/* Fit the autofit map *a to the band [y_top, y_bot] from buf (yt_cols of the
- * channel). mask_ch: the channel this band draws (0/1), or -1. When a
+/* Fit the autofit map *a to the band [y_top, y_bot] from the window's
+ * columns of the channel: their lowest codes lo (yt_cols) and highest hi
+ * (yt_cols_hi where the columns are spans, else yt_cols again). mask_ch: the
+ * channel this band draws (0/1), or -1. When a
  * finished mask covers it, the fit also spans the mask's extent, so the
  * bounds drawn over the trace stay on the glass instead of clamping to the
  * band edge. Callers: yt_fits (the maps of the full redraw, the live frame
  * and the trigger marker) and the split view, each passing the channel it
  * draws. */
-void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
+void autofit_prep(autofit_t *a, const volatile uint8_t *lo, const volatile uint8_t *hi,
                          int16_t y_top, int16_t y_bot, int8_t mask_ch)
 {
     /* Over the window as DRAWN (the interpolated columns, not the source
@@ -309,9 +311,8 @@ void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
      * the source would clip that flat at the band edge. */
     uint8_t mn = 255, mx = 0;
     for (uint16_t x = g_view_first; x < g_view_end; x++) {   /* not the blank columns */
-        const uint8_t sv = buf[x];
-        if (sv < mn) mn = sv;
-        if (sv > mx) mx = sv;
+        if (lo[x] < mn) mn = lo[x];
+        if (hi[x] > mx) mx = hi[x];
     }
     uint8_t elo, ehi;
     if (mask_ch >= 0 && scope_mask_extent((uint8_t)mask_ch, &elo, &ehi)) {
@@ -422,6 +423,23 @@ uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
     int32_t before, after;           /* record samples left / right of tx */
     scope_geom_span(L, tx, &before, &after);
 
+    /* 0. A peak-detect record (dsp/rec_geom.h): placed in points, one per
+     *    column at L 1, on the crossing point the core names exactly. One
+     *    that names none (held by op 09, or left in ring order) is placed by
+     *    its own layout, the place of its trigger position on the trigger
+     *    column, with nothing anchored: no pointer, no mask overlay. Never a
+     *    crossing search: it would read the (min, max) pairs as samples. */
+    if (rec_geom_is_peak(g)) {
+        const int32_t a = (int32_t)rec_geom_point_of(g, rec_geom_search_centre(g));
+        const int landed = scope_geom_fit(&pl->win, L, a, 0, tx, 0, (int32_t)rec_geom_points(g));
+        if (rec_geom_has_trig(g)) {
+            pl->trig_x = (int16_t)landed;
+            pl->anchor = VIEW_ANCHOR_HW;
+            pl->exact = true;
+        }
+        return (uint16_t)scope_geom_first_sample(&pl->win);
+    }
+
     /* 1. Hardware anchor: a time-ordered record carries the hardware trigger
      *    at its trigger index, and the crossing there is the event that fired. Our
      *    core's level is exact on both converters, so either channel as the
@@ -504,6 +522,7 @@ uint16_t view_build_roll(bool *extremes)
     (void)scope_roll_fifo_columns(fpga_roll_fifo(), yt_cols, yt_cols_hi, &n, NULL, extremes);
     g_span.first = (uint16_t)(SCOPE_GEOM_COLS - n);
     g_span.end   = SCOPE_GEOM_COLS;
+    g_span.hi    = true;              /* lo = hi on a core without the extremes */
     g_place = (scope_placement_t){ .trig_x = -1, .anchor = VIEW_ANCHOR_NONE };
     return n;
 }
@@ -513,8 +532,12 @@ uint16_t view_build_roll(bool *extremes)
  * caller (full redraw, live frame, trigger marker, split view), so a change
  * of renderer can never move or re-phase the trace. The mapping is
  * view_plan()'s: the integer window, or (L == 0) the general ratio of a held
- * record about the trigger column. Sets yt_cols, g_place.win, g_span
- * (g_view_first, g_view_end), g_place.trig_x and g_place.anchor. */
+ * record about the trigger column. A record zoomed out past one sample per
+ * column, and every peak-detect record (one point per column while running),
+ * fill each column with the span of what it covers (pv_fill_span: the lowest
+ * code in yt_cols, the highest in yt_cols_hi, g_span.hi). Sets yt_cols,
+ * yt_cols_hi, g_place.win, g_span (g_view_first, g_view_end, hi),
+ * g_place.trig_x and g_place.anchor. */
 void view_build(const scope_state_t *ss, const volatile uint8_t *b1,
                        const volatile uint8_t *b2)
 {
@@ -524,18 +547,21 @@ void view_build(const scope_state_t *ss, const volatile uint8_t *b1,
     const int32_t N = (int32_t)g.n;
     uint32_t r = PV_RATIO_ONE;
     const uint8_t L = view_plan(ss, &r);
+    const bool peak = rec_geom_is_peak(&g);
     g_view_first = 0;
     g_view_end = SCOPE_GEOM_COLS;
-    if (L != 0u) {
+    g_span.hi = false;
+    if (L != 0u && !peak) {
         (void)scope_soft_trigger_offset(ss, src, &g, L, NULL, &g_place);
         scope_geom_fill(b1, N, &g_place.win, yt_cols[0], SCOPE_GEOM_COLS);
         scope_geom_fill(b2, N, &g_place.win, yt_cols[1], SCOPE_GEOM_COLS);
         return;
     }
-    /* General path: find and place the trigger as the one-sample-per-column
-     * window would, then keep that column (the trigger's, else the centre)
-     * on that sample (on the crossing itself, to 1/1000 sample, when
-     * zoomed in) and scale time about it. */
+    /* General path, and every peak record: find and place the trigger as the
+     * one-sample-per-column window would (a peak record in points), then
+     * keep that column (the trigger's, else the centre) on that sample (on
+     * the crossing itself, to 1/1000 sample, when zoomed in on samples) and
+     * scale time about it. */
     int16_t back = 0;
     (void)scope_soft_trigger_offset(ss, src, &g, 1u, &back, &g_place);
     const int32_t pc = (g_place.trig_x >= 0) ? g_place.trig_x : SCOPE_GEOM_CENTER_COL;
@@ -545,11 +571,21 @@ void view_build(const scope_state_t *ss, const volatile uint8_t *b1,
     uint16_t f = 0, e = 0;
     /* The span from a channel that has a buffer (both: same record length,
      * same span; a NULL buffer reads blank throughout). */
-    pv_fill(b1, 0, N, pos0, r, yt_cols[0], SCOPE_GEOM_COLS, b1 ? &f : NULL, b1 ? &e : NULL);
-    pv_fill(b2, 0, N, pos0, r, yt_cols[1], SCOPE_GEOM_COLS, b1 ? NULL : &f, b1 ? NULL : &e);
+    if (peak || r > PV_RATIO_ONE) {
+        const pv_series_t s1 = pv_series_of(b1, &g), s2 = pv_series_of(b2, &g);
+        pv_fill_span(&s1, pos0, r, yt_cols[0], yt_cols_hi[0], SCOPE_GEOM_COLS, b1 ? &f : NULL, b1 ? &e : NULL);
+        pv_fill_span(&s2, pos0, r, yt_cols[1], yt_cols_hi[1], SCOPE_GEOM_COLS, b1 ? NULL : &f, b1 ? NULL : &e);
+        g_span.hi = true;
+    } else {
+        pv_fill(b1, 0, N, pos0, r, yt_cols[0], SCOPE_GEOM_COLS, b1 ? &f : NULL, b1 ? &e : NULL);
+        pv_fill(b2, 0, N, pos0, r, yt_cols[1], SCOPE_GEOM_COLS, b1 ? NULL : &f, b1 ? NULL : &e);
+    }
     g_view_first = f;
     g_view_end = e;
-    g_place.win.L = 0u;              /* not one column per sample: no mask overlay */
+    /* One column per point only on a peak record at its own rate: the mask
+     * overlay's alignment (mask_overlay_begin). Anything else re-sampled has
+     * none. */
+    g_place.win.L = (peak && r == PV_RATIO_ONE) ? 1u : 0u;
 }
 
 int16_t scope_ui_trig_x_actual(void) { return g_place.trig_x; }

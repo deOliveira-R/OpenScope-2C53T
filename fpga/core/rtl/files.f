@@ -5,6 +5,7 @@ rtl/timebase.sv
 rtl/trigger.sv
 rtl/capture.sv
 rtl/live_peak.sv
+rtl/peak.sv
 rtl/spi_slave.sv
 rtl/cmd.sv
 rtl/cmd_sync.sv

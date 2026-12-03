@@ -83,6 +83,10 @@ typedef struct {
     bool    half;               /* it can be a half of split: it has a drawer for a pane of
                                  * any height (scope_split.c) */
     bool    pair;               /* split: its domains and jobs are its two halves' (view_desc_of) */
+    bool    peak;               /* it draws a peak-detect record (dsp/acq_mode.h): each column the
+                                 * span of its point against time. X-Y and the spectrum need
+                                 * samples (one instant per point); split's halves are never the
+                                 * same view, so it always has one that does not take it */
 } view_desc_t;
 
 #define VIEW_TIME_ONLY  VIEW_DOM_BIT(VIEW_DOM_TIME)
@@ -94,19 +98,19 @@ typedef struct {
  * is the slot the X-Y half's trail takes. */
 static const view_desc_t view_table[VIEW_MODE_COUNT] = {
     [VIEW_MODE_YT]        = { VIEW_TIME_ONLY, 5, { KF_ZOOM, KF_CHMOVE, KF_TRIGMOVE, KF_CURSOR, KF_MASK },
-                              VIEW_RESULTS_FULL, true, true, false },
+                              VIEW_RESULTS_FULL, true, true, false, true },
     [VIEW_MODE_XY]        = { VIEW_TIME_ONLY, 3, { KF_ZOOM, KF_CHMOVE, KF_TRIGMOVE }, VIEW_RESULTS_COUNT,
-                              false, true, false },
+                              false, true, false, false },
     /* The spectrum's span follows the timebase and its level the range, so
      * the spectrum views offer the input's scales as a second job. */
     [VIEW_MODE_FFT]       = { VIEW_FREQ_ONLY, 3, { KF_SPECTRUM, KF_ZOOM, KF_SPECTRUM_CURSOR },
-                              VIEW_RESULTS_FULL, false, true, false },
+                              VIEW_RESULTS_FULL, false, true, false, false },
     /* Two views, one above the other (view.upper, view.lower). The strip is
      * the one of the half the keys are on, hidden by split's own setting. It
      * does not take roll: that rule is kept for now, though a Y-T half could. */
-    [VIEW_MODE_SPLIT]     = { 0u, 0, { 0 }, VIEW_RESULTS_SPLIT, false, false, true },
+    [VIEW_MODE_SPLIT]     = { 0u, 0, { 0 }, VIEW_RESULTS_SPLIT, false, false, true, false },
     [VIEW_MODE_WATERFALL] = { VIEW_FREQ_ONLY, 2, { KF_SPECTRUM, KF_ZOOM }, VIEW_RESULTS_COUNT,
-                              false, false, false },
+                              false, false, false, false },
 };
 
 /* The halves of split, top to bottom. */
@@ -211,6 +215,15 @@ static inline key_focus_t view_cursor_job(view_sel_t v, key_focus_t job)
 static inline bool view_takes_roll(uint8_t view_mode)
 {
     return view_entry(view_mode)->roll;
+}
+
+/* Every view on screen draws peak-detect records (view_desc_t.peak): the
+ * view, or for split both its halves. */
+static inline bool view_takes_peak(view_sel_t v)
+{
+    const view_desc_t *e = view_entry(v.mode);
+    if (!e->pair) return e->peak;
+    return view_entry(v.half[VIEW_HALF_UPPER])->peak && view_entry(v.half[VIEW_HALF_LOWER])->peak;
 }
 
 static inline bool view_shows(view_sel_t v, view_domain_t d)

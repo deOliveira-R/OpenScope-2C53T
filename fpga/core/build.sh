@@ -1,19 +1,26 @@
 #!/bin/sh
 # Capture core for the FNIRSI 2C53T: open flow (Yosys, nextpnr-himbaechel, Apicula) -> build/top.fs
 #   sh build.sh            build
-#   sh build.sh sim        run the testbench (Icarus Verilog)
+#   sh build.sh sim        run the testbenches (Icarus Verilog): tb/tb.sv, then tb/tb_peak.sv (peak-detect records)
+#   sh build.sh peak       run tb/tb_peak.sv only
 #   sh build.sh cells      check our simulation models of the vendor cells against the vendor's library
 #   sh build.sh lockstep   this core against core D4, pin for pin (a few minutes per seed)
 # Tools are taken from PATH unless YOSYS, NEXTPNR, GOWIN_PACK or IVERILOG say otherwise. FREQ = the target in MHz.
-# SEED = nextpnr's placement seed. The result varies a lot with it (clk 130.6..152.1 MHz over seeds 1..16, SCLK
-# 70.4..76.6 MHz); the default has the largest margin on the tighter of the two. A build that misses 125 / 62.5 MHz fails.
+# SEED = nextpnr's placement seed. The result varies a lot with it (core D9: clk 129.0..153.9 MHz over seeds 1..16, SCLK
+# 72.2..77.7 MHz); the default has the largest margin on the tighter of the two. A build that misses 125 / 62.5 MHz fails.
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
-if [ "$1" = sim ]; then
-  # our own cell models by default; GOWIN_SIMLIB=<vendor>/simlib/gw1n/prim_sim.v uses the vendor's instead
-  rm -f build/tb.vvp
-  ${IVERILOG:-iverilog} -g2012 -s tb -o build/tb.vvp -c rtl/files.f tb/tb.sv "${GOWIN_SIMLIB:-sim/cells_sim.sv}" || exit 1
-  exec vvp -n build/tb.vvp
+if [ "$1" = sim ] || [ "$1" = peak ]; then
+  # our own cell models by default; GOWIN_SIMLIB=<vendor>/simlib/gw1n/prim_sim.v uses the vendor's instead.
+  # Each testbench ends with a line saying "CHECKS PASSED" when all its checks passed.
+  rc=0
+  for t in $([ "$1" = sim ] && echo tb) tb_peak; do
+    rm -f build/$t.vvp
+    ${IVERILOG:-iverilog} -g2012 -s $t -o build/$t.vvp -c rtl/files.f tb/$t.sv "${GOWIN_SIMLIB:-sim/cells_sim.sv}" || exit 1
+    vvp -n build/$t.vvp | tee build/$t.log
+    grep -q "CHECKS PASSED" build/$t.log || rc=1
+  done
+  exit $rc
 fi
 if [ "$1" = cells ]; then
   # our cell models against the vendor's library
@@ -47,6 +54,14 @@ python3 -c "import re; t=re.sub(r'//[^\n]*','',open('pins.cst').read()); print('
 #             without -dff also 16 of 16, 821 LUT4 (clk 130.6..150.3, SCLK 72.4..80.3). A draft of D8 without the
 #             converter clock's changeover time (adc_front.sv, M50_SWITCH_CYCLES) made only 13 of 16 with -dff
 #             (16 without; -W 800..1200 and -maxlut 5 were no better): the margin is thin and moves with small changes.
+#   core D9 (peak-detect records), -maxlut 4 -W 1000 -dff: 16 of 16, 938 LUT4 (clk 129.0..153.9, SCLK 72.2..77.7 MHz;
+#             seed 5: 151.1 / 75.7). Drafts of D9 made 98..141 MHz on seeds 1..4 (most below 125) until three paths
+#             were cut: the trigger's crossing for a peak point had the capture's state in front of it (held), the
+#             points' extremes restarted from the restart's own logic (now the restart one cycle late, peak.sv "cut"),
+#             and the forced hold waited on a 10-bit compare (now the borrow bit of capture.sv's new_n). A later draft
+#             decided "this timebase has room for peak" from the divider on the core clock's side, behind the SCLK
+#             registers: 15.3 ns from them to the capture's loads, of the 16 a settings change leaves; the bit is now
+#             kept with the timebase (core_pkg tb_room), 5.8..7.2 ns (D8: 3.6).
 # Holds for this RTL; recheck when it changes.
 ABC9_WIRE_PS=1000
 ABC9_MAXLUT=4
@@ -55,7 +70,7 @@ MAP_LUTS="sort; read_verilog -icells -lib -specify +/abc9_model.v; abc9 -maxlut 
 ${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < rtl/files.f); $SYNTH -run begin:map_luts; $MAP_LUTS; $SYNTH -run map_cells: -json build/top.json" > build/yosys.log 2>&1 \
   || { echo "FAIL yosys"; tail -5 build/yosys.log; exit 1; }
 ${NEXTPNR:-nextpnr-himbaechel} --device GW1N-UV2QN48C7/I6 --vopt family=GW1N-2 --vopt cst=build/pins_open.cst --vopt ff_sel \
-  --freq ${FREQ:-125} --seed ${SEED:-15} --sdc clocks.sdc --json build/top.json --write build/pnr.json > build/pnr.log 2>&1 \
+  --freq ${FREQ:-125} --seed ${SEED:-5} --sdc clocks.sdc --json build/top.json --write build/pnr.json > build/pnr.log 2>&1 \
   || { echo "FAIL nextpnr"; grep -iE 'error' build/pnr.log | head -5; exit 1; }
 # a constraint that names a net which no longer exists is silently dropped: refuse that
 if grep -q "matched no objects" build/pnr.log; then echo "FAIL clocks.sdc names a net that does not exist:"; grep "matched no objects" build/pnr.log; exit 1; fi

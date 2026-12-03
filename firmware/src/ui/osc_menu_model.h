@@ -106,7 +106,10 @@ enum { OSC_DISP_YT = 0, OSC_DISP_XY, OSC_DISP_FFT, OSC_DISP_SPLIT, OSC_DISP_WATE
        OSC_DISP_UPPER, OSC_DISP_LOWER, OSC_DISP_COUNT };
 enum { OSC_CUR_OFF = 0, OSC_CUR_TIME, OSC_CUR_VOLT, OSC_CUR_BOTH, OSC_CUR_COUNT };
 enum { OSC_CH_ENABLE = 0, OSC_CH_PROBE, OSC_CH_COUPLING, OSC_CH_COUNT };
-enum { OSC_TRIG_MODE = 0, OSC_TRIG_EDGE, OSC_TRIG_SOURCE, OSC_TRIG_COUNT };
+/* The Trigger pane ends with the acquisition mode (tb.acq): what the
+ * trigger holds a record of, normal samples or peak-detect points. The rail
+ * has no room for a tenth row (osc_menu_ui.c). */
+enum { OSC_TRIG_MODE = 0, OSC_TRIG_EDGE, OSC_TRIG_SOURCE, OSC_TRIG_ACQ, OSC_TRIG_COUNT };
 /* Spectrum (ours): how the spectrum of the FFT, split and waterfall views
  * is computed. */
 enum { OSC_SPEC_WINDOW = 0, OSC_SPEC_AVG, OSC_SPEC_MAXHOLD, OSC_SPEC_COUNT };

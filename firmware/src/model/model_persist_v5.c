@@ -46,6 +46,7 @@
 #include "theme.h"
 #include "ui.h"
 #include "meter_link_policy.h"
+#include "acq_mode.h"           /* ACQ_MODE_COUNT: tb.acq's values */
 
 #include <stddef.h>
 #include <string.h>
@@ -63,7 +64,8 @@ _Static_assert(SYS_BRIGHT_MIN == 25u && SYS_BRIGHT_MAX == 100u && SYS_VOL_MAX ==
 /* Two-byte rows. */
 _Static_assert(offsetof(device_config_t, math_op) == offsetof(device_config_t, math_enabled) + 1u,
                "V5_MATH_PAIR: math_op follows math_enabled");
-_Static_assert(sizeof(device_config_t) == 60u, "the v5 record is 60 bytes");
+_Static_assert(sizeof(device_config_t) == 64u, "the v6 record is 64 bytes (v5's 60 and tb.acq; config.h)");
+_Static_assert(ACQ_MODE_COUNT == 2, "tb.acq: normal, peak (load limits)");
 
 #define TRIGGER_LEVEL_LIMIT  103    /* settings_store.c's clamp before M3 */
 
@@ -115,6 +117,7 @@ const v5_field_t model_persist_v5_fields[] = {
     ROW(PROP_ID_METER_LINK,   meter_link,           V5_U8,        V5_LOAD_DEFAULT,  0, 0, METER_LINK_POLICY_COUNT - 1),
     ROW(PROP_ID_CH1_MEAS,     meas_ch1_mask,        V5_MASK16,    V5_LOAD_EXACT,    0, 0, 0x0FFF),
     ROW(PROP_ID_CH2_MEAS,     meas_ch2_mask,        V5_MASK16,    V5_LOAD_EXACT,    0, 0, 0x0FFF),
+    ROW(PROP_ID_TB_ACQ,       scope_acq_mode,       V5_U8,        V5_LOAD_DEFAULT,  0, 0, ACQ_MODE_COUNT - 1),
 };
 const unsigned model_persist_v5_field_count =
     (unsigned)(sizeof model_persist_v5_fields / sizeof model_persist_v5_fields[0]);

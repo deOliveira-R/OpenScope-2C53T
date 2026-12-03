@@ -25,6 +25,16 @@
  *    is stock's own formula, kept for the test against the bench dumps.
  *  - The centre constant of the vertical map is a PARAMETER. Stock's raw
  *    baseline (128) is not ours; the caller passes its own.
+ *  - ZOOMED OUT past one point per column, and for every peak-detect record
+ *    (dsp/rec_geom.h), a column is not one sample but the span of the points
+ *    it covers: pv_fill_span, the min/max decimator (item 1 proposal B.3).
+ *    Each column takes the lowest code and the highest of every point whose
+ *    time falls in it, so no sample is dropped and a one-sample glitch shows
+ *    at any zoom (the nearest-sample pick showed one sample in R / 1000 and
+ *    hid the rest). Zoomed in on a peak record (fewer than one point per
+ *    column) each column holds the span of the point it lies in: a bar per
+ *    point held across its columns, never an interpolation of (min, max)
+ *    pairs, which means nothing.
  *  - ONE interpolation kernel (since the C5 merge): sinc_interp.c's 16-tap
  *    sinc x Kaiser table, blended between its 20 rows for a phase that is
  *    not a row (sinc_interp_frac). The paused view and the running fast-code
@@ -45,6 +55,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "rec_geom.h"     /* a record as points: rec_geom_t, REC_PEAK_* */
 
 #ifdef __cplusplus
 extern "C" {
@@ -106,6 +117,44 @@ bool pv_sample(const volatile uint8_t *rec, int32_t lo, int32_t hi,
 void pv_fill(const volatile uint8_t *rec, int32_t lo, int32_t hi,
              int32_t pos0_x1000, uint32_t ratio_x1000,
              uint8_t *out, uint16_t ncols, uint16_t *first, uint16_t *end);
+
+/* A record read as a series of points (dsp/rec_geom.h): point i spans
+ * rec[i * stride + lo_word] .. rec[i * stride + hi_word]; a normal record's
+ * point is one sample (stride 1, both offsets 0). */
+typedef struct {
+    const volatile uint8_t *rec;
+    int32_t n;              /* points */
+    uint8_t stride;         /* words per point */
+    uint8_t lo_word, hi_word;
+} pv_series_t;
+
+/* The series of a record of geometry g (rec NULL: none). */
+static inline pv_series_t pv_series_of(const volatile uint8_t *rec, const rec_geom_t *g)
+{
+    const bool pk = rec_geom_is_peak(g);
+    const pv_series_t s = { rec, (int32_t)rec_geom_points(g), (uint8_t)rec_geom_stride(g),
+                            (uint8_t)(pk ? REC_PEAK_MIN_WORD : 0u), (uint8_t)(pk ? REC_PEAK_MAX_WORD : 0u) };
+    return s;
+}
+
+/*
+ * The min/max decimator: fill lo[0..ncols), hi[0..ncols) with the span of
+ * each column of a window whose column x is centred on source position
+ *   pos0_x1000 + x * ratio_x1000   (1/1000 point, as pv_fill),
+ * column x covering the positions (c - ratio / 2, c - ratio / 2 + ratio]
+ * (the columns tile the record: every point is in exactly one column when
+ * ratio >= 1000). A column takes the lowest code and the highest of its
+ * points; a column with no point in it (ratio < 1000) takes the point whose
+ * cell [1000 k - 500, 1000 k + 500) holds its centre, the point pv_sample
+ * picks at one point per column. A point with no sample (rec_span_empty) is
+ * not data and is left out; a column of such points only, like a column
+ * outside the record, is blank (lo = hi = 0) and outside [*first, *end).
+ * Empty points come only first in a record (right after the converter
+ * clocks change, before any sample), so the blank columns stay a prefix
+ * and/or a suffix.
+ */
+void pv_fill_span(const pv_series_t *s, int32_t pos0_x1000, uint32_t ratio_x1000,
+                  uint8_t *lo, uint8_t *hi, uint16_t ncols, uint16_t *first, uint16_t *end);
 
 /*
  * The one horizontal mapping of the Y-T window (C5 x C14). L_code is the

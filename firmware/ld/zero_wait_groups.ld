@@ -61,7 +61,8 @@ _ezw_start = .;
     */mask_pf.o(.text.bound_at .text.update_rail_limited .text.stats_clear .text.result_init
                 .text.mask_pf_frame_locate .text.mask_pf_init .text.mask_pf_clear .text.mask_pf_cond_diff
                 .text.frame_usable.* .text.mask_pf_bounds .text.mask_pf_set_tol .text.mask_pf_reset_stats
-                .text.mask_pf_need .text.mask_pf_frame .text.mask_pf_fail_col .text.mask_pf_teach_spread)
+                .text.mask_pf_need .text.mask_pf_frame .text.mask_pf_fail_col .text.mask_pf_teach_spread
+                .text.point_at)
     */scope_mask.o(.text.scope_mask_bound_at .text.scope_mask_column)
     */lcd.o(.text.lcd_bus_delay .text.lcd_note_drawer .text.lcd_set_window .text.lcd_shadow_palette_index
             .text.lcd_shadow_write_pixel .text.lcd_watch_mark .text.lcd_watch_rows .text.lcd_watch_take
@@ -96,9 +97,10 @@ _ezw_pixel = .;
  * and the scheduler, the meter UART, USB transfers). */
     */fpga_acq.o(.text.EXINT0_IRQHandler .text.fpga_acq_auto_wait_get .text.fpga_acq_cfg_snapshot
                  .text.fpga_acq_post_edge_get .text.fpga_acq_rate_idx_get .text.fpga_acq_read_channel
-                 .text.fpga_acq_task .text.fpga_acq_trig_code_get .text.fpga_acq_tpos_keep
-                 .text.fpga_interleave_active .text.fpga_scope_write_reg .text.fpga_scope_write_tpos .text.spi3_set_br
-                 .text.spi3_xfer)
+                 .text.fpga_acq_task .text.fpga_acq_trig_code_get .text.fpga_acq_regs_keep .text.fpga_acq_peak_next
+                 .text.fpga_interleave_active .text.fpga_scope_write_reg .text.fpga_scope_write_tpos
+                 .text.fpga_scope_write_acq .text.spi3_set_br .text.spi3_xfer)
+    */scope_selfcal_run.o(.text.scope_selfcal_busy)
     */tasks.o(.text.prvAddCurrentTaskToDelayedList .text.prvResetNextTaskUnblockTime .text.uxTaskGetNumberOfTasks
               .text.vTaskDelay .text.vTaskGenericNotifyGiveFromISR .text.vTaskSuspendAll .text.vTaskSwitchContext
               .text.xTaskGetSchedulerState .text.xTaskGetTickCount .text.xTaskGetTickCountFromISR
@@ -157,6 +159,8 @@ _ezw_pixel = .;
     */button_scan.o(.rodata.bit_to_button)
     */scope_roll.o(.rodata.roll_arr)
     */fpga_bus.o(.rodata.deep_regs)
+    */fpga_acq.o(.rodata.div.0)
+    */scope_screen.o(.text.scope_view_takes_peak)
 _ezw_record = .;
 
 /* Per frame: every display frame (20 a second) and the measurement strip's
@@ -170,7 +174,7 @@ _ezw_record = .;
     /* status_bar.o: status_bar_live_key runs every frame from the display loop (vDisplayTask, not a root of
      * the check) */
     */status_bar.o(.text.mix_str .text.slot_changed .text.draw_tab .text.blit_icon .text.ch_fields
-                   .text.draw_ch_badge .text.rec_clipped.* .text.info_clip .text.status_bar_live_key
+                   .text.draw_ch_badge .text.rec_geom_clipped .text.info_clip .text.status_bar_live_key
                    .text.status_bar_invalidate .text.status_bar_info_epoch .text.draw_info_bar .text.draw_status_bar)
     */scope_measure.o(.text.scope_measure_record .text.scope_prm_label .text.scope_params_compute
                       .text.scope_prm_format)
@@ -288,7 +292,7 @@ _ezw_record = .;
     */scope_cal.o(.rodata.mv_per_count .rodata.stock_nominal_mv .rodata.tier_by_range)
     */scope_furniture.o(.rodata.CSWTCH.* .rodata.view_table)
     */scope_measure.o(.rodata.prm_labels)
-    */scope_roll_meas.o(.rodata.roll_mid_only)
+    */scope_roll_meas.o(.rodata.env_mid_only)
     */scope_screen.o(.rodata.view_table)
     */scope_spectrum.o(.rodata.wn.*)
     */scope_split.o(.rodata.k_half_draw .rodata.view_table)

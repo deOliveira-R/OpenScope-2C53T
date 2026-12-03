@@ -8,8 +8,26 @@
 void mask_pf_frame_locate(mask_pf_frame_t *f, const volatile uint8_t *src, const rec_geom_t *g,
                           rec_code_t crossing, int rising)
 {
-    f->len = g->n;
-    f->anchor = src ? (int16_t)trig_edge_anchor_of(src, g, crossing, rising, NULL) : (int16_t)-1;
+    f->len = rec_geom_points(g);
+    f->peak = rec_geom_is_peak(g);
+    f->cond.peak = f->peak ? 1u : 0u;
+    if (src == NULL)
+        f->anchor = -1;
+    else if (f->peak)        /* the core's crossing point: no search on pairs */
+        f->anchor = rec_geom_has_trig(g) ? (int16_t)rec_geom_trig_point(g) : (int16_t)-1;
+    else
+        f->anchor = (int16_t)trig_edge_anchor_of(src, g, crossing, rising, NULL);
+}
+
+/* Point i of channel c: its lowest and highest code (one sample: both). */
+static inline void point_at(const mask_pf_frame_t *f, unsigned c, int32_t i, uint8_t *lo, uint8_t *hi)
+{
+    if (f->peak) {
+        *lo = f->rec[c][i * (int32_t)REC_PEAK_WORDS_PER_POINT + (int32_t)REC_PEAK_MIN_WORD];
+        *hi = f->rec[c][i * (int32_t)REC_PEAK_WORDS_PER_POINT + (int32_t)REC_PEAK_MAX_WORD];
+    } else {
+        *lo = *hi = f->rec[c][i];
+    }
 }
 
 #define ENV_LO(m, c) ((m)->env + (2u * (c)) * MASK_PF_ENV)
@@ -79,6 +97,7 @@ uint8_t mask_pf_cond_diff(const mask_pf_cond_t *a, const mask_pf_cond_t *b)
     if (a->trig_code != b->trig_code)     d |= MASK_PF_C_TRIG_LEVEL;
     if (a->trig_edge != b->trig_edge)     d |= MASK_PF_C_TRIG_EDGE;
     if (a->trig_src != b->trig_src)       d |= MASK_PF_C_TRIG_SRC;
+    if (a->peak != b->peak)               d |= MASK_PF_C_ACQ;
     return d;
 }
 
@@ -209,8 +228,10 @@ static mask_pf_result_t teach(mask_pf_t *m, const mask_pf_frame_t *f)
         for (unsigned c = 0; c < MASK_PF_NCH && why == MASK_PF_R_OK; c++) {
             if (!(m->chans & (1u << c))) continue;
             for (unsigned i = 0; i < MASK_PF_ENV; i++) {
-                uint8_t v = f->rec[c][s - H + (int32_t)i];
-                if (v == 0u || v == 255u) { why = MASK_PF_R_CLIPPED; break; }
+                uint8_t lo, hi;
+                point_at(f, c, s - H + (int32_t)i, &lo, &hi);
+                if (rec_span_empty(lo, hi)) continue;          /* no data */
+                if (lo == 0u || hi == 255u) { why = MASK_PF_R_CLIPPED; break; }
             }
         }
     }
@@ -227,15 +248,18 @@ static mask_pf_result_t teach(mask_pf_t *m, const mask_pf_frame_t *f)
     for (unsigned c = 0; c < MASK_PF_NCH; c++) {
         if (!(m->chans & (1u << c))) continue;
         uint8_t *el = ENV_LO(m, c), *eh = ENV_HI(m, c);
+        /* The envelope starts empty (lowest above highest) and takes every
+         * point's ends; a point with no sample in it adds nothing. */
+        if (m->teach_got == 0u) {
+            memset(el, 0xFF, MASK_PF_ENV);
+            memset(eh, 0x00, MASK_PF_ENV);
+        }
         for (unsigned i = 0; i < MASK_PF_ENV; i++) {
-            uint8_t v = f->rec[c][s - H + (int32_t)i];
-            if (m->teach_got == 0u) {
-                el[i] = v;
-                eh[i] = v;
-            } else {
-                if (v < el[i]) el[i] = v;
-                if (v > eh[i]) eh[i] = v;
-            }
+            uint8_t lo, hi;
+            point_at(f, c, s - H + (int32_t)i, &lo, &hi);
+            if (rec_span_empty(lo, hi)) continue;
+            if (lo < el[i]) el[i] = lo;
+            if (hi > eh[i]) eh[i] = hi;
         }
     }
     m->teach_got++;
@@ -269,11 +293,13 @@ static mask_pf_result_t test(mask_pf_t *m, const mask_pf_frame_t *f)
         for (unsigned i = 0; i < MASK_PF_SPAN; i++) {
             int lo, hi;
             bound_at(m, c, (int)i, &lo, &hi);
-            int v = (int)f->rec[c][s + (int32_t)i];
-            int ex = 0;
-            if (v > hi)      ex = v - hi;
-            else if (v < lo) ex = lo - v;
-            if (ex == 0) continue;
+            uint8_t plo, phi;
+            point_at(f, c, s + (int32_t)i, &plo, &phi);
+            if (rec_span_empty(plo, phi)) continue;            /* no data: nothing to judge */
+            /* both ends of the point: the highest against the upper bound, the lowest against the lower */
+            const int up = (int)phi - hi, down = lo - (int)plo;
+            const int ex = (up > down) ? up : down;
+            if (ex <= 0) continue;
             r.violations++;
             cols[c][i >> 3] |= (uint8_t)(1u << (i & 7u));
             if (ex > r.worst) r.worst = (int16_t)ex;

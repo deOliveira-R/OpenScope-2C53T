@@ -142,8 +142,8 @@ module lockstep;
       else if (kind < 84) frame(8'hE0, 8'hFF, core_pkg::DBG_I_NLOST, per, -1);
       else if (kind < 88) begin val = $urandom(seed); val[2:0] = val[2:0] % 5; val[6:4] = val[6:4] % 5; frame(8'hE1, val, 1, per, -1); end
       else if (kind < 92) frame(8'h02, $urandom(seed), 1, per, -1);
-      else if (kind < 96) begin                                            // any opcode but E2, 09 and 0A (new since D4)
-        op = $urandom(seed); if (op == 8'hE2 || op == 8'h09 || op == 8'h0A) op = 8'hE3;
+      else if (kind < 96) begin                                            // any opcode but E2, 09, 0A and 0B (new since D4)
+        op = $urandom(seed); if (op == 8'hE2 || op == 8'h09 || op == 8'h0A || op == core_pkg::OP_ACQ) op = 8'hE3;
         val = $urandom(seed); len = $urandom(seed) % 8;
         if (op == core_pkg::OP_LIVE && len > core_pkg::LIVE_BYTE_B) len = core_pkg::LIVE_BYTE_B;   // op 03 bytes 5-8 are new since D8
         frame(op, val, len, per, -1);

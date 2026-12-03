@@ -645,6 +645,91 @@ static void test_measure_spans(void)
           !scope_roll_measure(lo[0], hi[0], SCOPE_ROLL_POINTS + 1u, 0, (volts_per_count_t){ 0.0f }, RC(100), &p, NULL));
 }
 
+/* A peak-detect record measured as an envelope (scope_env_analyse,
+ * scope_env_params; item 1 s3): 512 points of (min, max) words, read with a
+ * stride of 2 straight from the record. Vmax / Vmin / Vp-p from the extremes,
+ * untrimmed (a one-point glitch shows); the cells measured on the midpoints
+ * only while the envelope is thin; a point with no sample left out. */
+static void test_peak_envelope(void)
+{
+    enum { NP = SCOPE_ENV_POINTS_MAX, NW = 2 * NP };
+    static uint8_t rec[NW], mid[SCOPE_ENV_POINTS_MAX];
+    scope_measure_t m;
+    scope_params_t p;
+    uint16_t nm;
+    bool thin;
+    scope_prm_ctx_t ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.sample_rate.hz = 1.0e5f;
+    ctx.zero_count = RC(100);
+    ctx.record_whole = true;
+    CHECK("a peak record's points fit the envelope's scratch", NP == 512u);
+
+    /* thin: a slow square (64 points a period), each point 2 counts wide */
+    for (unsigned i = 0; i < NP; i++) {
+        const uint8_t v = ((i / 32u) & 1u) ? 160u : 60u;
+        rec[2u * i + REC_PEAK_MIN_WORD] = v;
+        rec[2u * i + REC_PEAK_MAX_WORD] = (uint8_t)(v + 2u);
+    }
+    CHECK("thin: analysed", scope_env_analyse(rec + REC_PEAK_MIN_WORD, rec + REC_PEAK_MAX_WORD,
+                                              (uint8_t)REC_PEAK_WORDS_PER_POINT, NP, mid, &nm, &m, &thin));
+    CHECK("thin: thin, every point a midpoint", thin && nm == NP && mid[0] == 61u && mid[32] == 161u);
+    scope_env_params(&m, thin, &ctx, &p);
+    CHECK("thin: Vmax 162, Vmin 60 (counts), Duty+ 50 %, Avg measured",
+          p.v[SCOPE_PRM_VMAX].unit == SCOPE_PRM_UNIT_COUNTS && fabsf(p.v[SCOPE_PRM_VMAX].value - 162.0f) < 0.01f &&
+          fabsf(p.v[SCOPE_PRM_VMIN].value - 60.0f) < 0.01f &&
+          p.v[SCOPE_PRM_DUTY_POS].unit == SCOPE_PRM_UNIT_PERCENT && fabsf(p.v[SCOPE_PRM_DUTY_POS].value - 50.0f) < 1.0f &&
+          p.v[SCOPE_PRM_AVG].unit == SCOPE_PRM_UNIT_COUNTS);
+    /* a one-point glitch inside a point: Vmax shows it (untrimmed) */
+    rec[2u * 100u + REC_PEAK_MAX_WORD] = 220u;
+    (void)scope_env_analyse(rec + REC_PEAK_MIN_WORD, rec + REC_PEAK_MAX_WORD, (uint8_t)REC_PEAK_WORDS_PER_POINT, NP,
+                            mid, &nm, &m, &thin);
+    scope_env_params(&m, thin, &ctx, &p);
+    CHECK("a glitch in one point's max: Vmax 220, still thin", thin && m.max == 220u &&
+          fabsf(p.v[SCOPE_PRM_VMAX].value - 220.0f) < 0.01f && fabsf(p.v[SCOPE_PRM_VPP].value - 160.0f) < 0.01f);
+    /* the mutation a test must catch: the max ignored (read the min word twice) */
+    (void)scope_env_analyse(rec + REC_PEAK_MIN_WORD, rec + REC_PEAK_MIN_WORD, (uint8_t)REC_PEAK_WORDS_PER_POINT, NP,
+                            mid, &nm, &m, &thin);
+    CHECK("the max ignored loses the glitch", m.max != 220u);
+    /* ... and the pairs read as samples (stride 1 over the words) */
+    (void)scope_env_analyse(rec, rec, 1u, NP, mid, &nm, &m, &thin);
+    CHECK("the pairs read as samples are another record", !(m.max == 220u && m.min == 60u && nm == NP && mid[32] == 161u));
+    rec[2u * 100u + REC_PEAK_MAX_WORD] = 162u;
+
+    /* thick: a signal much faster than a point, every point 40..200 */
+    for (unsigned i = 0; i < NP; i++) {
+        rec[2u * i + REC_PEAK_MIN_WORD] = 40u;
+        rec[2u * i + REC_PEAK_MAX_WORD] = 200u;
+    }
+    (void)scope_env_analyse(rec + REC_PEAK_MIN_WORD, rec + REC_PEAK_MAX_WORD, (uint8_t)REC_PEAK_WORDS_PER_POINT, NP,
+                            mid, &nm, &m, &thin);
+    ctx.freq_hz = 1234.0f;                        /* whatever the estimate said: not shown */
+    scope_env_params(&m, thin, &ctx, &p);
+    CHECK("thick: not thin; Vp-p 160 exact, Amp from the extremes",
+          !thin && fabsf(p.v[SCOPE_PRM_VPP].value - 160.0f) < 0.01f && p.v[SCOPE_PRM_AMP].unit == SCOPE_PRM_UNIT_COUNTS);
+    int refused = 0;
+    static const uint8_t mid_only[] = { SCOPE_PRM_FREQ, SCOPE_PRM_PERI, SCOPE_PRM_DUTY_POS, SCOPE_PRM_DUTY_NEG,
+                                        SCOPE_PRM_WID_POS, SCOPE_PRM_WID_NEG, SCOPE_PRM_VRMS, SCOPE_PRM_AVG };
+    for (unsigned k = 0; k < sizeof mid_only; k++) refused += p.v[mid_only[k]].unit == SCOPE_PRM_UNIT_NONE;
+    CHECK("thick: Freq, Peri, Duty, Wid, Vrms, Avg read --", refused == (int)sizeof mid_only);
+    ctx.freq_hz = 0.0f;
+
+    /* empty points (no sample: min > max) lead the record: no data */
+    for (unsigned i = 0; i < NP; i++) {
+        rec[2u * i + REC_PEAK_MIN_WORD] = 99u;
+        rec[2u * i + REC_PEAK_MAX_WORD] = 101u;
+    }
+    rec[0] = 227u; rec[1] = 0u; rec[2] = 227u; rec[3] = 0u;
+    (void)scope_env_analyse(rec + REC_PEAK_MIN_WORD, rec + REC_PEAK_MAX_WORD, (uint8_t)REC_PEAK_WORDS_PER_POINT, NP,
+                            mid, &nm, &m, &thin);
+    CHECK("empty points left out: Vmin 99, Vmax 101, two fewer midpoints",
+          m.min == 99u && m.max == 101u && nm == NP - 2u && thin);
+    CHECK("more points than the scratch refused",
+          !scope_env_analyse(rec, rec + 1, 2u, (uint16_t)(SCOPE_ENV_POINTS_MAX + 1u), mid, &nm, &m, &thin));
+    CHECK("the thin rule's number is rec_geom.h's, proposal E.3's 8", REC_SPAN_THIN_DIV == 8u &&
+          rec_span_thin(100, 109, 80, SCOPE_MEASURE_MIN_PP) && !rec_span_thin(100, 110, 80, SCOPE_MEASURE_MIN_PP));
+}
+
 int main(void)
 {
     printf("scope_roll (parity C11)\n");
@@ -660,6 +745,7 @@ int main(void)
     test_fifo_spans();
     test_trig_spans();
     test_measure_spans();
+    test_peak_envelope();
     printf("%d/%d passed\n", passed, run);
     return passed == run ? 0 : 1;
 }

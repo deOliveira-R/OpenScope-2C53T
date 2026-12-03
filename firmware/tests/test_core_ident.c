@@ -8,6 +8,15 @@ static int fails;
 
 int main(void)
 {
+    /* what core D9 sends: D8 and peak-detect records (op 0B, CAP_PEAK): every
+     * capability bit of the byte is taken */
+    const uint8_t d9[CORE_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD9, 0xFF, 0x0A, 0x31 };
+    core_ident_t id9 = core_ident_parse(d9);
+    CHECK(id9.valid && id9.proto == 1 && id9.tag == 0xD9 && id9.caps == 0xFF && id9.depth_log2 == 10);
+    CHECK(core_ident_has(&id9, FPGA_CORE_CAP_PEAK) && core_ident_has(&id9, FPGA_CORE_CAP_RPEAK) &&
+          core_ident_has(&id9, CORE_IDENT_REQUIRED_CAPS));
+    CHECK(d9[5] == FPGA_CORE_TAG && d9[6] == FPGA_CORE_CAPS && d9[7] == FPGA_CORE_ADDR_W);
+    CHECK(FPGA_CORE_CAP_PEAK == 0x40);
     /* what core D8 sends: D7 and the roll extremes of op 03 (CAP_RPEAK; bit 6
      * stays free for peak-detect records); the check byte is the XOR of bytes
      * 2..7 (fpga/core/rtl/cmd.sv, ID_CHECK) */
@@ -15,7 +24,8 @@ int main(void)
     core_ident_t id = core_ident_parse(d8);
     CHECK(id.valid && id.proto == 1 && id.tag == 0xD8 && id.caps == 0xBF && id.depth_log2 == 10);
     CHECK(core_ident_has(&id, FPGA_CORE_CAP_TPOS) && core_ident_has(&id, FPGA_CORE_CAP_RPEAK));
-    CHECK(d8[5] == FPGA_CORE_TAG && d8[6] == FPGA_CORE_CAPS && d8[7] == FPGA_CORE_ADDR_W);
+    /* still usable (a D8 kept in the core store): never sent op 0B, normal records only */
+    CHECK(core_ident_has(&id, CORE_IDENT_REQUIRED_CAPS) && !core_ident_has(&id, FPGA_CORE_CAP_PEAK));
     /* what core D7 sends: D6 and the trigger position (op 0A, CAP_TPOS); still
      * usable (a D7 kept in the core store), its op 03 without the extremes */
     const uint8_t d7[CORE_IDENT_REPLY_LEN] = { 0x80, 0x00, 0x4F, 0x53, 0x01, 0xD7, 0x3F, 0x0A, 0xFF };

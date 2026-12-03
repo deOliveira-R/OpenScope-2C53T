@@ -307,28 +307,65 @@ int main(void)
 
         /* (e) The geometry a held record is staged with: the crossing at n - P,
          * P the trigger position it was captured with (op 0A; 512 = the reset). */
-        const rec_geom_t h = rec_geom_held(1024u, 512u, true, false, 0x0Cu);
+        const rec_geom_t h = rec_geom_held(1024u, 512u, true, false, false, 0x0Cu);
         CHECK(h.n == 1024u && h.trig == 512u && h.tpos == 512u && h.rate_idx == 0x0Cu && h.acq == REC_ACQ_NORMAL,
               "triggered: n, T, P, rate");
-        CHECK(rec_geom_held(1024u, 924u, true, false, 0x0Cu).trig == 100u, "P 924: the crossing at 100");
-        CHECK(rec_geom_held(1024u, 2u, true, false, 0x0Cu).trig == 1022u, "P 2 (TPOS_MIN): the crossing at 1022");
-        CHECK(rec_geom_held(1024u, 1023u, true, false, 0x0Cu).trig == 1u, "P 1023 (TPOS_MAX): the crossing at 1");
-        CHECK(rec_geom_held(1024u, 512u, true, true, 0x0Cu).trig == REC_TRIG_NONE, "forced: no trigger index");
-        CHECK(rec_geom_held(1024u, 512u, false, false, 0x0Cu).trig == REC_TRIG_NONE, "ring order: no trigger index");
+        CHECK(rec_geom_held(1024u, 924u, true, false, false, 0x0Cu).trig == 100u, "P 924: the crossing at 100");
+        CHECK(rec_geom_held(1024u, 2u, true, false, false, 0x0Cu).trig == 1022u, "P 2 (TPOS_MIN): the crossing at 1022");
+        CHECK(rec_geom_held(1024u, 1023u, true, false, false, 0x0Cu).trig == 1u, "P 1023 (TPOS_MAX): the crossing at 1");
+        CHECK(rec_geom_held(1024u, 512u, true, true, false, 0x0Cu).trig == REC_TRIG_NONE, "forced: no trigger index");
+        CHECK(rec_geom_held(1024u, 512u, false, false, false, 0x0Cu).trig == REC_TRIG_NONE, "ring order: no trigger index");
 
         /* (f) A forced record (op 09) has no crossing, but it was laid out with
          * the P in force: the search looks where a triggered record of that P
          * has its crossing, so the screen shows the same, newest, part of it. A
          * record in ring order has no such place: the middle. */
-        const rec_geom_t f57 = rec_geom_held(1024u, 57u, true, true, 0x14u);
+        const rec_geom_t f57 = rec_geom_held(1024u, 57u, true, true, false, 0x14u);
         CHECK(!rec_geom_has_trig(&f57) && f57.tpos == 57u && rec_geom_search_centre(&f57) == 967u,
               "forced at P 57: the search about 967");
-        const rec_geom_t f512 = rec_geom_held(1024u, 512u, true, true, 0x14u);
+        const rec_geom_t f512 = rec_geom_held(1024u, 512u, true, true, false, 0x14u);
         CHECK(rec_geom_search_centre(&f512) == 512u, "forced at the reset P: the middle, as before");
-        const rec_geom_t raw = rec_geom_held(1024u, 57u, false, false, 0x14u);
+        const rec_geom_t raw = rec_geom_held(1024u, 57u, false, false, false, 0x14u);
         CHECK(raw.tpos == 0u && rec_geom_search_centre(&raw) == 512u, "ring order: the middle");
         for (int i = 0; i < 1024; i++) r[i] = (uint8_t)(i < 960 ? 60 : 140);
         CHECK(trig_edge_anchor_of(r, &f57, RC(100), 1, NULL) == 960, "forced at P 57: the crossing near 967 found");
+
+        /* (g) A peak-detect record (item 1 s3): the same 1024 words, a point two
+         * of them; its P counts points, at most TPOS_MAX_PEAK (511), and the
+         * crossing point's min word is at n - 2P. The helpers every consumer
+         * reads it through. */
+        const rec_geom_t p100 = rec_geom_held(1024u, rec_geom_tpos_words(100u, true, 511u), true, false, true, 0x0Cu);
+        CHECK(rec_geom_is_peak(&p100) && p100.n == 1024u && rec_geom_points(&p100) == 512u &&
+              rec_geom_stride(&p100) == 2u, "peak: 1024 words, 512 points");
+        CHECK(p100.trig == 824u && rec_geom_trig_point(&p100) == 412u && p100.tpos == 200u,
+              "peak P 100: the crossing point 412 = 512 - 100, its min word 824 = 1024 - 200");
+        CHECK(rec_geom_lo_word(&p100, 412u) == 824u && rec_geom_hi_word(&p100, 412u) == 825u &&
+              rec_geom_point_of(&p100, 825u) == 412u, "point 412: words 824 (min) and 825 (max)");
+        const rec_geom_t p600 = rec_geom_held(1024u, rec_geom_tpos_words(600u, true, 511u), true, false, true, 0x0Cu);
+        CHECK(rec_geom_trig_point(&p600) == 1u && p600.trig == 2u, "peak P 600 (the register's): 511 points, point 1");
+        const rec_geom_t pf = rec_geom_held(1024u, rec_geom_tpos_words(100u, true, 511u), true, true, true, 0x0Cu);
+        CHECK(!rec_geom_has_trig(&pf) && rec_geom_trig_point(&pf) == REC_TRIG_NONE &&
+              rec_geom_point_of(&pf, rec_geom_search_centre(&pf)) == 412u,
+              "a forced peak record: no crossing, its place point 412");
+        const rec_geom_t n100 = rec_geom_held(1024u, 100u, true, false, false, 0x0Cu);
+        CHECK(!rec_geom_is_peak(&n100) && rec_geom_points(&n100) == 1024u && rec_geom_trig_point(&n100) == 924u &&
+              rec_geom_lo_word(&n100, 924u) == 924u && rec_geom_hi_word(&n100, 924u) == 924u,
+              "a normal record: a point is a sample");
+        CHECK(rec_span_empty(227u, 0u) && !rec_span_empty(5u, 5u) && rec_span_mid(10u, 21u) == 15u,
+              "empty spans and midpoints");
+        /* clipped: a run of mins on the low rail, or of maxes on the high one; one sample is not a run */
+        static uint8_t pk[1024];
+        for (int i = 0; i < 512; i++) { pk[2 * i] = 50; pk[2 * i + 1] = 150; }
+        CHECK(!rec_geom_clipped(pk, &p100), "peak: not clipped");
+        pk[2 * 300 + 1] = REC_CODE_MAX; pk[2 * 301 + 1] = REC_CODE_MAX;
+        CHECK(!rec_geom_clipped(pk, &p100), "peak: two maxes on the rail are no run");
+        pk[2 * 302 + 1] = REC_CODE_MAX;
+        CHECK(rec_geom_clipped(pk, &p100), "peak: three maxes on the rail are");
+        for (int i = 300; i < 303; i++) pk[2 * i + 1] = 150;
+        for (int i = 0; i < 1024; i += 2) pk[i] = (uint8_t)(i % 4 ? 0 : 50);
+        CHECK(!rec_geom_clipped(pk, &p100), "peak: mins on the rail every other point are no run");
+        for (int i = 100; i < 103; i++) pk[2 * i] = 0;
+        CHECK(rec_geom_clipped(pk, &p100), "peak: three mins on the rail in a row are");
     }
 
     printf("\n%s\n", fails ? "FAILED" : "all passed");

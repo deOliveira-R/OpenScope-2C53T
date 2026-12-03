@@ -90,9 +90,10 @@
 #define POPUP_Y         ((LCD_HEIGHT - POPUP_H) / 2)
 
 /* The Y-T window, [channel][column]: the record code each of the 301 plot
- * columns shows this frame (view_build fills it). From the roll source, the
- * lowest code of each column's point; yt_cols_hi holds the highest (roll
- * only: a record's column is one sample, drawn from yt_cols alone). */
+ * columns shows this frame (view_build fills it). Where a column is a span
+ * (g_span.hi: roll points, a peak-detect record, a record zoomed out past one
+ * sample per column) yt_cols holds its lowest code and yt_cols_hi its
+ * highest; else a column is one sample, drawn from yt_cols alone. */
 #define yt_cols    (ui_draw_scratch.win.lo)
 #define yt_cols_hi (ui_draw_scratch.win.hi)
 
@@ -276,8 +277,9 @@ void draw_measurement_badges(const scope_state_t *ss, const theme_t *th, bool re
 float record_rate_for_display(const scope_state_t *ss);
 /* The view is drawn as the two-converter merge. */
 bool view_merged(const scope_state_t *ss);
-/* A column span [first, end). */
-typedef struct { uint16_t first, end; } g_span_t;
+/* A column span [first, end), and hi: yt_cols_hi holds each column's
+ * highest code (the columns are spans). */
+typedef struct { uint16_t first, end; bool hi; } g_span_t;
 /* The columns of the last window that show the record (view_build). */
 extern g_span_t g_span;
 /* The time axis of the time view's columns, for the cursors: what a column
@@ -297,8 +299,9 @@ void view_time_axis(const scope_state_t *ss, view_time_axis_t *ax);
 float   view_vpc(const scope_state_t *ss, uint8_t ch);
 uint8_t view_zero(const scope_state_t *ss, uint8_t ch);
 bool    view_has_ch(const scope_state_t *ss, uint8_t ch);
-/* Fill autofit map a for buf over the band [y_top, y_bot). */
-void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
+/* Fill autofit map a for the window's columns (lowest codes lo, highest hi;
+ * the same array for one sample per column) over the band [y_top, y_bot). */
+void autofit_prep(autofit_t *a, const volatile uint8_t *lo, const volatile uint8_t *hi,
                          int16_t y_top, int16_t y_bot, int8_t mask_ch);
 /* Row of code v through map a, not clipped. */
 int autofit_y_raw(const autofit_t *a, int v);
@@ -332,7 +335,8 @@ extern scope_placement_t g_place;
 uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
                                           const volatile uint8_t *src_buf, const rec_geom_t *g, uint8_t L,
                                           int16_t *back_q8, scope_placement_t *pl);
-/* Place the window and fill yt_cols and g_span for both channels. */
+/* Place the window and fill yt_cols (and yt_cols_hi where the columns are
+ * spans) and g_span for both channels. */
 void view_build(const scope_state_t *ss, const volatile uint8_t *b1,
                        const volatile uint8_t *b2);
 /* The roll FIFO as the window: fill yt_cols (each point's low), yt_cols_hi

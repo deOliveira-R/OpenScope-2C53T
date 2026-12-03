@@ -76,17 +76,26 @@ static inline rec_code_t rec_from_raw(adc_raw_t r)
  * one or two samples per period (a barely clipped tone near the sample
  * rate, or an undersampled one at a slow code). */
 #define REC_RAIL_RUN_MIN 3u
-static inline int rec_rail_run(const volatile uint8_t *rec, uint32_t n, uint32_t min_run)
+/* The same over n points that are spans (a peak-detect record, dsp/rec_geom.h):
+ * point i's lowest code at rec[i * stride + lo_ofs], its highest at
+ * rec[i * stride + hi_ofs]; a run of lows on code 0 or of highs on
+ * REC_CODE_MAX. One sample per point: stride 1, both offsets 0. */
+static inline int rec_rail_run_spans(const volatile uint8_t *rec, uint32_t n, uint32_t stride, uint32_t lo_ofs,
+                                     uint32_t hi_ofs, uint32_t min_run)
 {
     uint32_t lo = 0, hi = 0;
     if (min_run == 0u) min_run = 1u;
     for (uint32_t i = 0; rec && i < n; i++) {
-        const uint8_t v = rec[i];
-        lo = (v == 0u) ? lo + 1u : 0u;
-        hi = (v >= REC_CODE_MAX) ? hi + 1u : 0u;
+        lo = (rec[i * stride + lo_ofs] == 0u) ? lo + 1u : 0u;
+        hi = (rec[i * stride + hi_ofs] >= REC_CODE_MAX) ? hi + 1u : 0u;
         if (lo >= min_run || hi >= min_run) return 1;
     }
     return 0;
+}
+
+static inline int rec_rail_run(const volatile uint8_t *rec, uint32_t n, uint32_t min_run)
+{
+    return rec_rail_run_spans(rec, n, 1u, 0u, 0u, min_run);
 }
 
 /* A whole record of n samples is clipped: rec_rail_run over its valid part.
@@ -97,6 +106,16 @@ static inline int rec_rail_run(const volatile uint8_t *rec, uint32_t n, uint32_t
 static inline int rec_clipped(const volatile uint8_t *rec, uint32_t n)
 {
     return (rec && n > REC_CLIP_FIRST) ? rec_rail_run(rec + REC_CLIP_FIRST, n - REC_CLIP_FIRST, REC_RAIL_RUN_MIN) : 0;
+}
+
+/* The same over n points that are spans (rec_rail_run_spans), point 0 left
+ * out for the same reason. */
+static inline int rec_clipped_spans(const volatile uint8_t *rec, uint32_t n, uint32_t stride, uint32_t lo_ofs,
+                                    uint32_t hi_ofs)
+{
+    return (rec && n > REC_CLIP_FIRST)
+        ? rec_rail_run_spans(rec + REC_CLIP_FIRST * stride, n - REC_CLIP_FIRST, stride, lo_ofs, hi_ofs, REC_RAIL_RUN_MIN)
+        : 0;
 }
 
 /* Inverse; a record code above REC_CODE_MAX saturates at raw 255. */

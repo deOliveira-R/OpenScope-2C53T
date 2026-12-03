@@ -1,7 +1,8 @@
 # Binary stream protocol (FEATURE_STREAM)
 
-Status: prototype, protocol 1.4 (1.0 plus the RECORD capture block and the STALE flag in 1.1, plus the HELLO
-feature mask in 1.2, plus the RECORD clip mask in 1.3, plus BUSREC and the bus capability bit in 1.4). Firmware: `firmware/src/stream/`, the build feature
+Status: prototype, protocol 1.5 (1.0 plus the RECORD capture block and the STALE flag in 1.1, plus the HELLO
+feature mask in 1.2, plus the RECORD clip mask in 1.3, plus BUSREC and the bus capability bit in 1.4, plus the
+RECORD PEAK flag in 1.5). Firmware: `firmware/src/stream/`, the build feature
 `stream` of `firmware/features.mk` (on in the bench image `app-coldtrace-meter`; `make WITH=stream` elsewhere).
 Host: `scripts/scope_stream.py`. Encoder test and cross-check vectors: `firmware/tests/test_stream.c`,
 `firmware/tests/fixtures/stream/` (`v1_1/` holds the frozen 1.1 vectors: the host must keep decoding them).
@@ -154,7 +155,7 @@ moves no epoch. The hash sees every writer.
 | s_per_div | f32 | the screen's time/div (Y-T timebase, or roll) |
 | n | u16 | samples per channel (1024) |
 | trig_idx | u16 | sample index of the hardware trigger, 0xFFFF = not known (the record is not time-ordered). **Not** "untriggered": whether the record was triggered is `kind` |
-| flags | u8 | bit0 interleaved, bit1 time-ordered, bit2 roll, bit3 coherent (CH1 and CH2 one moment), bit4 running, bit5 true scale, bit6 STALE (1.1: captured under a configuration that is no longer in force; a host should not draw or accumulate it) |
+| flags | u8 | bit0 interleaved, bit1 time-ordered, bit2 roll, bit3 coherent (CH1 and CH2 one moment), bit4 running, bit5 true scale, bit6 STALE (1.1: captured under a configuration that is no longer in force; a host should not draw or accumulate it), bit7 PEAK (1.5: a peak-detect record: each channel's n codes are n / 2 points, the lowest code of one sample period then its highest; trig_idx is the lowest code of the crossing point; they are not samples) |
 | kind | u8 | trig_acq_t: 1 triggered (handed over), 2 free-run, 3 free-run split |
 | tb_code | u8 | timebase code the record was captured at |
 | nch | u8 | channel entries that follow (1 or 2: the channels the record holds, as captured) |

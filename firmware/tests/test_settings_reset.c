@@ -742,10 +742,13 @@ static void test_reset_when_the_log_compacts(void)
     }
     CHECKF(nor_erases > 0, "%u writes and the log never compacted", writes);
     /* The first erase came with the second move, after two banks of writes. Fill
-     * this bank to just short of the next move. */
+     * this bank to just short of the next move: three slots short, one for the
+     * record the move carried into the bank and one for change_everything's
+     * write below, so the move comes inside the resets (with the v6 record's
+     * 72-byte slot a bank holds exactly per_log, and two short filled it). */
     const uint32_t erases_per = nor_erases;
     const unsigned per_log = writes / 2u;
-    for (unsigned i = 0; i + 2u < per_log; i++) {
+    for (unsigned i = 0; i + 3u < per_log; i++) {
         CHECK(prop_set_local(P(GEN_FREQ), 3000 + (int32_t)(i % 2000u), ORIGIN_KEY, NULL) == PS_OK);
         (void)settings_store_flush(g_now);
     }

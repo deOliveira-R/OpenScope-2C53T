@@ -38,8 +38,8 @@
 #define SF_PACKET          64u          /* USB full-speed bulk packet */
 
 #define SF_PROTO_MAJOR     1u
-#define SF_PROTO_MINOR     4u     /* 1.1: RECORD capture block, STALE flag; 1.2: HELLO features;
-                                   * 1.3: RECORD clip_mask; 1.4: BUSREC, SF_CAP_BUS */
+#define SF_PROTO_MINOR     5u     /* 1.1: RECORD capture block, STALE flag; 1.2: HELLO features;
+                                   * 1.3: RECORD clip_mask; 1.4: BUSREC, SF_CAP_BUS; 1.5: RECORD PEAK flag */
 
 /* Frame types. Codes are never reused. */
 enum {
@@ -76,6 +76,11 @@ enum {
     SF_REC_TRUE_SCALE   = 1u << 5,  /* the screen draws at true volts/div       */
     SF_REC_STALE        = 1u << 6,  /* captured under a configuration that is no
                                      * longer the one in force (1.1)            */
+    SF_REC_PEAK         = 1u << 7,  /* a peak-detect record (1.5): each channel's
+                                     * n codes are n / 2 points, the lowest code
+                                     * of a sample period then its highest
+                                     * (dsp/rec_geom.h); trig_idx is the lowest
+                                     * code of the crossing point. Not samples */
 };
 
 /* METER flags. */

@@ -1,0 +1,11 @@
+# Core D9 (peak-detect records, op 0B) against D4 (ref/capcore_d4.v with its two 'always @*' made always_comb, simulation only), D4 aligned once at the start (see tb/lockstep.sv).
+# Op 0B is new since D9 and left out of the traffic (the random-opcode frames skip it, as they skip 09 and 0A): without it D9 must equal D4 pin for pin. Op 03 is read to byte 4, E0 to byte 15, as for D8.
+# A draft of D9 failed here (seeds 1-3, MISO): its trigger gathered crossings between two stored samples of a normal record at dividers above 1 (noise traffic); tb/tb.sv's monotonic triangle did not show it. tb/tb_peak.sv now checks it too.
+source, our cell models: lockstep seed 1: 400 frames, 120 record reads, 15 held pairs, 3917379 comparisons, 0 mismatches
+source, our cell models: LOCKSTEP PASS
+source, our cell models: lockstep seed 2: 400 frames, 111 record reads, 22 held pairs, 3761443 comparisons, 0 mismatches
+source, our cell models: LOCKSTEP PASS
+source, our cell models: lockstep seed 3: 400 frames, 126 record reads, 14 held pairs, 4666703 comparisons, 0 mismatches
+source, our cell models: LOCKSTEP PASS
+source, our cell models: lockstep seed 5: 400 frames, 124 record reads, 20 held pairs, 5299479 comparisons, 0 mismatches
+source, our cell models: LOCKSTEP PASS

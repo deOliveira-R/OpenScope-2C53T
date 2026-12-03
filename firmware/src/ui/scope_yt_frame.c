@@ -105,7 +105,7 @@ void yt_fits(const scope_state_t *ss, const plot_pane_t *p, autofit_t *a1, autof
         } else if (en[ch]) {
             int16_t t, b;
             yt_vmap_band(p->top, p->band_bot, split, ch, &t, &b);
-            autofit_prep(a[ch], yt_cols[ch], t, b, (int8_t)ch);
+            autofit_prep(a[ch], yt_cols[ch], g_span.hi ? yt_cols_hi[ch] : yt_cols[ch], t, b, (int8_t)ch);
         }
     }
 }

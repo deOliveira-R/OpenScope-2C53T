@@ -16,20 +16,29 @@ void acq_tpos_need_add(acq_tpos_need_t *need, uint16_t before, uint16_t after)
     if (after > need->after) need->after = after;
 }
 
-uint32_t acq_tpos_of_col(int col, int col_max)
+/* The record's length in P's unit: samples, or a peak record's points. */
+static uint32_t tpos_depth(bool peak)
 {
-    if (col_max <= 0) return ACQ_TPOS_RESET;
-    if (col < 0) col = 0;
-    if (col > col_max) col = col_max;
-    const uint32_t pre = ((uint32_t)ACQ_TPOS_DEPTH * (uint32_t)col + (uint32_t)col_max / 2u) / (uint32_t)col_max;
-    return ACQ_TPOS_DEPTH - pre;
+    return peak ? (uint32_t)ACQ_TPOS_POINTS_PEAK : (uint32_t)ACQ_TPOS_DEPTH;
 }
 
-uint16_t acq_tpos_want(int col, int col_max, const acq_tpos_need_t *need)
+uint32_t acq_tpos_of_col(int col, int col_max, bool peak)
 {
-    uint32_t p = acq_tpos_of_col(col, col_max);
+    const uint32_t d = tpos_depth(peak);
+    if (col_max <= 0) return d / 2u;
+    if (col < 0) col = 0;
+    if (col > col_max) col = col_max;
+    const uint32_t pre = (d * (uint32_t)col + (uint32_t)col_max / 2u) / (uint32_t)col_max;
+    return d - pre;
+}
+
+uint16_t acq_tpos_want(int col, int col_max, const acq_tpos_need_t *need, bool peak)
+{
+    const uint32_t d = tpos_depth(peak);
+    uint32_t p = acq_tpos_of_col(col, col_max, peak);
     if (p < need->after) p = need->after;
-    if (p > ACQ_TPOS_DEPTH - need->before) p = ACQ_TPOS_DEPTH - need->before;
+    if (p > d - need->before) p = d - need->before;
+    if (peak && p > FPGA_CORE_TPOS_MAX_PEAK) p = FPGA_CORE_TPOS_MAX_PEAK;
     return acq_tpos_clamp((uint16_t)p);
 }
 

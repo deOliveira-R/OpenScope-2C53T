@@ -8,6 +8,7 @@
 #include "shell_parts.h"
 #include "fault.h"            /* fpga perf: the main stack's deepest use */
 #include "../dsp/acq_tpos.h"  /* fpga tpos, fpga core: the trigger position */
+#include "../ui/scope_roll_meas.h"   /* fpga scope measure: a peak record's envelope */
 
 /* `status` ends with the timebase in force (defined with the scope commands). */
 void timebase_print_status(bool after_set);
@@ -56,7 +57,7 @@ void cmd_fpga_unrotate(const char *args)
     }
     usb_debug_printf("acq unrotate %s (seam-based); last strobed record's seam at %ld (-1 = none found)\r\n",
                      fpga_acq_unrotate_get() ? "ON" : "OFF", (long)acq.acq_last_rot);
-    usb_debug_printf("held records ordered by the header's seam: %lu; held without a seam: %lu\r\n",
+    usb_debug_printf("held records ordered by the header's seam: %lu; pairs refused (their headers disagree): %lu\r\n",
                      (unsigned long)fpga_acq_seam_count(0), (unsigned long)fpga_acq_seam_count(1));
 }
 
@@ -121,7 +122,7 @@ void cmd_fpga_core(const char *args)
                          fboot.core_ident[4], fboot.core_ident[5], fboot.core_ident[6], fboot.core_ident[7], fboot.core_ident[8]);
         return;
     }
-    usb_debug_printf("core: tag %02X  protocol %u  record %u samples  caps %02X:%s%s%s%s%s%s%s\r\n",
+    usb_debug_printf("core: tag %02X  protocol %u  record %u samples  caps %02X:%s%s%s%s%s%s%s%s\r\n",
                      (unsigned)id.tag, (unsigned)id.proto, 1u << id.depth_log2, (unsigned)id.caps,
                      core_ident_has(&id, FPGA_CORE_CAP_SEAM)    ? " seam"     : "",
                      core_ident_has(&id, FPGA_CORE_CAP_EDGE)    ? " edge"     : "",
@@ -129,6 +130,7 @@ void cmd_fpga_core(const char *args)
                      core_ident_has(&id, FPGA_CORE_CAP_LOCKRST) ? " lock-rst" : "",
                      core_ident_has(&id, FPGA_CORE_CAP_FORCE)   ? " force"    : "",
                      core_ident_has(&id, FPGA_CORE_CAP_TPOS)    ? " tpos"     : "",
+                     core_ident_has(&id, FPGA_CORE_CAP_PEAK)    ? " peak"     : "",
                      core_ident_has(&id, FPGA_CORE_CAP_RPEAK)   ? " rpeak"    : "");
     if (!fpga_acq_core_ok())
         usb_debug_printf("      NOT USABLE: this firmware needs caps %02X (seam edge real50 force); nothing is acquired\r\n",
@@ -163,9 +165,26 @@ void cmd_fpga_core(const char *args)
     else
         usb_debug_printf("      trigger position P: asked %u, in force %u, read back %u\r\n",
                          (unsigned)tp.want, (unsigned)tp.in_force, (unsigned)w.last.tpos);
-    usb_debug_printf("      registers rewritten (differed from the firmware's copy twice running; fix %s): tb %lu src %lu level %lu edge %lu P %lu\r\n",
+    /* The acquisition mode (op 0B, dsp/acq_mode.h): what tb.acq asks, what op 0B was
+     * written, what E0 byte 18 reads back, and what the last record was (its header). */
+    const fpga_acq_mode_info_t am = fpga_acq_mode_info();
+    const rec_geom_t lg = *fpga_acq_record_geom();
+    if (!am.has)
+        usb_debug_printf("      acquisition: tb.acq %s; this core has no op 0B: normal records only\r\n",
+                         am.setting ? "peak" : "normal");
+    else
+        usb_debug_printf("      acquisition (op 0B): tb.acq %s, asked %02X, in force %02X, read back %s%02X; next capture %s\r\n",
+                         am.setting ? "peak" : "normal", (unsigned)am.want, (unsigned)am.in_force,
+                         w.last.valid ? "" : "- (no status block yet) ", (unsigned)(w.last.valid ? w.last.acq : 0u),
+                         am.peak_next ? "peak (P in points)" : "normal");
+    usb_debug_printf("      last record: %s (%u words, %u points); peak records %lu, op 0B writes %lu, pairs refused (headers disagree) %lu\r\n",
+                     fpga_data_ready() ? (rec_geom_is_peak(&lg) ? "peak" : "normal") : "none",
+                     (unsigned)lg.n, (unsigned)rec_geom_points(&lg), (unsigned long)am.peak_records,
+                     (unsigned long)am.writes, (unsigned long)am.refused);
+    usb_debug_printf("      registers rewritten (differed from the firmware's copy twice running; fix %s): tb %lu src %lu level %lu edge %lu P %lu 0B %lu\r\n",
                      w.check_on ? "on" : "off", (unsigned long)w.fixed[0], (unsigned long)w.fixed[1],
-                     (unsigned long)w.fixed[2], (unsigned long)w.fixed[3], (unsigned long)w.fixed[4]);
+                     (unsigned long)w.fixed[2], (unsigned long)w.fixed[3], (unsigned long)w.fixed[4],
+                     (unsigned long)w.fixed[5]);
 }
 
 /* `fpga tpos` waits this long for the acquisition task to put a new P in
@@ -996,9 +1015,27 @@ void cmd_fpga_scope_measure(const char *args)
 
     for (uint32_t i = 0; i < reps; i++) {
         scope_measure_t m1, m2;
-        scope_measure_record((const uint8_t *)ch1, FPGA_ADC_BUF_SIZE, &m1);
-        scope_measure_record(ch2 ? (const uint8_t *)ch2 : NULL,
-                             ch2 ? FPGA_ADC_BUF_SIZE : 0u, &m2);
+        /* A peak-detect record (dsp/rec_geom.h) is measured as the screen
+         * measures it: the envelope of its points (scope_env_analyse; the
+         * midpoints in the shell's scratch, CH1's last so Freq can read
+         * them), Freq on the midpoints only while thin. */
+        const rec_geom_t g = *fpga_acq_record_geom();
+        const bool peak = rec_geom_is_peak(&g);
+        bool thin1 = false, thin2 = false;
+        uint16_t nmid1 = 0u, nmid2 = 0u;
+        if (peak) {
+            const uint8_t *r2 = ch2 ? (const uint8_t *)ch2 : NULL, *r1 = (const uint8_t *)ch1;
+            if (r2 == NULL || !scope_env_analyse(r2 + REC_PEAK_MIN_WORD, r2 + REC_PEAK_MAX_WORD,
+                                                 (uint8_t)REC_PEAK_WORDS_PER_POINT, rec_geom_points(&g),
+                                                 shell_bus_scratch, &nmid2, &m2, &thin2))
+                memset(&m2, 0, sizeof m2);
+            (void)scope_env_analyse(r1 + REC_PEAK_MIN_WORD, r1 + REC_PEAK_MAX_WORD, (uint8_t)REC_PEAK_WORDS_PER_POINT,
+                                    rec_geom_points(&g), shell_bus_scratch, &nmid1, &m1, &thin1);
+        } else {
+            scope_measure_record((const uint8_t *)ch1, FPGA_ADC_BUF_SIZE, &m1);
+            scope_measure_record(ch2 ? (const uint8_t *)ch2 : NULL,
+                                 ch2 ? FPGA_ADC_BUF_SIZE : 0u, &m2);
+        }
 
         char vpp1[12] = "-", vrms1[12] = "-", per[12] = "-", f[16] = "-";
         float freq_hz = 0.0f;
@@ -1012,10 +1049,10 @@ void cmd_fpga_scope_measure(const char *args)
         if (m1.period_valid)
             snprintf(per, sizeof per, "%lu",
                      (unsigned long)(m1.period_samples * 100.0f + 0.5f));
-        if (tb_ok) {
+        if (tb_ok && (!peak || thin1)) {
             scope_freq_t fr;
-            if (scope_freq_estimate((const uint8_t *)ch1, FPGA_ADC_BUF_SIZE,
-                                    fs, &fr)) {
+            if (peak ? scope_freq_estimate(shell_bus_scratch, nmid1, fs, &fr)
+                     : scope_freq_estimate((const uint8_t *)ch1, FPGA_ADC_BUF_SIZE, fs, &fr)) {
                 freq_hz = fr.hz;
                 snprintf(f, sizeof f, "%lu",
                          (unsigned long)(fr.hz * 1000.0f + 0.5f));
@@ -1038,12 +1075,13 @@ void cmd_fpga_scope_measure(const char *args)
 
         usb_debug_printf("M %2lu pp1=%u ppr1=%u Vpp1_uV=%s Vrms1_uV=%s duty1_pm=%lu "
                          "per1_smp100=%s f1_mHz=%s rise1_smp100=%s fall1_smp100=%s "
-                         "pp2=%u Vpp2_uV=%s\r\n",
+                         "pp2=%u Vpp2_uV=%s acq=%s thin1=%u\r\n",
                          (unsigned long)i, (unsigned)m1.pp,
                          (unsigned)m1.pp_robust, vpp1, vrms1,
                          (unsigned long)(m1.level_valid
                                          ? m1.duty_pct * 10.0f + 0.5f : 0.0f),
-                         per, f, rise, fall, (unsigned)m2.pp, vpp2);
+                         per, f, rise, fall, (unsigned)m2.pp, vpp2, peak ? "peak" : "normal",
+                         (unsigned)(peak ? thin1 : 1u));
 
         /* All 12 parameters (the stock set), for CH1, through the same
          * scope_params_compute() the badges use. "--" = refused. Hidden or
@@ -1059,7 +1097,10 @@ void cmd_fpga_scope_measure(const char *args)
             ctx.volts_per_count.vpc = k1;
             ctx.freq_hz         = freq_hz;
             ctx.zero_count      = scope_measure_zero_for(scope_vpos_active(), ss->ch1.position);
-            scope_params_compute(&m1, &ctx, &pp);
+            if (peak)
+                scope_env_params(&m1, thin1, &ctx, &pp);
+            else
+                scope_params_compute(&m1, &ctx, &pp);
             usb_debug_printf("P %2lu", (unsigned long)i);
             for (unsigned id = 0; id < SCOPE_PRM_COUNT; id++) {
                 char b[16];

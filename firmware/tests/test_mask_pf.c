@@ -437,6 +437,75 @@ int main(void)
         #undef AT
     }
 
+    /* Peak-detect records (item 1 s3): a mask is taught and tested on both
+     * ends of every point, so a glitch inside a point fails it; a mask taught
+     * on one kind of record refuses the other (SETTINGS, MASK_PF_C_ACQ: the
+     * screen says "acq mode"); a point with no sample is not judged. */
+    {
+        enum { PN = 1024, PP = PN / 2 };
+        static uint8_t pk[PN], env[MASK_PF_BUF_BYTES];
+        const uint16_t T = 300u;                       /* the crossing point */
+        for (unsigned i = 0; i < PP; i++) {
+            pk[2u * i + REC_PEAK_MIN_WORD] = (uint8_t)(i < T ? 60u : 150u);
+            pk[2u * i + REC_PEAK_MAX_WORD] = (uint8_t)(i < T ? 70u : 160u);
+        }
+        const rec_geom_t gp = rec_geom_held(PN, (uint16_t)(2u * (PP - T)), true, false, true, 0x0Cu);
+        mask_pf_t m;
+        mask_pf_init(&m, env);
+        CHECK(mask_pf_teach_begin(&m, 0x01, 150, 1), "teach on peak records");
+        mask_pf_frame_t f;
+        memset(&f, 0, sizeof f);
+        f.rec[0] = pk; f.triggered = true; f.time_ordered = true;
+        mask_pf_frame_locate(&f, pk, &gp, (rec_code_t){ 100 }, 1);
+        CHECK(f.peak && f.cond.peak == 1u && f.len == PP && f.anchor == (int16_t)T,
+              "a peak frame: %u points, anchor %d (want %u)", f.len, f.anchor, T);
+        mask_pf_result_t r = mask_pf_frame(&m, &f);
+        CHECK(m.state == MASK_PF_READY && r.reason == MASK_PF_R_OK, "taught (%s)", mask_pf_reason_str(r.reason));
+        uint8_t blo, bhi;
+        CHECK(mask_pf_bounds(&m, 0, 160, &blo, &bhi) && blo == 150u - m.tol_v && bhi == 160u + m.tol_v,
+              "the bound after the crossing spans the points' min to their max (%u..%u)", blo, bhi);
+        r = mask_pf_frame(&m, &f);
+        CHECK(r.verdict == MASK_PF_V_PASS, "the same record passes");
+        /* a glitch up inside a point (its max word), then one down (its min word) */
+        pk[2u * 200u + REC_PEAK_MAX_WORD] = 120u;
+        r = mask_pf_frame(&m, &f);
+        CHECK(r.verdict == MASK_PF_V_FAIL && r.violations == 1u && r.first_col == 200 - (int)(T - 150u),
+              "a glitch in a point's max fails (%u at column %d)", r.violations, r.first_col);
+        pk[2u * 200u + REC_PEAK_MAX_WORD] = 70u;
+        pk[2u * 400u + REC_PEAK_MIN_WORD] = 100u;
+        r = mask_pf_frame(&m, &f);
+        CHECK(r.verdict == MASK_PF_V_FAIL && r.violations == 1u, "a glitch in a point's min fails");
+        pk[2u * 400u + REC_PEAK_MIN_WORD] = 150u;
+        /* the mutation the test must catch: the pairs read as samples */
+        mask_pf_frame_t fs = f;
+        fs.peak = false; fs.len = PN; fs.cond.peak = 1u;
+        r = mask_pf_frame(&m, &fs);
+        CHECK(r.verdict != MASK_PF_V_PASS, "the pairs read as samples do not pass");
+        /* an empty point (no sample: min > max) is not judged */
+        pk[2u * 250u + REC_PEAK_MIN_WORD] = 227u; pk[2u * 250u + REC_PEAK_MAX_WORD] = 0u;
+        r = mask_pf_frame(&m, &f);
+        CHECK(r.verdict == MASK_PF_V_PASS, "an empty point is no data: still a pass");
+        pk[2u * 250u + REC_PEAK_MIN_WORD] = 60u; pk[2u * 250u + REC_PEAK_MAX_WORD] = 70u;
+        /* a normal record against the peak mask, and the other way round: refused, the mode named */
+        static uint8_t nr[PN];
+        for (unsigned i = 0; i < PN; i++) nr[i] = (uint8_t)(i < 2u * T ? 65u : 155u);
+        const rec_geom_t gn = rec_geom_held(PN, (uint16_t)(PN - 2u * T), true, false, false, 0x0Cu);
+        mask_pf_frame_t fn;
+        memset(&fn, 0, sizeof fn);
+        fn.rec[0] = nr; fn.triggered = true; fn.time_ordered = true;
+        mask_pf_frame_locate(&fn, nr, &gn, (rec_code_t){ 100 }, 1);
+        r = mask_pf_frame(&m, &fn);
+        CHECK(r.verdict == MASK_PF_V_SKIP && r.reason == MASK_PF_R_SETTINGS && (r.cond_diff & MASK_PF_C_ACQ) != 0u,
+              "a normal record against a peak mask: skipped, the acquisition mode named (%s, %02X)",
+              mask_pf_reason_str(r.reason), r.cond_diff);
+        mask_pf_init(&m, env);
+        (void)mask_pf_teach_begin(&m, 0x01, 150, 1);
+        (void)mask_pf_frame(&m, &fn);
+        r = mask_pf_frame(&m, &f);
+        CHECK(m.state == MASK_PF_READY && r.verdict == MASK_PF_V_SKIP && (r.cond_diff & MASK_PF_C_ACQ) != 0u,
+              "a peak record against a normal mask: skipped likewise");
+    }
+
     printf("%d/%d checks passed\n", g_run - g_fail, g_run);
     return g_fail ? 1 : 0;
 }

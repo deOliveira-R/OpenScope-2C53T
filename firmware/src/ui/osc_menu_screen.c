@@ -16,31 +16,33 @@
 
 #define B_NONE PROP_IX_COUNT
 
+#define OSC_BIND_SLOTS 4u   /* the most rows a VALUES pane has (Trigger) */
+
 typedef struct {
-    uint8_t prop[3];     /* VALUES: the property of each row. Others: [0] the pane's
+    uint8_t prop[OSC_BIND_SLOTS];  /* VALUES: the property of each row. Others: [0] the pane's
                           * (Measure: the selection of each set, in meas_set_t order;
                           * Display: then Split's halves, its value rows).
                           * PROP_IX_x, B_NONE = none */
 } osc_bind_t;
 
 static const osc_bind_t k_bind[OSC_ROW_COUNT] = {
-    [OSC_ROW_DISPLAY] = { { PROP_IX_VIEW_MODE,    PROP_IX_VIEW_UPPER, PROP_IX_VIEW_LOWER } },
-    [OSC_ROW_CURSOR]  = { { PROP_IX_VIEW_CURSOR,  B_NONE,            B_NONE } },
-    [OSC_ROW_PARAM]   = { { PROP_IX_CH1_MEAS,     PROP_IX_CH2_MEAS,  PROP_IX_FFT_MEAS } },
-    [OSC_ROW_CH1]     = { { PROP_IX_CH1_ENABLED,  PROP_IX_CH1_PROBE, PROP_IX_CH1_COUPLING } },
-    [OSC_ROW_CH2]     = { { PROP_IX_CH2_ENABLED,  PROP_IX_CH2_PROBE, PROP_IX_CH2_COUPLING } },
-    [OSC_ROW_TRIGGER] = { { PROP_IX_TRIG_MODE,    PROP_IX_TRIG_EDGE, PROP_IX_TRIG_SOURCE } },
-    [OSC_ROW_PERSIST] = { { PROP_IX_VIEW_PERSIST, B_NONE,            B_NONE } },
-    [OSC_ROW_MATH]    = { { PROP_IX_VIEW_MATH,    B_NONE,            B_NONE } },
-    [OSC_ROW_SPECTRUM] = { { PROP_IX_FFT_WINDOW,  PROP_IX_FFT_AVG,   PROP_IX_FFT_MAXHOLD } },
+    [OSC_ROW_DISPLAY] = { { PROP_IX_VIEW_MODE,    PROP_IX_VIEW_UPPER, PROP_IX_VIEW_LOWER,   B_NONE } },
+    [OSC_ROW_CURSOR]  = { { PROP_IX_VIEW_CURSOR,  B_NONE,            B_NONE,               B_NONE } },
+    [OSC_ROW_PARAM]   = { { PROP_IX_CH1_MEAS,     PROP_IX_CH2_MEAS,  PROP_IX_FFT_MEAS,     B_NONE } },
+    [OSC_ROW_CH1]     = { { PROP_IX_CH1_ENABLED,  PROP_IX_CH1_PROBE, PROP_IX_CH1_COUPLING, B_NONE } },
+    [OSC_ROW_CH2]     = { { PROP_IX_CH2_ENABLED,  PROP_IX_CH2_PROBE, PROP_IX_CH2_COUPLING, B_NONE } },
+    [OSC_ROW_TRIGGER] = { { PROP_IX_TRIG_MODE,    PROP_IX_TRIG_EDGE, PROP_IX_TRIG_SOURCE,  PROP_IX_TB_ACQ } },
+    [OSC_ROW_PERSIST] = { { PROP_IX_VIEW_PERSIST, B_NONE,            B_NONE,               B_NONE } },
+    [OSC_ROW_MATH]    = { { PROP_IX_VIEW_MATH,    B_NONE,            B_NONE,               B_NONE } },
+    [OSC_ROW_SPECTRUM] = { { PROP_IX_FFT_WINDOW,  PROP_IX_FFT_AVG,   PROP_IX_FFT_MAXHOLD,  B_NONE } },
 };
 _Static_assert(PROP_IX_COUNT < 256, "a table index fits the binding's byte");
 _Static_assert(OSC_CH_ENABLE == 0 && OSC_CH_PROBE == 1 && OSC_CH_COUPLING == 2 && OSC_CH_COUNT == 3,
                "the CH panes' rows are enabled, probe, coupling");
 _Static_assert(OSC_SPEC_WINDOW == 0 && OSC_SPEC_AVG == 1 && OSC_SPEC_MAXHOLD == 2 && OSC_SPEC_COUNT == 3,
                "the Spectrum pane's rows are window, average, max hold");
-_Static_assert(OSC_TRIG_MODE == 0 && OSC_TRIG_EDGE == 1 && OSC_TRIG_SOURCE == 2 && OSC_TRIG_COUNT == 3,
-               "the Trigger pane's rows are mode, edge, source");
+_Static_assert(OSC_TRIG_MODE == 0 && OSC_TRIG_EDGE == 1 && OSC_TRIG_SOURCE == 2 && OSC_TRIG_ACQ == 3 &&
+               OSC_TRIG_COUNT == OSC_BIND_SLOTS, "the Trigger pane's rows are mode, edge, source, acquisition");
 /* item i = value i for the three RADIO panes. */
 #define SAME(a, b) ((int)(a) == (int)(b))
 _Static_assert(SAME(OSC_CUR_OFF, CURSOR_OFF) && SAME(OSC_CUR_TIME, CURSOR_VERTICAL) &&
@@ -50,7 +52,7 @@ _Static_assert(SAME(OSC_PERS_OFF, PERSIST_OFF) && SAME(OSC_PERS_500MS, PERSIST_L
                SAME(OSC_PERS_1S, PERSIST_MEDIUM) && SAME(OSC_PERS_2S, PERSIST_HIGH) &&
                SAME(OSC_PERS_INF, PERSIST_INFINITE), "Persist item = view.persist value");
 
-_Static_assert(VIEW_HALF_COUNT + 1u <= 3u, "the Display pane's halves bind prop[1], prop[2]");
+_Static_assert(VIEW_HALF_COUNT + 1u <= OSC_BIND_SLOTS, "the Display pane's halves bind prop[1], prop[2]");
 
 static bool is_values(osc_row_t row)
 {
@@ -71,7 +73,7 @@ const prop_desc_t *osc_menu_bind_prop(osc_row_t row, uint8_t item)
 {
     if ((unsigned)row >= OSC_ROW_COUNT) return NULL;
     const uint8_t i = bind_slot(row, item);
-    if (i >= 3u || k_bind[row].prop[i] == B_NONE) return NULL;
+    if (i >= OSC_BIND_SLOTS || k_bind[row].prop[i] == B_NONE) return NULL;
     return &prop_table[k_bind[row].prop[i]];
 }
 

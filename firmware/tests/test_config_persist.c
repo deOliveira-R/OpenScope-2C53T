@@ -1766,9 +1766,91 @@ static void forge_v4_record(const device_config_t *v5, bool break_checksum)
     forge_record(0, p, (uint16_t)sizeof p, crc32_of(p, sizeof p));
 }
 
+/* A v5 record (the layout every device ran until v6) as v5 wrote it: v6's
+ * first CONFIG_V5_SIZE - 4 bytes, version 5, its byte-sum after them. */
+static void forge_v5_record(const device_config_t *v6, bool break_checksum, uint16_t version)
+{
+    uint8_t p[CONFIG_V5_SIZE];
+    const uint32_t body = CONFIG_V5_SIZE - 4u;
+    memcpy(p, v6, body);
+    memcpy(p + offsetof(device_config_t, version), &version, sizeof version);
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < body; i++) sum += p[i];
+    if (break_checksum) sum ^= 1u;
+    memcpy(p + body, &sum, sizeof sum);
+    forge_record(0, p, (uint16_t)sizeof p, crc32_of(p, sizeof p));
+}
+
+static void test_a_v5_record_is_upgraded_not_dropped(void)
+{
+    CHECK(sizeof(device_config_t) == CONFIG_V5_SIZE + 4u, "v6 is v5 plus the acquisition mode (and padding)");
+    CHECK(CONFIG_V5_SIZE == CONFIG_V4_SIZE + 4u, "v5 is v4 plus the two masks");
+
+    fresh_device();
+    device_config_t c;
+    config_init_defaults(&c);
+    c.scope_ch1_vdiv = 8;
+    c.theme = THEME_NIGHT_RED;
+    c.meas_ch2_mask = SCOPE_PRM_ALL_MASK;
+    c.scope_acq_mode = 1u;                   /* not in a v5 record: must not come through */
+    forge_v5_record(&c, false, 5u);
+
+    device_config_t loaded;
+    memset(&loaded, 0x5A, sizeof loaded);
+    CHECK_LOAD(config_load_or_defaults(&loaded), CONFIG_LOAD_OK);
+    CHECK(config_validate(&loaded), "the upgraded record must validate as v6");
+    CHECK(loaded.version == CONFIG_VERSION, "upgraded record says version %u", loaded.version);
+    CHECK(loaded.scope_ch1_vdiv == 8 && loaded.theme == THEME_NIGHT_RED && loaded.meas_ch2_mask == SCOPE_PRM_ALL_MASK,
+          "v5 settings lost in the upgrade");
+    CHECK(loaded.scope_acq_mode == 0u, "the acquisition mode must come up on its default, normal (%u)",
+          loaded.scope_acq_mode);
+
+    /* Through the store, as at boot. */
+    power_cycle();
+    settings_store_init();
+    CHECK(scope_state_get()->ch1.vdiv_idx == 8 && scope_state_get()->acq_mode == 0u,
+          "the store did not apply the upgraded v5 settings");
+
+    /* A damaged v5 record is still refused, and so is a 60-byte record that does not say version 5. */
+    fresh_device();
+    forge_v5_record(&c, true, 5u);
+    CHECK_LOAD(config_load_or_defaults(&loaded), CONFIG_LOAD_INVALID);
+    CHECK(loaded.scope_ch1_vdiv == 3, "a v5 record with a bad checksum was applied");
+    fresh_device();
+    forge_v5_record(&c, false, 4u);
+    CHECK_LOAD(config_load_or_defaults(&loaded), CONFIG_LOAD_INVALID);
+    CHECK(loaded.scope_ch1_vdiv == 3, "a 60-byte record saying version 4 was upgraded as if v5");
+}
+
+/* tb.acq is saved and comes back after a power cycle, like trig.mode beside it. */
+static void test_acquisition_mode_survives_a_power_cycle(void)
+{
+    fresh_device();
+    power_cycle();
+    settings_store_init();
+    CHECK(scope_state_get()->acq_mode == 0u, "a first boot acquires %u, not normal", scope_state_get()->acq_mode);
+    scope_state_get()->acq_mode = 1u;
+    settings_store_note_change(1000);
+    CHECK(settings_store_service(4000), "an acquisition mode change was not written");
+    power_cycle();
+    CHECK(scope_state_get()->acq_mode == 0u, "power_cycle() did not reset the RAM copy");
+    settings_store_init();
+    CHECK(scope_state_get()->acq_mode == 1u, "tb.acq peak not restored (%u)", scope_state_get()->acq_mode);
+    device_config_t loaded;
+    CHECK_LOAD(config_load_or_defaults(&loaded), CONFIG_LOAD_OK);
+    CHECK(loaded.scope_acq_mode == 1u, "the record holds %u", loaded.scope_acq_mode);
+    /* a value no firmware writes loads the default */
+    loaded.scope_acq_mode = 7u;
+    loaded.checksum = config_compute_checksum(&loaded);
+    fresh_device();
+    forge_record(0, (const uint8_t *)&loaded, (uint16_t)sizeof loaded, crc32_of((const uint8_t *)&loaded, sizeof loaded));
+    power_cycle();
+    settings_store_init();
+    CHECK(scope_state_get()->acq_mode == 0u, "an out-of-range acquisition mode loaded as %u", scope_state_get()->acq_mode);
+}
+
 static void test_a_v4_record_is_upgraded_not_dropped(void)
 {
-    CHECK(sizeof(device_config_t) == CONFIG_V4_SIZE + 4u, "v5 is v4 plus the two masks");
 
     fresh_device();
     device_config_t c;
@@ -1782,7 +1864,7 @@ static void test_a_v4_record_is_upgraded_not_dropped(void)
     device_config_t loaded;
     memset(&loaded, 0x5A, sizeof loaded);
     CHECK_LOAD(config_load_or_defaults(&loaded), CONFIG_LOAD_OK);
-    CHECK(config_validate(&loaded), "the upgraded record must validate as v5");
+    CHECK(config_validate(&loaded), "the upgraded record must validate as the current version");
     CHECK(loaded.version == CONFIG_VERSION, "upgraded record says version %u", loaded.version);
     CHECK(loaded.scope_ch1_vdiv == 8 && loaded.theme == THEME_NIGHT_RED &&
           loaded.siggen_duty == 25 && loaded.meter_layout == METER_LAYOUT_STATS,
@@ -3286,6 +3368,8 @@ int main(void)
         run("measurement selection survives a power cycle (v5)",
             test_measurement_selection_survives_a_power_cycle);
         run("a v4 record is upgraded, not dropped", test_a_v4_record_is_upgraded_not_dropped);
+        run("a v5 record is upgraded, not dropped (v6)", test_a_v5_record_is_upgraded_not_dropped);
+        run("the acquisition mode survives a power cycle (v6)", test_acquisition_mode_survives_a_power_cycle);
         run("stored-only fields survive a load/save cycle (M3); FFT settings saved as loaded",
             test_stored_only_fields_survive_a_load_save_cycle);
 

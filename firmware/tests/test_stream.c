@@ -255,6 +255,24 @@ static void test_record_geom(void)
     const rec_geom_t past = { .n = 512u, .trig = 512u };   /* an index past the record is none */
     sf_record_geom(&r, &past);
     CHECK(r.trig_idx == SF_TRIG_NONE);
+
+    /* a peak-detect record (1.5): n stays the words per channel, trig_idx the
+     * crossing point's min word, and the flag says the codes are (min, max)
+     * points; it is the free flag bit 7, apart from every other one */
+    const rec_geom_t pk = rec_geom_held(1024u, rec_geom_tpos_words(100u, true, 511u), true, false, true, 12u);
+    sf_record_geom(&r, &pk);
+    CHECK(r.n == 1024u && r.trig_idx == 1024u - 200u && rec_geom_trig_point(&pk) == 512u - 100u);
+    CHECK(SF_REC_PEAK == 0x80u &&
+          (SF_REC_PEAK & (SF_REC_INTERLEAVED | SF_REC_TIME_ORDERED | SF_REC_ROLL | SF_REC_COHERENT |
+                          SF_REC_RUNNING | SF_REC_TRUE_SCALE | SF_REC_STALE)) == 0u);
+    CHECK(SF_PROTO_MAJOR == 1u && SF_PROTO_MINOR == 5u);
+    r.flags = (uint8_t)(SF_REC_TIME_ORDERED | SF_REC_PEAK);
+    cap_init(&c);
+    sf_writer_t w;
+    CHECK(sf_send_record(&w, cap_sink, &c, 9u, &r, gen_end_fn));
+    uint8_t t; uint16_t sq, l; uint32_t wire;
+    const uint8_t *p = frame_ok(c.buf, c.n, &t, &sq, &l, &wire);
+    CHECK(p && rd16(p + 16) == 1024u && rd16(p + 18) == 824u && (p[20] & SF_REC_PEAK) != 0u);
 }
 
 static const sf_prop_t g_props[] = {

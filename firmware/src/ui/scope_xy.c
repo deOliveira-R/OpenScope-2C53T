@@ -336,9 +336,18 @@ static bool xy_pane_draw(const plot_pane_t *p, bool all, const xy_trail_t *t)
             uint32_t g0 = fpga_acq_frame_generation();
             memcpy(xs, (const void *)xb, FPGA_ADC_BUF_SIZE);
             memcpy(ys, (const void *)yb, FPGA_ADC_BUF_SIZE);
+            /* X-Y needs samples: the lowest X and the lowest Y of a peak
+             * record's point are not one instant. X-Y switches peak
+             * acquisition off (dsp/acq_mode.h), but the record published
+             * before that is one until the next: it is not plotted. */
+            have = !rec_geom_is_peak(fpga_acq_record_geom());
             if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
                 break;
         }
+    }
+    if (have) {
+        uint8_t *const xs = xy_xs;
+        uint8_t *const ys = xy_ys;
         uint8_t xmin = 255, xmax = 0, ymin = 255, ymax = 0;
         for (uint16_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) {
             if (xs[i] < xmin) xmin = xs[i];
