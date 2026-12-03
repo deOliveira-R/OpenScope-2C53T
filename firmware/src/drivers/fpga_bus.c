@@ -131,7 +131,7 @@ static uint32_t probe_clean, probe_total;
 /* ---------------------------------------------------------------- SPI frames (acquisition task) */
 static void reg_write(uint8_t reg, uint8_t val)
 {
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_BUS);
     (void)spi3_xfer(FPGA_BUS_OP_REG_WR);
     (void)spi3_xfer(reg);
     (void)spi3_xfer(val);
@@ -140,7 +140,7 @@ static void reg_write(uint8_t reg, uint8_t val)
 
 static void op(uint8_t code)
 {
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_BUS);
     (void)spi3_xfer(code);
     SPI3_CS_DEASSERT();
 }
@@ -298,7 +298,7 @@ static void wave_arm(bool on)
 static bool wave_held_now(uint32_t *wts)
 {
     uint8_t b[FPGA_BUS_ST_I_WTS + FPGA_BUS_ST_WTS_BYTES];
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_BUS);
     b[0] = spi3_xfer(FPGA_BUS_OP_STATUS);
     for (unsigned i = 1; i < sizeof b; i++) b[i] = spi3_xfer(0xFF);
     SPI3_CS_DEASSERT();
@@ -404,7 +404,7 @@ static void wave_publish(int8_t wi)
 static void wave_take(int8_t wi)
 {
     bus_wave_t *const w = &wbuf[wi];
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_BUS);
     (void)spi3_xfer(FPGA_BUS_OP_WAVE_RD);
     const uint8_t s1 = spi3_xfer(0xFF), s0 = spi3_xfer(0xFF);
     const bool valid = (s1 & FPGA_BUS_SEAM_VALID) != 0u;
@@ -461,7 +461,7 @@ static bool deep_on(void) { return (caps2 & FPGA_CAN_CAP2_DEEP) != 0u; }
 static can_deep_status_t deep_status(void)
 {
     uint8_t r[FPGA_CAN_ST3_LEN];
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_BUS);
     r[0] = spi3_xfer(FPGA_CAN_OP_DEEP_STATUS);
     for (unsigned i = 1; i < sizeof r; i++) r[i] = spi3_xfer(0xFF);
     SPI3_CS_DEASSERT();
@@ -475,7 +475,7 @@ static can_deep_status_t deep_status(void)
 #define RDA_AH_MASK  ((1u << (FPGA_CAN_MEM_AW - RDA_AL_BITS)) - 1u)       /* ... the bits above it (can_cmd.sv ah) */
 static void rda_begin(uint8_t opc, uint32_t addr, uint8_t *b1, uint8_t *b2)
 {
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_BUS);
     (void)spi3_xfer(opc);
     *b1 = spi3_xfer((uint8_t)((addr >> RDA_AL_BITS) & RDA_AH_MASK));
     *b2 = spi3_xfer((uint8_t)(addr & RDA_AL_MASK));
@@ -636,7 +636,7 @@ static void poll(void)
     uint32_t lost_seen = lost0;
     if (parser.ts.any)                         /* how long since the newest record: a quiet bus may pass the wrap */
         parser.hint = (int64_t)(xTaskGetTickCount() - last_rec_tick) * (int64_t)FPGA_BUS_CYCLES_PER_MS;
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_BUS);
     (void)spi3_xfer(FPGA_BUS_OP_FIFO_RD);
     const uint8_t chi = spi3_xfer(0xFF), clo = spi3_xfer(0xFF);
     uint32_t n = ((uint32_t)chi << 8) | clo;
@@ -673,7 +673,7 @@ static bool level(uint8_t ch, bus_level_t *out)
     vTaskDelay(pdMS_TO_TICKS(FPGA_BUS_LEVEL_FILL_MS));
     op(FPGA_BUS_OP_WAVE_FORCE);
     vTaskDelay(pdMS_TO_TICKS(FPGA_BUS_LEVEL_HOLD_MS));
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_BUS);
     (void)spi3_xfer(FPGA_BUS_OP_WAVE_RD);
     const uint8_t s1 = spi3_xfer(0xFF);
     (void)spi3_xfer(0xFF);
@@ -915,13 +915,15 @@ bool fpga_bus_load(fcore_family_t fam, fcore_pick_t pick, const char **why)
             return true;
         }
         *why = rs == FPGA_RELOAD_NO_MEMORY ? "no memory to unpack the built-in core" :
+               rs == FPGA_RELOAD_BUSY ? "SPI3 busy (the acquisition task did not park): nothing touched" :
                rs != FPGA_RELOAD_OK ? (from_store ? "the stored core did not load" : "the built-in core did not load") :
                fpga_core_kind() != FPGA_CORE_BUS ? (from_store ? "the stored core is not a bus core" : "the built-in core is not a bus core") :
                (from_store ? "the stored core is of another family" : "the built-in core is of another family");
         if (rs == FPGA_RELOAD_NOT_EMPTY) return false;   /* the FPGA did not power down: the design in stays */
-        /* no memory before any try touched the FPGA: the design in stays */
-        if (rs == FPGA_RELOAD_NO_MEMORY && !reloaded) return false;
-        reloaded = reloaded || rs != FPGA_RELOAD_NO_MEMORY;
+        /* no memory, or no bus, before any try touched the FPGA: the design in stays */
+        const bool untouched = rs == FPGA_RELOAD_NO_MEMORY || rs == FPGA_RELOAD_BUSY;
+        if (untouched && !reloaded) return false;
+        reloaded = reloaded || !untouched;
     }
     (void)fpga_reload_builtin(FCORE_FAMILY_CAPTURE, &rep);   /* none would do: the capture core back */
     return false;
@@ -941,6 +943,7 @@ bool fpga_bus_exit(const char **why)
     const fpga_reload_status_t rs = fpga_reload_builtin(FCORE_FAMILY_CAPTURE, &rep);
     if (rs != FPGA_RELOAD_OK || fpga_core_kind() != FPGA_CORE_CAPTURE) {
         *why = rs == FPGA_RELOAD_NO_MEMORY ? "no memory to unpack the capture core; the bus core stays"
+             : rs == FPGA_RELOAD_BUSY      ? "SPI3 busy (the acquisition task did not park); the bus core stays"
                                            : "the capture core did not come back (fpga reload builtin)";
         return false;
     }

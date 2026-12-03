@@ -1719,6 +1719,15 @@ $(BUILD_DIR)/test_re_pin_sweep: tests/test_re_pin_sweep.c src/re/pin_sweep_table
 test-re-pin-sweep: $(BUILD_DIR)/test_re_pin_sweep
 	$(BUILD_DIR)/test_re_pin_sweep
 
+# Who may talk to the FPGA on SPI3 (dsp/spi3_hold.h: the acquisition task parked while another
+# task holds the bus). See tests/test_spi3_hold.c.
+$(BUILD_DIR)/test_spi3_hold: tests/test_spi3_hold.c src/dsp/spi3_hold.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp $< -o $@
+
+.PHONY: test-spi3-hold
+test-spi3-hold: $(BUILD_DIR)/test_spi3_hold
+	$(BUILD_DIR)/test_spi3_hold
+
 # Identity of our capture core (dsp/core_ident.h, op E2). See tests/test_core_ident.c.
 $(BUILD_DIR)/test_core_ident: tests/test_core_ident.c src/dsp/core_ident.h src/drivers/fpga_core_regs.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/drivers $< -o $@

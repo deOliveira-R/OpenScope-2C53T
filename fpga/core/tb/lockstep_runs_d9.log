@@ -9,3 +9,11 @@ source, our cell models: lockstep seed 3: 400 frames, 126 record reads, 14 held 
 source, our cell models: LOCKSTEP PASS
 source, our cell models: lockstep seed 5: 400 frames, 124 record reads, 20 held pairs, 5299479 comparisons, 0 mismatches
 source, our cell models: LOCKSTEP PASS
+# Netlist run: the build.sh synthesis (abc9 -maxlut 4 -W 1000 -dff) with TAG D4 (chparam), simulated on Yosys's Gowin cell models (gowin/cells_sim.v) with sim/cells_sim.sv for PLLO, IDDRC, ODDRC, SDPB and GSR. Op 0B is not in the traffic here either (D4 has none).
+netlist, Yosys cell models: lockstep seed 1: 400 frames, 120 record reads, 15 held pairs, 3917379 comparisons, 0 mismatches
+netlist, Yosys cell models: netlist against source: 0 mismatches
+netlist, Yosys cell models: LOCKSTEP PASS
+netlist, Yosys cell models, +force: lockstep seed 4: 300 frames, 142 record reads, 50 held pairs, 6490818 comparisons, 0 mismatches
+netlist, Yosys cell models, +force: netlist against source: 0 mismatches
+netlist, Yosys cell models, +force: (+force: 87 op 09 frames, 50 forced records read; core D4 not compared)
+netlist, Yosys cell models, +force: LOCKSTEP PASS

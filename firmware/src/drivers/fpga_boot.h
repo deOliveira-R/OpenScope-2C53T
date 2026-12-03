@@ -53,7 +53,9 @@ typedef enum {
 /* Reload while running: switch the FPGA's supply off and on with PC6, then
  * upload the `len` bytes that fn supplies (a stored core: fcore_payload; a
  * built-in one: fpga_reload_builtin). fn fills buf with n bytes of the design
- * at offset off, asked in order from 0, once; false aborts. */
+ * at offset off, asked in order from 0, once; false aborts. It holds SPI3
+ * (fpga_acq_pause) for the whole load: the acquisition task is parked from
+ * before the supply goes off until the new design has identified itself. */
 typedef bool (*fpga_payload_fn)(void *ctx, uint32_t off, uint8_t *buf, uint32_t n);
 typedef enum {
     FPGA_RELOAD_OK = 0,        /* design loaded, DONE set                          */
@@ -63,6 +65,8 @@ typedef enum {
     FPGA_RELOAD_BAD_ARG,
     FPGA_RELOAD_UNSUPPORTED,   /* this build's upload variant cannot check         */
     FPGA_RELOAD_NO_MEMORY,     /* no memory to unpack a built-in core; nothing touched, the design in stays */
+    FPGA_RELOAD_BUSY,          /* SPI3 not given (another task held it, or the acquisition task did not park);
+                                  nothing touched, the design in stays */
 } fpga_reload_status_t;
 typedef struct {
     uint32_t idcode_before;    /* configuration port answer before the upload */
@@ -79,9 +83,19 @@ fpga_reload_status_t fpga_reload_builtin(uint8_t family, fpga_reload_report_t *r
 
 /* Which of our cores the FPGA holds, from its answer to E2 after the last upload (the bit-bang upload, at
  * boot and in fpga_reload): the acquisition reads a capture core (fpga_acq.c), the bus driver a bus core
- * (fpga_bus.c); anything else (an empty part, a design that is not ours, an incomplete core) is neither. */
-typedef enum { FPGA_CORE_NONE = 0, FPGA_CORE_CAPTURE, FPGA_CORE_BUS } fpga_core_kind_t;
+ * (fpga_bus.c); anything else (an empty part, a design that is not ours, an incomplete core) is neither.
+ * NONE from before a load touches the FPGA (fpga_core_forget) until the new design has identified itself. */
+typedef enum { FPGA_CORE_NONE = 0, FPGA_CORE_CAPTURE, FPGA_CORE_BUS, FPGA_CORE_KINDS } fpga_core_kind_t;
 fpga_core_kind_t fpga_core_kind(void);
+/* No design is known from here on: its identity, the capture core's flags and the kind are cleared. A load
+ * calls it before it touches the FPGA (the supply, the configuration port); E2 after the upload tells again. */
+void fpga_core_forget(void);
+
+/* Chip select low for a command frame of the core of kind `of` (the acquisition's: CAPTURE; the bus
+ * driver's: BUS). A frame opened while the design in the FPGA is not of that kind is counted
+ * (fpga_frames_misdirected, `fpga core`): the count must stay 0. */
+void fpga_frame_open(fpga_core_kind_t of);
+uint32_t fpga_frames_misdirected(fpga_core_kind_t of);
 
 /* Name of the stored core the boot upload sent, or NULL when it sent the
  * built-in capture core. */

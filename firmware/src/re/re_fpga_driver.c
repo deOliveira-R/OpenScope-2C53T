@@ -179,10 +179,10 @@ uint8_t fpga_spi3_config_sequence(const fpga_cfg_seq_opts_t *opt)
     fboot.probe_id_bit       = -1;
     fboot.probe_id_bit_close = -1;
 
-    /* Keep the acquisition task off the SPI3 bus during the handshake.
-     * No-op pre-RTOS; essential when replayed live via `fpga reinit`. */
-    int sched_running = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
-    if (sched_running && acq_task_handle) vTaskSuspend(acq_task_handle);
+    /* The acquisition task is off the SPI3 bus during the handshake: the
+     * caller holds it (`fpga reinit` is an SC_SPI3 row: fpga_acq_pause);
+     * pre-RTOS nothing else runs. The design in is replaced: not known. */
+    fpga_core_forget();
 
     (void)FPGA_SPI->dt;                  /* Discard any stale RX data */
 
@@ -515,14 +515,11 @@ uint8_t fpga_spi3_config_sequence(const fpga_cfg_seq_opts_t *opt)
         fboot.scope_status[i] = spi3_xfer(0xFF);
     SPI3_CS_DEASSERT();
     acq_edge_reg = 0x00;                 /* the burst wrote 07 00 */
-    acq_design_ours = false;             /* this path does not vouch for the design */
-    acq_core_ok_set(false);
+    /* this path does not vouch for the design: it stays unknown (fpga_core_forget above) */
 
     fpga_reconcile_timebase_after_arm();
 
     spi3_set_br(0);                      /* restore /2 (60MHz) for normal acq */
-
-    if (sched_running && acq_task_handle) vTaskResume(acq_task_handle);
 
     return re_fpga.h2_close_status;
 }

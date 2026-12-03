@@ -112,6 +112,14 @@ void cmd_fpga_core(const char *args)
     else if (strncmp(args, "fix off", 7) == 0)   fpga_core_watch_fix_set(false);
     else if (*args) { usb_send_str("usage: fpga core [fix on|off]\r\n"); return; }
     const core_ident_t id = fpga_core_ident();
+    {
+        static const char *const kind_name[FPGA_CORE_KINDS] = { "none known", "a capture core", "a bus core" };
+        const fpga_core_kind_t k = fpga_core_kind();
+        usb_debug_printf("core: in the FPGA %s; frames sent to a design of another kind (must stay 0): "
+                         "acquisition %lu, bus driver %lu\r\n", kind_name[k],
+                         (unsigned long)fpga_frames_misdirected(FPGA_CORE_CAPTURE),
+                         (unsigned long)fpga_frames_misdirected(FPGA_CORE_BUS));
+    }
     if (!fpga_acq_core_ok())
         usb_debug_printf("core: no usable core; register writes asked for and not sent: %lu\r\n",
                          (unsigned long)fpga_acq_reg_writes_refused());
@@ -155,6 +163,11 @@ void cmd_fpga_core(const char *args)
                          (unsigned)fpga_acq_rate_idx_get(), (unsigned)fpga_acq_trig_src_code_get(),
                          (unsigned)fpga_acq_trig_code_get(), (unsigned)fpga_acq_edge_reg_get(),
                          (unsigned long)w.polls, (unsigned long)w.bad, (unsigned long)w.unlocked);
+    if (w.bad != 0u) {
+        usb_debug_printf("      the last reply that was not a status block (read %lu):", (unsigned long)w.bad_poll);
+        for (unsigned i = 0; i < CORE_STATUS_REPLY_LEN; i++) usb_debug_printf(" %02X", (unsigned)w.bad_reply[i]);
+        usb_send_str("\r\n");
+    }
     const fpga_tpos_info_t tp = fpga_acq_tpos_info();
     if (!tp.has)
         usb_debug_printf("      trigger position P %u: this core has no op 0A; the crossing at %u of %u\r\n",

@@ -13,10 +13,10 @@
  * `fpga reload core N` or scripts/fpga_put.py --load under another instrument) decodes, but its records are only
  * counted (no_ring) and kept as the last one: nothing is written into a pool another owner holds.
  *
- * Who does what: fpga_bus_enter / fpga_bus_exit run in the caller's task (they reload the FPGA, which suspends the
- * acquisition task). Everything that talks to the bus core runs in the acquisition task, which owns SPI3: while the
- * bus core is in, its loop calls fpga_bus_service() instead of acquiring. The caller's requests (configure, measure
- * a line's levels) are handed to it and waited for.
+ * Who does what: fpga_bus_enter / fpga_bus_exit run in the caller's task (they reload the FPGA, which holds the
+ * acquisition task parked between two of its passes: fpga_acq_pause). Everything that talks to the bus core runs
+ * in the acquisition task, which owns SPI3: while the bus core is in, its loop calls fpga_bus_service() instead of
+ * acquiring. The caller's requests (configure, measure a line's levels) are handed to it and waited for.
  */
 #ifndef FPGA_BUS_H
 #define FPGA_BUS_H

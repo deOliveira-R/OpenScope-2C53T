@@ -195,8 +195,9 @@ What Yosys 0.71 (`read_verilog -sv`, no plugin), Icarus Verilog 13 and Gowin 1.9
   the sample at the tick: a glitch between ticks does not trigger), and normal records gathering crossings between
   stored samples (the divider-5 glitch test; the lockstep caught it first in a draft).
   `tb/tb.sv` (D8's checks, normal records) passes unchanged. Against D4: `tb/lockstep_runs_d9.log`, seeds 1, 2, 3, 5
-  on the source, no mismatch (op 0B left out of the traffic). Not run for D9: the lockstep on the netlist, the
-  testbenches on the vendor's cell models.
+  on the source, no mismatch (op 0B left out of the traffic). The lockstep on the
+  netlist of this build's mapping (Yosys's Gowin cell models) ran for seed 1 and for seed 4 with op 09 (50 forced records
+  read): the netlist equals the source, 0 mismatches. Not run for D9: the testbenches on the vendor's cell models.
 - **D8 (roll extremes), in simulation:** `tb/tb.sv` (end of file), black box from the pins. The interval: `rtl/live_peak.sv`
   (in core clock cycles: the k-th op 03 returns the samples of the cycles from the (k-1)-th op 03's arrival up to the
   cycle before its own). Measured on the converter model, a spike the converter took up to 24 ns (A) / 20 ns (B)

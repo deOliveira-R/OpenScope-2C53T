@@ -18,6 +18,30 @@ _Static_assert(BUS_IDENT_REPLY_LEN == CORE_IDENT_REPLY_LEN, "both cores answer E
 static volatile fpga_core_kind_t core_kind = FPGA_CORE_NONE;
 fpga_core_kind_t fpga_core_kind(void) { return core_kind; }
 
+void fpga_core_forget(void)
+{
+    acq_design_ours = false;
+    acq_core_ok_set(false);
+    core_kind = FPGA_CORE_NONE;
+}
+
+/* Frames opened for a core of each kind while the design in was not one (fpga_frame_open): [CAPTURE] the
+ * acquisition's ops (01..0B, E0), [BUS] the bus driver's (10..18, E0, E3). The acquisition task makes a pass
+ * only for the design in, and a load is made only with it parked (fpga_reload), so neither ever moves. Not
+ * counted: the load's own frames (the arm writes, E2), which go to whatever design came in. */
+static volatile uint32_t frames_misdirected[FPGA_CORE_KINDS];
+
+void fpga_frame_open(fpga_core_kind_t of)
+{
+    if (core_kind != of) frames_misdirected[of]++;
+    SPI3_CS_ASSERT();
+}
+
+uint32_t fpga_frames_misdirected(fpga_core_kind_t of)
+{
+    return (unsigned)of < (unsigned)FPGA_CORE_KINDS ? frames_misdirected[of] : 0u;
+}
+
 fpga_boot_state_t fboot;
 
 #ifndef FPGA_BB_HALF_DELAY
@@ -131,9 +155,10 @@ void fpga_builtin_close(fpga_builtin_src_t *src)
 }
 
 /* Upload a design over the configuration port, then send the core's control
- * writes and identify the core. Suspends the acquisition task while it runs.
- * Returns the last byte of the post-upload STATUS, or 0 when it stopped
- * before the control writes; the outcome is left in bb_outcome. */
+ * writes and identify the core. The caller holds SPI3 (fpga_acq_pause: the
+ * acquisition task parked): fpga_reload, `fpga configbb`; at boot nothing
+ * else runs yet. Returns the last byte of the post-upload STATUS, or 0 when
+ * it stopped before the control writes; the outcome is left in bb_outcome. */
 uint32_t fpga_cfg_status(void)
 {
     return ((uint32_t)fboot.cfg_status_reg[0] << 24) | ((uint32_t)fboot.cfg_status_reg[1] << 16) |
@@ -165,7 +190,7 @@ static uint8_t fpga_bitbang_config_sequence(fpga_payload_fn fn, void *ctx, uint3
     fboot.h2_bytes_sent      = 0;
 
     int sched_running = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
-    if (sched_running && acq_task_handle) vTaskSuspend(acq_task_handle);
+    fpga_core_forget();                  /* the design in is replaced, or stays unknown: E2 below tells again */
 
     /* The pins become GPIO for the configuration port. */
     spi3_pins_gpio();
@@ -237,14 +262,8 @@ bb_restore_pins:
      * is nothing to arm. The boot path asks for the arm writes even so when a
      * running design could not be removed (bb_arm_live): that design stays. */
     if (bb_outcome != BB_SENT && !(bb_outcome == BB_NOT_EMPTY && bb_arm_live)) {
-        if (bb_outcome == BB_SOURCE_FAILED) {   /* the FPGA is empty now */
-            acq_design_ours = false;
-            acq_core_ok_set(false);
-            core_kind = FPGA_CORE_NONE;
-            acq_edge_reg = 0x00;
-        }
-        if (sched_running && acq_task_handle) vTaskResume(acq_task_handle);
-        return 0;
+        if (bb_outcome == BB_SOURCE_FAILED) acq_edge_reg = 0x00;   /* the FPGA is empty now */
+        return 0;                        /* no design known (fpga_core_forget above) */
     }
 
     /* Arm writes: after a 600 ms wait (stock's gap after its upload), five
@@ -308,7 +327,6 @@ bb_restore_pins:
     fpga_reconcile_timebase_after_arm();
     spi3_set_br(0);                      /* restore /2 for normal acquisition */
 
-    if (sched_running && acq_task_handle) vTaskResume(acq_task_handle);
     return fboot.cfg_status_reg[3];
 }
 
@@ -334,9 +352,18 @@ fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
 {
     if (fn == NULL || len == 0u) return FPGA_RELOAD_BAD_ARG;
 
-    int sched_running = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
-    if (sched_running && acq_task_handle) vTaskSuspend(acq_task_handle);
-
+    /* SPI3 held for the whole load: the acquisition task parks at the top of
+     * its loop before the supply goes off, and its next pass, after the new
+     * design has identified itself (E2), decides by that design. Suspended
+     * where it stood instead (before), it finished its pass after the load
+     * on whatever came in: ops E0, 09, 04/05 reached the bus core, and the
+     * bus driver's ops the capture core. Nothing is touched without it. */
+    if (!fpga_acq_pause()) {
+        if (rep) { rep->idcode_before = 0u; rep->status = 0u; rep->sent = 0u; }
+        return FPGA_RELOAD_BUSY;
+    }
+    const int sched_running = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
+    fpga_core_forget();                  /* from here until E2 no design is known */
     fpga_bus_release();                  /* no line into the FPGA is driven while its supply is off */
     bb_boot_stage(sched_running, "fpga reload start");
     GPIOC->clr = PC6_MASK;               /* FPGA supply off */
@@ -348,7 +375,7 @@ fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
     fpga_spi3_bus_reacquire();
 
     bb_require_empty = true;
-    (void)fpga_bitbang_config_sequence(fn, ctx, len);    /* resumes the acquisition task itself */
+    (void)fpga_bitbang_config_sequence(fn, ctx, len);
     const uint8_t outcome = bb_outcome;
     bb_require_empty = false;
     bb_outcome = BB_SENT;
@@ -360,19 +387,21 @@ fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
         rep->status = (outcome == BB_NOT_EMPTY) ? 0u : status;
         rep->sent   = (outcome == BB_NOT_EMPTY) ? 0u : fboot.h2_bytes_sent;
     }
-    if (outcome == BB_NOT_EMPTY) return FPGA_RELOAD_NOT_EMPTY;
-    if (outcome == BB_SOURCE_FAILED) return FPGA_RELOAD_SRC_FAIL;
-    if (!(status & (1u << 13))) return FPGA_RELOAD_NOT_DONE;
-    /* The arm writes left reg 0x08 at 0xAD and reg 0x06 at CH1; the timebase
-     * was already put back. Put the trigger level and source back from the
-     * scope state too (at boot main() does this after the settings are
-     * restored), or the core triggers at a level and on a channel the UI does
-     * not show. */
-    if (sched_running) {
+    fpga_reload_status_t rs = FPGA_RELOAD_OK;
+    if (outcome == BB_NOT_EMPTY)                          rs = FPGA_RELOAD_NOT_EMPTY;
+    else if (outcome == BB_SOURCE_FAILED)                 rs = FPGA_RELOAD_SRC_FAIL;
+    else if (!((status >> GOWIN_STATUS_DONE_BIT) & 1u))  rs = FPGA_RELOAD_NOT_DONE;
+    else if (sched_running && core_kind == FPGA_CORE_CAPTURE) {
+        /* The arm writes left reg 0x08 at 0xAD and reg 0x06 at CH1; the
+         * timebase was already put back. Put the trigger level and source
+         * back from the scope state too (at boot main() does this after the
+         * settings are restored), or the core triggers at a level and on a
+         * channel the UI does not show. Inside this hold: they take it again. */
         (void)fpga_apply_trigger_level(scope_state_get()->trigger.level);
         (void)fpga_apply_trigger_source();
     }
-    return FPGA_RELOAD_OK;
+    fpga_acq_resume();                   /* the task's next pass: the design now in */
+    return rs;
 }
 
 /* A built-in core: its decoder's memory taken before the FPGA loses its supply, so that without it nothing is

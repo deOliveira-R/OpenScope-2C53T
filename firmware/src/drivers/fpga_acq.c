@@ -16,6 +16,7 @@
 #include "../ui/key_model.h"         /* scope_view_takes_peak: the views on screen draw peak records */
 #include "scope_selfcal_run.h"       /* scope_selfcal_busy: it reads the record's samples */
 #include "../ui/scope_geom.h"        /* the screen's columns, the window's span */
+#include "../dsp/spi3_hold.h"        /* who may talk to the FPGA: fpga_acq_pause */
 
 fpga_acq_state_t acq;
 
@@ -40,10 +41,14 @@ void fpga_scope_delay_ms(uint32_t ms)
     }
 }
 
-/* Pause handshake of the acquisition task (fpga_acq_pause). The requester
- * sets req, clears ack, then waits for a fresh ack. The task raises ack only
- * at its park point, never inside a CS frame, and raises it again on every
- * parked cycle. */
+/* Pause handshake of the acquisition task (fpga_acq_pause). acq_hold says
+ * which task holds SPI3 besides it (dsp/spi3_hold.h), under a critical
+ * section. The first take clears ack and sets req; the task raises ack only
+ * at its park point, at the top of its loop, never inside a CS frame or a
+ * pass, and raises it again on every parked cycle. The holder's last give
+ * clears req. */
+static spi3_hold_t acq_hold;
+
 static volatile bool acq_pause_req = false;
 
 static volatile bool acq_pause_ack = false;
@@ -726,7 +731,7 @@ static void fpga_scope_write_reg(uint8_t reg, uint8_t val)
      * (acq_core_ok false: NoCore) is sent nothing; the caller's copy of the
      * setting still changes, so the value is in force once a core is loaded. */
     if (!acq_core_ok) { acq_reg_writes_refused++; return; }
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_CAPTURE);
     spi3_xfer(reg);
     spi3_xfer(val);
     SPI3_CS_DEASSERT();
@@ -740,7 +745,7 @@ static void fpga_scope_write_tpos(uint16_t p)
 {
     if (!acq_core_tpos) { acq_reg_writes_refused++; return; }   /* set only with a usable core (acq_core_ok_set) */
     acq_tpos_writes++;
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_CAPTURE);
     spi3_xfer(FPGA_CORE_OP_TPOS);
     spi3_xfer((uint8_t)(p >> 8));
     spi3_xfer((uint8_t)(p & 0xFFu));
@@ -1077,7 +1082,7 @@ void EXINT0_IRQHandler(void)
  * configuration port's ERASE_SRAM command. */
 static void fpga_acq_read_channel(uint8_t opcode, volatile uint8_t *buf)
 {
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_CAPTURE);
     uint8_t s0 = spi3_xfer(opcode);        /* reply byte 0: 0x80 from a live core */
     uint8_t h1 = spi3_xfer(0xFF);          /* byte 1: seam flags and bits 9:8 */
     uint8_t h2 = spi3_xfer(0xFF);          /* byte 2: seam bits 7:0 */
@@ -1156,7 +1161,7 @@ static void fpga_roll_service(void)
     const bool extremes = acq_core_rpeak;
     const unsigned len = extremes ? ROLL_LIVE_LEN_EXTREMES : ROLL_LIVE_LEN;
     uint8_t rx[ROLL_LIVE_LEN_EXTREMES] = { 0 };
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_CAPTURE);
     rx[0] = spi3_xfer(FPGA_CORE_OP_LIVE);
     for (unsigned i = 1; i < len; i++)
         rx[i] = spi3_xfer(0xFF);
@@ -1237,7 +1242,7 @@ static acq_cfg_track_t s_acq_cfg_trk;
 static bool fpga_core_watch_poll(void)
 {
     uint8_t r[CORE_STATUS_REPLY_LEN];
-    SPI3_CS_ASSERT();
+    fpga_frame_open(FPGA_CORE_CAPTURE);
     r[0] = spi3_xfer(FPGA_CORE_OP_DBG_STAT);
     for (unsigned i = 1; i < CORE_STATUS_REPLY_LEN; i++) r[i] = spi3_xfer(0xFF);
     SPI3_CS_DEASSERT();
@@ -1245,6 +1250,8 @@ static bool fpga_core_watch_poll(void)
     acq_core_watch.polls++;
     if (!st.valid) {
         acq_core_watch.bad++;
+        acq_core_watch.bad_poll = acq_core_watch.polls;
+        memcpy(acq_core_watch.bad_reply, r, sizeof r);
         acq_core_watch_prev_diff = 0u;
         return false;
     }
@@ -1317,11 +1324,14 @@ void fpga_acq_task(void *pv)
             continue;
         }
 
-        /* Park point for fpga_acq_pause(): always between CS frames, so a
-         * shell-side bus user never interleaves with a half-read window. */
+        /* Park point for fpga_acq_pause(): at the top of a pass, never inside
+         * one, so another bus user never interleaves with a half-read window,
+         * and no pass spans two designs: a load is made only with the task
+         * parked here (fpga_reload), and the pass after it decides below by
+         * the design that came in. */
         if (acq_pause_req) {
             acq_pause_ack = true;
-            vTaskDelay(pdMS_TO_TICKS(10));
+            vTaskDelay(pdMS_TO_TICKS(ACQ_PAUSE_POLL_MS));
             continue;
         }
 
@@ -1484,7 +1494,7 @@ void fpga_acq_task(void *pv)
         bool forced_asked = false;
         if (trig_auto_ask((uint8_t)mode_now, (uint32_t)(xTaskGetTickCount() - last_trig_tick) * portTICK_PERIOD_MS,
                           fpga_acq_auto_wait_get())) {
-            SPI3_CS_ASSERT();
+            fpga_frame_open(FPGA_CORE_CAPTURE);
             spi3_xfer(FPGA_CORE_OP_FORCE);
             SPI3_CS_DEASSERT();
             acq_force_n[0]++;
@@ -1624,31 +1634,58 @@ void fpga_acq_task(void *pv)
     }
 }
 
-/* The acquisition task reads SPI3 continuously, so every other user of the
- * bus parks it here first. True at once when the task does not exist. */
+/* The acquisition task owns SPI3 (dsp/spi3_hold.h): every other user of the
+ * bus takes the hold here first, and gives it back with fpga_acq_resume()
+ * only when this returned true. The task is then parked at the top of its
+ * loop until the holder's last resume, and starts its next pass from the top.
+ * The holder's own task may take it again (no new wait); another task waits
+ * for it to be given back, all within ACQ_PAUSE_BUDGET_MS. A running task
+ * parks within one wait slice (ACQ_WAIT_SLICE_MS) plus the rest of its pass.
+ * It does not ack while the FPGA is not initialised or the bus is released
+ * (the check above the park point), so a first take then fails; a holder
+ * that releases the bus itself (fpga_reload) keeps it parked. True at once
+ * when the task does not exist or nothing is scheduled yet. */
 bool fpga_acq_pause(void)
 {
-    if (acq_task_handle == NULL)
+    if (acq_task_handle == NULL || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING)
         return true;
-    acq_pause_req = true;
-    acq_pause_ack = false;      /* demand a FRESH ack from the park point */
-    /* A running task reaches its park point within one wait slice
-     * (ACQ_WAIT_SLICE_MS) plus one record pair, roll point or status read;
-     * 100 x 10 ms = 1 s is a wide margin. It never acks while the FPGA is
-     * not initialised or the bus is released (the check above the park
-     * point), so the pause then fails. */
-    for (int i = 0; i < 100; i++) {
-        if (acq_pause_ack)
-            return true;
-        vTaskDelay(pdMS_TO_TICKS(10));
+    const void *const me = xTaskGetCurrentTaskHandle();
+    uint32_t waited = 0u;
+    spi3_hold_take_t t;
+    for (;;) {
+        taskENTER_CRITICAL();
+        t = spi3_hold_take(&acq_hold, me);
+        if (t == SPI3_HOLD_PARK) {
+            acq_pause_ack = false;      /* demand a FRESH ack from the park point */
+            acq_pause_req = true;
+        }
+        taskEXIT_CRITICAL();
+        if (t != SPI3_HOLD_BUSY || waited >= ACQ_PAUSE_BUDGET_MS)
+            break;
+        vTaskDelay(pdMS_TO_TICKS(ACQ_PAUSE_POLL_MS));
+        waited += ACQ_PAUSE_POLL_MS;
     }
-    acq_pause_req = false;      /* don't leave a half-armed request behind */
-    return false;
+    if (t == SPI3_HOLD_BUSY)
+        return false;                   /* another task kept the bus */
+    while (!acq_pause_ack) {            /* AGAIN: parked already, acked */
+        if (waited >= ACQ_PAUSE_BUDGET_MS) {
+            fpga_acq_resume();          /* this task's take only: no other holder exists */
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(ACQ_PAUSE_POLL_MS));
+        waited += ACQ_PAUSE_POLL_MS;
+    }
+    return true;
 }
 
 void fpga_acq_resume(void)
 {
-    acq_pause_req = false;
+    if (acq_task_handle == NULL || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING)
+        return;
+    taskENTER_CRITICAL();
+    if (spi3_hold_give(&acq_hold, xTaskGetCurrentTaskHandle()))
+        acq_pause_req = false;          /* the last level: the task runs again */
+    taskEXIT_CRITICAL();
 }
 
 /*
@@ -1660,14 +1697,15 @@ void fpga_acq_resume(void)
  * In roll mode the roll code is written back instead.
  *
  * Must be called after every arm burst: the upload in fpga_boot.c (boot and
- * fpga_reload) and the reverse-engineering toolkit's config sequence. main()
+ * fpga_reload) and the reverse-engineering toolkit's config sequence; it
+ * writes nothing to a bus core. main()
  * calls it again right after settings_store_init(), which runs after
  * fpga_init() and restores the persisted timebase_idx: at boot that later
  * call is the one that counts.
  *
  * Writes the register directly, without a park. The caller must hold SPI3
  * at a clock the core accepts, with the task not running: at boot it does
- * not exist yet, and fpga_reload() suspends it.
+ * not exist yet, and fpga_reload() holds it parked (fpga_acq_pause).
  */
 /* 0 = never ran, 1 = wrote a code to the core, 2 = set the display to 0x08.
  * Shown by `status`. */
@@ -1680,6 +1718,8 @@ uint8_t fpga_timebase_reconcile_action(void)
 
 void fpga_reconcile_timebase_after_arm(void)
 {
+    if (fpga_core_kind() == FPGA_CORE_BUS)   /* op 01 is the capture core's; the bus driver sets up its own */
+        return;
     scope_state_t *ss = scope_state_get();
 
     /* Roll survives a re-arm: put back the roll code the core was given,
@@ -1720,6 +1760,8 @@ uint8_t fpga_trigger_reconcile_code(void) { return fpga_trig_reconcile_code; }
 
 void fpga_reconcile_trigger_after_arm(void)
 {
+    if (fpga_core_kind() == FPGA_CORE_BUS)   /* ops 08, 06: the capture core's (a bus core booted from the store) */
+        return;
     scope_state_t *ss = scope_state_get();
     uint8_t code = fpga_trigger_code_from_level(ss->trigger.level);
     SPI3_CS_ASSERT();

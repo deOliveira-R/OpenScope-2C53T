@@ -130,7 +130,7 @@ _ezw_pixel = .;
              .text.vPortExitCritical .text.vPortValidateInterruptPriority)
     */acq_cfg.o(.text .text*)
     */acq_tpos.o(.text .text*)
-    */fpga_boot.o(.text.fpga_core_kind)
+    */fpga_boot.o(.text.fpga_core_kind .text.fpga_frame_open)
     /* fpga_bus.o: what fpga_bus_service reaches, and the ring's reader side (per record while the stream or
      * `bus read` takes them; their callers are not roots of the check) */
     */fpga_bus.o(.text.fpga_bus_service .text.spi3_xfer .text.reg_write .text.op .text.cat_begin .text.cat_end

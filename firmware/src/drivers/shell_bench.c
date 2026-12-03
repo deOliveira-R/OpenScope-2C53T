@@ -1609,8 +1609,8 @@ void cmd_fpga_reload(const char *args)
         break;
     case FPGA_RELOAD_NOT_EMPTY:
         usb_debug_printf("fpga reload: err the FPGA did not power down (port answered %08lX, not 0120681B); "
-                         "nothing sent, the old design still runs. A design with input clamps on (stock) "
-                         "needs a power cycle of the unit.\r\n", (unsigned long)rep.idcode_before);
+                         "nothing sent, the old design still runs but is not used (unknown until a load identifies one). "
+                         "A design with input clamps on (stock) needs a power cycle of the unit.\r\n", (unsigned long)rep.idcode_before);
         break;
     case FPGA_RELOAD_SRC_FAIL:
         snprintf(s_fpga_loaded, sizeof s_fpga_loaded, "nothing (empty)");
@@ -1627,6 +1627,10 @@ void cmd_fpga_reload(const char *args)
         usb_debug_printf("fpga reload: err no memory to unpack the built-in core (%lu B of heap in one block); "
                          "nothing sent, the design in still runs\r\n", (unsigned long)sizeof(fpga_builtin_src_t));
         break;
+    case FPGA_RELOAD_BUSY:
+        usb_send_str("fpga reload: err SPI3 busy (another user holds it, or the acquisition task did not park); "
+                     "nothing touched, the design in still runs\r\n");
+        break;
     default:
         usb_send_str("fpga reload: err not supported by this build's upload variant\r\n");
         break;
@@ -1642,8 +1646,14 @@ void cmd_fpga_reload(const char *args)
  * so re-run only after another power cycle. */
 void cmd_fpga_configbb(void)
 {
+    /* the upload replaces the design under the acquisition task: it is parked for it (fpga_bitbang_config_sequence) */
+    if (!fpga_acq_pause()) {
+        usb_send_str("ERR: SPI3 busy (the acquisition task would not park); nothing sent\r\n");
+        return;
+    }
     usb_send_str("bit-bang SSPI config (05-less V0.4 framing) — firing...\r\n");
     (void)fpga_bitbang_upload_capture();
+    fpga_acq_resume();
     uint32_t sr = fpga_cfg_status();
     usb_debug_printf("post-upload STATUS(0x41): %02X %02X %02X %02X (raw=%08lX)\r\n",
                      fboot.cfg_status_reg[0], fboot.cfg_status_reg[1],

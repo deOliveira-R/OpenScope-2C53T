@@ -146,10 +146,11 @@ static void garbage(void)
     check(errors == GARBAGE_RUNS, "garbage: every run is refused", "garbage");
     printf("test_inflate: %u garbage runs, %u refused, %u unbounded\n", GARBAGE_RUNS, errors, unbounded);
 
-    /* A changed byte must show (an error or another CRC) unless the output does not depend on it: a stream can
-     * be changed and still decode to the same bytes (the D7 stream had one: byte 226 of 16620, XOR 3C, decoded to the
-     * same 74678 bytes; why was not looked into). What may never happen: other bytes out with no error and
-     * the right CRC. */
+    /* A changed byte must show (an error or another CRC) unless the output does not depend on it. That happens:
+     * a match's distance can change to another place in the window that holds the same bytes (a bitstream has
+     * long runs of equal bytes), and the stream then decodes to the same output. capcore_d7: 22 of the 255
+     * changes of byte 226 do so, and zlib's decoder gives the same output for them as this one. What may never
+     * happen: other bytes out with no error and the right CRC. */
     static uint8_t clean[FPGA_BITSTREAM_CORE_SIZE], got[FPGA_BITSTREAM_CORE_SIZE];
     uint32_t crc0, calls0;
     check(run_to(fpga_bitstream_core, sizeof z, FPGA_BITSTREAM_CORE_SIZE, 256u, &crc0, &calls0, clean) ==

@@ -92,6 +92,8 @@ typedef struct {
     core_status_t last;       /* the last valid reply (valid = false: none yet) */
     uint32_t polls;           /* replies read */
     uint32_t bad;             /* replies that were not a status block */
+    uint32_t bad_poll;        /* which reply the last such one was (1 = the first read) */
+    uint8_t  bad_reply[CORE_STATUS_REPLY_LEN];   /* ...and its bytes, for `fpga core` */
     uint32_t unlocked;        /* replies with the PLL not locked */
     uint32_t fixed[6];        /* registers rewritten: timebase, source, level, edge, trigger position, reg 0B */
     bool     check_on;        /* rewrite a register that differs from the firmware's copy twice running */

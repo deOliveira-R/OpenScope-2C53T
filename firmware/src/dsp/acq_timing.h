@@ -34,6 +34,17 @@
  * wait for the bus (bench 2026-11-14). */
 #define ACQ_WAIT_SLICE_MS               20u
 
+/* How long another user of SPI3 waits for the bus (fpga_acq_pause): for a
+ * task that holds it to give it back, then for the acquisition task to park
+ * at the top of its loop; one budget for both. CHOSEN: a pass ends within one
+ * wait slice plus a record pair, a roll point, a status read or one request
+ * of the bus core (the longest, a CAN probe: two trials of FPGA_BUS_PROBE_MS,
+ * 250 ms); a shell command does not wait much longer than a second. */
+#define ACQ_PAUSE_BUDGET_MS             1000u
+/* ...looked at this often. CHOSEN: the park point's own sleep (the task acks
+ * at least this often while parked). */
+#define ACQ_PAUSE_POLL_MS               10u
+
 /* The task's sleep while the FPGA holds no usable core (core_ident.h).
  * CHOSEN: a reload that brings the core back is noticed within this. */
 #define ACQ_NO_CORE_IDLE_MS             50u
