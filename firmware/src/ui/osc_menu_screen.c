@@ -337,7 +337,11 @@ static void oms_draw(scr_paint_t how, uint32_t frame)
 
 /* Hash of everything osc_menu_draw() renders: the page's cursor, every
  * bound value (whoever set it), the measurement selections, the note and
- * the theme. */
+ * the theme. Every slot of the binding table is hashed, so a row added to
+ * a pane is painted by its own key: the paint after a key is gated on this
+ * epoch (main.c layer_paint_update), and a value left out of it showed only
+ * once the cursor moved off its row (the Trigger pane's Acquire row, the
+ * fourth slot, when the loop stopped at three). */
 static uint32_t oms_epoch(void)
 {
     const osc_menu_state_t s = *osc_menu_state();
@@ -347,7 +351,7 @@ static uint32_t oms_epoch(void)
                             | ((uint32_t)s.meas_set << 3) | ((uint32_t)s.row << 8)
                             | ((uint32_t)s.item << 16) | ((uint32_t)s.opens << 24));
     for (unsigned r = 0; r < OSC_ROW_COUNT; r++)
-        for (unsigned i = 0; i < 3u; i++)
+        for (unsigned i = 0; i < OSC_BIND_SLOTS; i++)
             if (k_bind[r].prop[i] != B_NONE)
                 h = redraw_epoch_mix(h, (uint32_t)prop_get(&prop_table[k_bind[r].prop[i]]));
     for (const char *t = osc_menu_screen_note(); *t; t++)

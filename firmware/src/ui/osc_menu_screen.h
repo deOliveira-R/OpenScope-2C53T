@@ -16,7 +16,7 @@
  *   Persist   RADIO   view.persist                      item i = value i (off 500ms 1s 2s inf)
  *   Math      CHIPS   view.math                         Off = 0, else 1 + math_op_t in stock's 2x4 order
  *   CH1/CH2   VALUES  chN.enabled, chN.probe, chN.coupling    LEFT/RIGHT/OK = one step
- *   Trigger   VALUES  trig.mode, trig.edge, trig.source       LEFT/RIGHT/OK = one step
+ *   Trigger   VALUES  trig.mode, trig.edge, trig.source, tb.acq   LEFT/RIGHT/OK = one step
  *   Measure   CHIPS   chN.meas (shown)                  explicit: see below
  *
  * OSC_ACT_ENTER  = prop_get (the pane cursor starts on the value in force),
@@ -91,8 +91,11 @@ void    osc_menu_bind_text(osc_row_t row, uint8_t item, char *out, size_t n);
 const char *osc_menu_screen_note(void);
 /* A change of these property groups (bit = PG_x) while the page is on top
  * is one the page itself shows in full: an in-place paint is enough. false:
- * something else it does not draw changed too (the theme, the timebase in
- * the bars): the caller repaints everything. */
+ * something else it does not draw changed too (the theme; the timebase,
+ * whose top-bar slot is repainted under the page only by a full repaint or
+ * the 1 s status tick, so the tb group is out although the page shows
+ * tb.acq): the caller repaints everything. A key on the page is painted from
+ * the epoch, whatever the groups. */
 bool    osc_menu_screen_paints(uint16_t groups);
 
 /* ── the environment (input_handler.c; fakes in the host test) ─────── */

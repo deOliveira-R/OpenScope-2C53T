@@ -15,7 +15,7 @@
     "ch2.meas": "Freq,Peri,Duty+,Vp-p,Vrms",
     "tb.code": "10",
     "tb.roll": "off",
-    "tb.acq": "normal",
+    "tb.acq": "Normal",
     "trig.mode": "Auto",
     "trig.edge": "Rising",
     "trig.source": "CH1",

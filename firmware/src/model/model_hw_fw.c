@@ -289,6 +289,7 @@ static bool op_single_done(void)                      { return fpga_acq_single_d
 static void op_paused_latch(void)                     { CTX(); scope_ui_paused_latch(); }
 static void op_cursor_axes(struct scope_cursor_axes *ax) { CTX(); scope_ui_cursor_axes(ax); }
 static uint8_t op_trigger_code(void)                  { return fpga_acq_trig_code_get(); }
+static bool op_acq_core_peak(void)                    { return fpga_acq_core_peak(); }
 
 /* ═══ views and the shared pool (scope_apply.c) ══════════════════════ */
 
@@ -561,7 +562,7 @@ static const model_hw_ops_t k_fw_ops = {
     .roll = op_roll, .trigger_source = op_trigger_source, .trigger_level = op_trigger_level,
     .single_rearm = op_single_rearm, .single_done = op_single_done, .paused_latch = op_paused_latch,
     .cursor_axes = op_cursor_axes,
-    .trigger_code = op_trigger_code,
+    .trigger_code = op_trigger_code, .acq_core_peak = op_acq_core_peak,
     .view_select = op_view_select, .view_half_enter = op_view_half_enter, .persist_on = op_persist_on, .persist_off = op_persist_off,
     .persist_mode = op_persist_mode, .fft_settings = op_fft_settings,
     .mask_present = op_mask_present, .mask_get = op_mask_get, .mask_tol = op_mask_tol,

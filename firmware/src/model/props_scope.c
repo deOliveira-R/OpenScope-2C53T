@@ -301,14 +301,17 @@ prop_status_t tb_rollstep_set(const prop_desc_t *p, int32_t v, uint8_t origin, p
  * records. Nothing is applied here: the acquisition task asks the core for
  * peak records while the wish, the view and the users allow it, and only a
  * core with op 0B (CAP_PEAK) is asked; without one the Oscilloscope
- * Settings page shows the row dimmed (osc_menu_ui.c). */
-const char *const lbl_tb_acq[ACQ_MODE_COUNT] = { "normal", "peak" };
+ * Settings page shows the row dimmed (osc_menu_ui.c), and a wish for peak
+ * is kept and says so (the page's footer, the shell's answer). */
+const char *const lbl_tb_acq[ACQ_MODE_COUNT] = { "Normal", "Peak" };
 int32_t tb_acq_get(const prop_desc_t *p) { (void)p; return scope_state_get()->acq_mode; }
 void    tb_acq_store(const prop_desc_t *p, int32_t v) { (void)p; scope_state_get()->acq_mode = (uint8_t)v; }
 prop_status_t tb_acq_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
 {
-    (void)origin; (void)note;
+    (void)origin;
     tb_acq_store(p, v);
+    if (v == ACQ_MODE_PEAK && HW->acq_core_peak && !HW->acq_core_peak())
+        model_note(note, "Kept: core has no peak");
     return PS_OK;
 }
 

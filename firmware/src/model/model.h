@@ -507,6 +507,8 @@ typedef struct {
     void    (*cursor_axes)(struct scope_cursor_axes *ax); /* scope_ui_cursor_axes: the plot the
                                                         * cursor lines are put on now             */
     uint8_t (*trigger_code)(void);                     /* fpga_acq_trig_code_get (trig.code)    */
+    bool    (*acq_core_peak)(void);                    /* fpga_acq_core_peak: the loaded core has op
+                                                        * 0B (CAP_PEAK); NULL = it has           */
     /* views and the shared pool (scope_apply.c) */
     bool    (*view_select)(uint8_t view);              /* scope_view_select; false = not in build */
     void    (*view_half_enter)(uint8_t view);          /* scope_view_half_enter: a view.mode value

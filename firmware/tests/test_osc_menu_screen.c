@@ -22,6 +22,7 @@
 #include "key_model.h"
 #include "persistence.h"
 #include "math_channel.h"
+#include "acq_mode.h"
 
 /* ── osc_menu_ui.c's paint (display task in the firmware) ──────────── */
 static int g_draws, g_invalidates;
@@ -742,6 +743,7 @@ static void test_shell_set_and_idle(void)
         { "view.mode", 3 }, { "view.cursor", 2 }, { "view.persist", 2 }, { "view.math", 4 },
         { "ch1.meas", 0x0001 }, { "ch2.meas", 0x0800 },
         { "fft.window", 3 }, { "fft.avg", 2 }, { "fft.maxhold", 1 }, { "fft.meas", 0x000F },
+        { "tb.acq", 1 },
     };
     int ok = 1, inplace = 1;
     for (unsigned i = 0; i < sizeof SETS / sizeof SETS[0]; i++) {
@@ -757,8 +759,13 @@ static void test_shell_set_and_idle(void)
         if (!one) printf("    set %s: not painted exactly once in place\n", SETS[i].name);
         ok &= one;
         /* the executor's choice for this change: the page in place (no clear).
-         * ch1.enabled off moves the active channel too (ui): a full repaint. */
-        const bool want_inplace = strcmp(SETS[i].name, "ch1.enabled") != 0;
+         * ch1.enabled off moves the active channel too (ui): a full repaint.
+         * tb.acq: its group (tb) also holds the timebase, whose slot in the
+         * top bar is repainted under the page only by a full repaint or the
+         * 1 s status tick (main.c: status_bar_live_key leaves it out), so a
+         * tb change is a full repaint; the page's epoch paints tb.acq too. */
+        const bool want_inplace = strcmp(SETS[i].name, "ch1.enabled") != 0 &&
+                                  strcmp(SETS[i].name, "tb.acq") != 0;
         inplace &= osc_menu_screen_paints(touched) == want_inplace;
     }
     CHECK("each bound property set from the shell: one in-place paint, then none", ok);
@@ -788,6 +795,84 @@ static void test_shell_set_and_idle(void)
           (open_in(OSC_ROW_CH2), env_key(BTN_RIGHT), open_page(OSC_ROW_CH1, false, BTN_CH1),
            (void)env_key(BTN_OK), (void)env_key(BTN_RIGHT), g_gate_primed = false, frames(1) == 1) &&
           (env_key(BTN_RIGHT), frames(5) == 0));
+}
+
+/* ── every value row: a key on it is painted at once ──────────────────── */
+
+/* The owner's report: on the Trigger pane's Acquire row a key changed
+ * tb.acq but the row showed the new value only when the cursor moved off
+ * it. The paint after a key is gated on the page's epoch (main.c
+ * layer_paint_update), so a value the page shows but the epoch does not
+ * hash is never painted by its own key. Walk every value row of every pane
+ * the binding table names, press it through the real key path and count
+ * the frames: one paint, showing the new text, then none. The table's other
+ * slots (a RADIO pane's, Math's, Measure's three sets) are each set from the
+ * shell in test_shell_set_and_idle and painted once there. */
+static void test_every_value_row_painted(void)
+{
+    printf("every value row of every pane: a key on it is painted at once\n");
+    int ok = 1, rows = 0;
+    for (int r = 0; r < OSC_ROW_COUNT; r++) {
+        const osc_row_t row = (osc_row_t)r;
+        const osc_pane_layout_t *l = osc_menu_layout(row);
+        for (uint8_t i = 0; i < l->n_items; i++) {
+            if (!osc_menu_item_is_value(row, i) || !osc_menu_bind_prop(row, i)) continue;
+            rows++;
+            open_in(row);
+            for (int guard = 0; guard < l->n_items && S()->item != i; guard++) (void)env_key(BTN_DOWN);
+            g_gate_primed = false;
+            (void)frames(1);
+            char was[16], now[16];
+            osc_menu_bind_text(row, i, was, sizeof was);
+            /* a VALUES row steps with RIGHT, a Display half with OK */
+            const scr_res_t res = env_key(l->kind == OSC_PANE_VALUES ? BTN_RIGHT : BTN_OK);
+            osc_menu_bind_text(row, i, now, sizeof now);
+            const int painted = frames(1), after = frames(20);
+            const int one = S()->item == i && res == SCR_DRAW && strcmp(was, now) != 0 &&
+                            painted == 1 && after == 0;
+            if (!one)
+                printf("    %s (pane %d row %u): %s -> %s, paints %d then %d\n",
+                       osc_menu_bind_prop(row, i)->name, r, i, was, now, painted, after);
+            ok &= one;
+        }
+    }
+    CHECK("each value row the table binds (CH1, CH2, Trigger with Acquire, Spectrum, Display's halves): "
+          "its key changes the text and is one paint, then none", ok && rows == 2 * OSC_CH_COUNT + OSC_TRIG_COUNT +
+          OSC_SPEC_COUNT + VIEW_HALF_COUNT);
+}
+
+/* The Acquire row without a core that takes peak records (a stored D8 or
+ * older, no op 0B): drawn dimmed (osc_menu_ui.c), still on the cursor's
+ * path, and a press keeps the wish, painted at once, and says why it does
+ * not act. */
+static bool t_core_peak;
+static bool f_core_peak(void) { return t_core_peak; }
+
+static void test_acquire_without_peak(void)
+{
+    printf("Trigger pane, Acquire row: a core with and without peak records\n");
+    int ok = 1;
+    for (int has = 0; has < 2; has++) {
+        open_in(OSC_ROW_TRIGGER);
+        t_core_peak = has != 0;
+        t_ops.acq_core_peak = f_core_peak;
+        down(OSC_TRIG_ACQ);
+        g_gate_primed = false;
+        (void)frames(1);
+        const scr_res_t r = env_key(BTN_RIGHT);
+        char t[16];
+        osc_menu_bind_text(OSC_ROW_TRIGGER, OSC_TRIG_ACQ, t, sizeof t);
+        const int painted = frames(1), after = frames(20);
+        ok &= S()->item == OSC_TRIG_ACQ && r == SCR_DRAW && G(P(TB_ACQ)) == ACQ_MODE_PEAK &&
+              strcmp(t, "Peak") == 0 && painted == 1 && after == 0 &&
+              strcmp(note(), has ? "" : "Kept: core has no peak") == 0;
+        const scr_res_t back = env_key(BTN_RIGHT);       /* back to normal: nothing to say */
+        ok &= back == SCR_DRAW && G(P(TB_ACQ)) == ACQ_MODE_NORMAL && note()[0] == '\0' && frames(1) == 1;
+        if (!ok) printf("    core %s peak: tb.acq %ld note [%s]\n", has ? "with" : "without",
+                        (long)G(P(TB_ACQ)), note());
+    }
+    CHECK("the row is reached by DOWN, RIGHT sets peak and is painted at once; without peak in the core "
+          "the wish is kept and the footer says so, with it nothing is said", ok);
 }
 
 /* ── the router: who is asked, in which order ──────────────────────── */
@@ -943,6 +1028,8 @@ int main(void)
     test_measure();
     test_measure_by_view();
     test_shell_set_and_idle();
+    test_every_value_row_painted();
+    test_acquire_without_peak();
     test_router_order();
     test_open_close();
     test_draw_describe();
