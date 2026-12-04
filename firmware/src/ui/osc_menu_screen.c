@@ -122,10 +122,18 @@ void osc_menu_bind_text(osc_row_t row, uint8_t item, char *out, size_t n)
     else                    prop_format(p, v, out, n);
 }
 
+bool osc_menu_item_acts(osc_row_t row, uint8_t item)
+{
+    return !(row == OSC_ROW_TRIGGER && item == OSC_TRIG_ACQ) || model_acq_acts();
+}
+
 bool osc_menu_screen_paints(uint16_t groups)
 {
-    const uint16_t bound = (uint16_t)((1u << PG_CH1) | (1u << PG_CH2) | (1u << PG_TRIG) | (1u << PG_VIEW) |
-                                      (1u << PG_FFT));
+    uint16_t bound = 0u;        /* the groups of the values the page shows: its binding table's */
+    for (unsigned r = 0; r < OSC_ROW_COUNT; r++)
+        for (unsigned i = 0; i < OSC_BIND_SLOTS; i++)
+            if (k_bind[r].prop[i] != B_NONE)
+                bound |= (uint16_t)(1u << prop_table[k_bind[r].prop[i]].group);
     return groups != 0u && (groups & (uint16_t)~bound) == 0u;
 }
 
@@ -336,8 +344,8 @@ static void oms_draw(scr_paint_t how, uint32_t frame)
 }
 
 /* Hash of everything osc_menu_draw() renders: the page's cursor, every
- * bound value (whoever set it), the measurement selections, the note and
- * the theme. Every slot of the binding table is hashed, so a row added to
+ * bound value (whoever set it) and whether its row can act (drawn dimmed
+ * when not), the measurement selections, the note and the theme. Every slot of the binding table is hashed, so a row added to
  * a pane is painted by its own key: the paint after a key is gated on this
  * epoch (main.c layer_paint_update), and a value left out of it showed only
  * once the cursor moved off its row (the Trigger pane's Acquire row, the
@@ -350,10 +358,13 @@ static uint32_t oms_epoch(void)
     h = redraw_epoch_mix(h, (uint32_t)s.open | ((uint32_t)s.in_pane << 1) | ((uint32_t)s.locked << 2)
                             | ((uint32_t)s.meas_set << 3) | ((uint32_t)s.row << 8)
                             | ((uint32_t)s.item << 16) | ((uint32_t)s.opens << 24));
-    for (unsigned r = 0; r < OSC_ROW_COUNT; r++)
+    for (unsigned r = 0; r < OSC_ROW_COUNT; r++) {
         for (unsigned i = 0; i < OSC_BIND_SLOTS; i++)
             if (k_bind[r].prop[i] != B_NONE)
                 h = redraw_epoch_mix(h, (uint32_t)prop_get(&prop_table[k_bind[r].prop[i]]));
+        for (uint8_t i = 0; i < osc_menu_layout((osc_row_t)r)->n_items; i++)
+            h = redraw_epoch_mix(h, (uint32_t)osc_menu_item_acts((osc_row_t)r, i));
+    }
     for (const char *t = osc_menu_screen_note(); *t; t++)
         h = redraw_epoch_mix(h, (uint32_t)(unsigned char)*t);
     return h;

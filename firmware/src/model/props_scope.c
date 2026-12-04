@@ -306,11 +306,12 @@ prop_status_t tb_rollstep_set(const prop_desc_t *p, int32_t v, uint8_t origin, p
 const char *const lbl_tb_acq[ACQ_MODE_COUNT] = { "Normal", "Peak" };
 int32_t tb_acq_get(const prop_desc_t *p) { (void)p; return scope_state_get()->acq_mode; }
 void    tb_acq_store(const prop_desc_t *p, int32_t v) { (void)p; scope_state_get()->acq_mode = (uint8_t)v; }
+bool model_acq_acts(void) { return HW->acq_core_peak == NULL || HW->acq_core_peak(); }
 prop_status_t tb_acq_set(const prop_desc_t *p, int32_t v, uint8_t origin, prop_note_t *note)
 {
     (void)origin;
     tb_acq_store(p, v);
-    if (v == ACQ_MODE_PEAK && HW->acq_core_peak && !HW->acq_core_peak())
+    if (v == ACQ_MODE_PEAK && !model_acq_acts())
         model_note(note, "Kept: core has no peak");
     return PS_OK;
 }

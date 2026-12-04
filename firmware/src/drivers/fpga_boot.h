@@ -75,6 +75,7 @@ typedef struct {
 } fpga_reload_report_t;
 #define FPGA_RELOAD_OFF_MS  1000u   /* PC6 low; measured on unit #2 to empty the FPGA */
 #define FPGA_RELOAD_ON_MS    200u   /* supply back before the first configuration command */
+#define FPGA_ARM_WRITE_GAP_MS 2u    /* between two control frames after a load (the gap the arm writes always had) */
 fpga_reload_status_t fpga_reload(fpga_payload_fn fn, void *ctx, uint32_t len,
                                  fpga_reload_report_t *rep);
 /* fpga_reload of the built-in core of that family (an fcore_family_t), its source opened before the FPGA's supply

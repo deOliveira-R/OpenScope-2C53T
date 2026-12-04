@@ -250,42 +250,26 @@ bb_restore_pins:
         return 0;                        /* no design known (fpga_core_forget above) */
     }
 
-    /* Arm writes: after a 600 ms wait (stock's gap after its upload), five
-     * register writes to the core (timebase, reg 0x02, trigger source CH1,
-     * edge, trigger level 0xAD), then a read of the live status (0x03).
-     * Over hardware SPI3 at /256; on a configured part these pins are the
-     * design's own control port. The timebase is put back right after; the
-     * trigger level and source are put back by main() at boot and by
-     * fpga_reload() at runtime. */
+    /* After a 600 ms wait (stock's gap after its upload) the design is asked
+     * what it is and then started, over hardware SPI3 at /256; on a
+     * configured part these pins are the design's own control port.
+     *
+     * Our own design (this upload was ours and ended with DONE) says which
+     * core it is first (op E2; the E-range is never sent to a design that is
+     * not ours; a core older than D5 answers zeros). Only then the arm
+     * writes, which are the capture core's registers: timebase, reg 0x02,
+     * trigger source CH1, edge, trigger level 0xAD, and a read of the live
+     * status (0x03). A bus core gets none of them: its driver sets it up
+     * (fpga_bus.c). A design that stayed (unknown) gets them as it always
+     * did. The timebase is put back right after; the trigger level and
+     * source are put back by main() at boot and by fpga_reload() at runtime. */
     fpga_scope_delay_ms(600);
     bb_boot_stage(sched_running, "fpga start wait");
     spi3_set_br(7);                      /* /256 */
     {
-        static const uint8_t arm_cfg[][2] = {
-            { FPGA_CORE_OP_TIMEBASE, 0x08 }, { FPGA_CORE_OP_LEGACY02, 0x03 }, { FPGA_CORE_OP_SOURCE, 0x00 },
-            { FPGA_CORE_OP_EDGE, FPGA_CORE_EDGE_EITHER }, { FPGA_CORE_OP_LEVEL, 0xAD },
-        };
-        for (unsigned i = 0; i < 5; i++) {
-            SPI3_CS_ASSERT();
-            spi3_xfer(arm_cfg[i][0]);
-            spi3_xfer(arm_cfg[i][1]);
-            SPI3_CS_DEASSERT();
-            fpga_scope_delay_ms(2);
-        }
-        SPI3_CS_ASSERT();
-        spi3_xfer(FPGA_CORE_OP_LIVE);
-        for (unsigned i = 0; i < 4; i++)
-            fboot.scope_status[i] = spi3_xfer(0xFF);
-        SPI3_CS_DEASSERT();
-        /* The burst wrote 07 00 (edge: either direction). The edge register
-         * may be used from here on only on our own core: this upload must
-         * have been ours and must have ended with DONE (a design that stayed
-         * is unknown). */
-        acq_edge_reg = 0x00;
+        uint8_t r[FPGA_IDENT_READ_LEN];
         acq_design_ours = trig_edge_reg_loaded_by_us(bb_outcome == BB_SENT,
                                                     ((fpga_cfg_status() >> GOWIN_STATUS_DONE_BIT) & 1u) != 0u);
-        /* Ask our core which build it is (op E2; the E-range is never sent to
-         * a design that is not ours). A core older than D5 answers zeros. */
         for (unsigned i = 0; i < FPGA_IDENT_READ_LEN; i++) fboot.core_ident[i] = 0u;
         if (acq_design_ours) {
             SPI3_CS_ASSERT();
@@ -297,16 +281,39 @@ bb_restore_pins:
                 for (unsigned i = CORE_IDENT_REPLY_LEN; i < FPGA_IDENT_READ_LEN; i++)
                     fboot.core_ident[i] = spi3_xfer(0xFF);
             SPI3_CS_DEASSERT();
+            fpga_scope_delay_ms(FPGA_ARM_WRITE_GAP_MS);
         }
-        {   /* only our core, identified and complete, is acquired from; our bus core is the bus driver's */
-            uint8_t r[FPGA_IDENT_READ_LEN];
-            for (unsigned i = 0; i < FPGA_IDENT_READ_LEN; i++) r[i] = fboot.core_ident[i];
-            const bool capture = core_ident_usable(acq_design_ours, r);
-            acq_core_ok_set(capture);
-            core_kind = capture ? FPGA_CORE_CAPTURE
-                      : (acq_design_ours && bus_ident_parse(r).valid) ? FPGA_CORE_BUS : FPGA_CORE_NONE;
-            fboot.core_loads++;
+        for (unsigned i = 0; i < FPGA_IDENT_READ_LEN; i++) r[i] = fboot.core_ident[i];
+        /* only our core, identified and complete, is acquired from; our bus core is the bus driver's */
+        const bool capture = core_ident_usable(acq_design_ours, r);
+        const bool bus = !capture && acq_design_ours && bus_ident_parse(r).valid;
+
+        for (unsigned i = 0; i < 4; i++) fboot.scope_status[i] = 0u;
+        if (!bus) {
+            static const uint8_t arm_cfg[][2] = {
+                { FPGA_CORE_OP_TIMEBASE, 0x08 }, { FPGA_CORE_OP_LEGACY02, 0x03 }, { FPGA_CORE_OP_SOURCE, 0x00 },
+                { FPGA_CORE_OP_EDGE, FPGA_CORE_EDGE_EITHER }, { FPGA_CORE_OP_LEVEL, 0xAD },
+            };
+            for (unsigned i = 0; i < sizeof arm_cfg / sizeof arm_cfg[0]; i++) {
+                SPI3_CS_ASSERT();
+                spi3_xfer(arm_cfg[i][0]);
+                spi3_xfer(arm_cfg[i][1]);
+                SPI3_CS_DEASSERT();
+                fpga_scope_delay_ms(FPGA_ARM_WRITE_GAP_MS);
+            }
+            SPI3_CS_ASSERT();
+            spi3_xfer(FPGA_CORE_OP_LIVE);
+            for (unsigned i = 0; i < 4; i++)
+                fboot.scope_status[i] = spi3_xfer(0xFF);
+            SPI3_CS_DEASSERT();
         }
+        /* The capture core's edge register holds 00 (either direction) after
+         * the arm writes, and a bus core has none. It may be used from here
+         * on only on our own core (acq_design_ours). */
+        acq_edge_reg = 0x00;
+        acq_core_ok_set(capture);
+        core_kind = capture ? FPGA_CORE_CAPTURE : bus ? FPGA_CORE_BUS : FPGA_CORE_NONE;
+        fboot.core_loads++;
     }
     fpga_reconcile_timebase_after_arm();
     spi3_set_br(0);                      /* restore /2 for normal acquisition */

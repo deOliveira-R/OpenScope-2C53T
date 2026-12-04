@@ -613,6 +613,9 @@ const char *prop_last_deferred(void);
  * Stops at the first refusal (a park that failed once would fail again and
  * cost 1 s each): false, the rest not sent; the state stays. */
 bool        model_scope_reapply(void (*between)(void));
+/* tb.acq can act: the loaded FPGA design has peak records (the hardware port's acq_core_peak). Without one the
+ * wish is kept, the Oscilloscope Settings page draws its row dimmed and a set for peak says so. */
+bool model_acq_acts(void);
 /* Bus entry: the bus.* values into the bus core just loaded (the op
  * the match first, bus_match, then bus_apply, then bus_capture). Executor only. */
 bool        model_bus_apply(void);

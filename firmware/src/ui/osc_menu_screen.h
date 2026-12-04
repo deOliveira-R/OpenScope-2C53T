@@ -90,13 +90,20 @@ void    osc_menu_bind_text(osc_row_t row, uint8_t item, char *out, size_t n);
 /* The footer note of this visit, "" when there is none. */
 const char *osc_menu_screen_note(void);
 /* A change of these property groups (bit = PG_x) while the page is on top
- * is one the page itself shows in full: an in-place paint is enough. false:
- * something else it does not draw changed too (the theme; the timebase,
- * whose top-bar slot is repainted under the page only by a full repaint or
- * the 1 s status tick, so the tb group is out although the page shows
- * tb.acq): the caller repaints everything. A key on the page is painted from
- * the epoch, whatever the groups. */
+ * is one the page itself shows in full: an in-place paint is enough. The
+ * groups are those of the values the page shows (its binding table); the
+ * top bar's own slots (the timebase) follow under the page by the scope's
+ * tick (main.c scope_view_tick). false: something the page does not draw
+ * changed too (the theme, the active channel): the caller repaints
+ * everything. A key on the page is painted from the epoch, whatever the
+ * groups. */
 bool    osc_menu_screen_paints(uint16_t groups);
+
+/* The row's setting can act now. false: it is drawn dimmed, its value is
+ * kept and can still be changed (the acquisition mode without a core that
+ * has peak records, model_acq_acts). Part of the page's epoch: a design
+ * loaded while the page is up repaints the row. */
+bool    osc_menu_item_acts(osc_row_t row, uint8_t item);
 
 /* ── the environment (input_handler.c; fakes in the host test) ─────── */
 

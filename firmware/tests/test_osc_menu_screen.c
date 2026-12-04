@@ -759,20 +759,16 @@ static void test_shell_set_and_idle(void)
         if (!one) printf("    set %s: not painted exactly once in place\n", SETS[i].name);
         ok &= one;
         /* the executor's choice for this change: the page in place (no clear).
-         * ch1.enabled off moves the active channel too (ui): a full repaint.
-         * tb.acq: its group (tb) also holds the timebase, whose slot in the
-         * top bar is repainted under the page only by a full repaint or the
-         * 1 s status tick (main.c: status_bar_live_key leaves it out), so a
-         * tb change is a full repaint; the page's epoch paints tb.acq too. */
-        const bool want_inplace = strcmp(SETS[i].name, "ch1.enabled") != 0 &&
-                                  strcmp(SETS[i].name, "tb.acq") != 0;
+         * ch1.enabled off moves the active channel too (ui): a full repaint. */
+        const bool want_inplace = strcmp(SETS[i].name, "ch1.enabled") != 0;
         inplace &= osc_menu_screen_paints(touched) == want_inplace;
     }
     CHECK("each bound property set from the shell: one in-place paint, then none", ok);
     CHECK("... and the executor may post it as the page's own paint (a set that also moves ui.ach: not)",
           inplace);
-    CHECK("a change of something the page does not draw is a full repaint: sys, tb, ui, gen, none",
-          !osc_menu_screen_paints(1u << PG_SYS) && !osc_menu_screen_paints(1u << PG_TB) &&
+    CHECK("a change of something the page does not draw is a full repaint: sys, ui, gen, none; tb is the "
+          "page's since it shows tb.acq",
+          !osc_menu_screen_paints(1u << PG_SYS) && osc_menu_screen_paints(1u << PG_TB) &&
           !osc_menu_screen_paints((1u << PG_CH1) | (1u << PG_UI)) && !osc_menu_screen_paints(1u << PG_GEN) &&
           !osc_menu_screen_paints(0) && osc_menu_screen_paints((1u << PG_CH1) | (1u << PG_VIEW)));
 
@@ -873,6 +869,22 @@ static void test_acquire_without_peak(void)
     }
     CHECK("the row is reached by DOWN, RIGHT sets peak and is painted at once; without peak in the core "
           "the wish is kept and the footer says so, with it nothing is said", ok);
+
+    /* a design loaded while the page is up: the row's dimming is part of what the page shows */
+    open_in(OSC_ROW_TRIGGER);
+    t_ops.acq_core_peak = f_core_peak;
+    t_core_peak = false;
+    g_gate_primed = false;
+    (void)frames(1);
+    const int idle = frames(20);
+    t_core_peak = true;
+    const int lit = frames(1), then = frames(20);
+    t_core_peak = false;
+    const int dimmed = frames(1);
+    CHECK("the core gains or loses peak records under the open page: one paint each time, none between",
+          idle == 0 && lit == 1 && then == 0 && dimmed == 1 &&
+          !osc_menu_item_acts(OSC_ROW_TRIGGER, OSC_TRIG_ACQ) && osc_menu_item_acts(OSC_ROW_TRIGGER, OSC_TRIG_MODE));
+    t_core_peak = true;
 }
 
 /* ── the router: who is asked, in which order ──────────────────────── */

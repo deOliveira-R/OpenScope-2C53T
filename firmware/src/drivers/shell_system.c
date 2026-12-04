@@ -105,7 +105,7 @@ void cmd_status(void)
         (GPIOB->idt & (1 << 6)) ? 1 : 0
     );
     status_print_upload();
-    usb_debug_printf("Core status (op 03) after the load: %02X %02X %02X %02X\r\n",
+    usb_debug_printf("Core status (op 03) after the load (not asked of a bus core): %02X %02X %02X %02X\r\n",
                      fboot.scope_status[0], fboot.scope_status[1],
                      fboot.scope_status[2], fboot.scope_status[3]);
 
