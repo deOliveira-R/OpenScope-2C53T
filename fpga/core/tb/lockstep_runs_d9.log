@@ -17,3 +17,16 @@ netlist, Yosys cell models, +force: lockstep seed 4: 300 frames, 142 record read
 netlist, Yosys cell models, +force: netlist against source: 0 mismatches
 netlist, Yosys cell models, +force: (+force: 87 op 09 frames, 50 forced records read; core D4 not compared)
 netlist, Yosys cell models, +force: LOCKSTEP PASS
+# Peak run (+peak, tb/lockstep.sv), run as: NETLIST=1 ARGS=+peak SEEDS="1 2" FRAMES=120 sh build.sh lockstep (55 min for both seeds). The netlist against the source with peak-detect traffic; D4 not compared. Each episode: edge rising or falling (hysteresis 0..3), a level the triangle (next_sample mode 0) crosses, timebase 06..08 (divider 5, 10, 25), the first P, then 0B = ACQ_PEAK (so that capture starts from the switch itself), then one capture per P class (small from TPOS_MIN, middle about TPOS_MAX_PEAK/2, large up to TPOS_MAX_PEAK, above TPOS_MAX_PEAK: clamped by the peak record), each read in full (04, 05) with E0 to byte 18; then three times in four 0B = 0 and a normal capture, else peak stays on through the random traffic. Op 03 to byte 8 and E0 to byte 18 in the random traffic too.
+# The netlist recipe of the runs above is now scripted (build.sh lockstep, NETLIST=1 -> build/ls_syn.v). Before the +peak bench went in, a netlist synthesised the same way by hand (byte-identical to build/ls_syn.v but for Yosys's header line) gave seed 1 and +force seed 4 exactly as above, and again with the bench extended (compiled outside build.sh); source seeds 1, 2, 3, 5 (sh build.sh lockstep) are as above too.
+# Mutation check (scratch copy only): with A's max word XOR 01 in peak.sv in the netlist, seed 3, 16 frames, +peak gives 10240 netlist mismatches (MISO) and LOCKSTEP FAIL.
+netlist, Yosys cell models, +peak: lockstep seed 1: 120 frames, 91 record reads, 57 held pairs, 8755142 comparisons, 0 mismatches
+netlist, Yosys cell models, +peak: netlist against source: 0 mismatches
+netlist, Yosys cell models, +peak: (+peak: 11 episodes; peak records held by a trigger and read: P small 11, middle 11, large 11, above TPOS_MAX_PEAK 11; rising 12, falling 32; core D4 not compared)
+netlist, Yosys cell models, +peak: (+peak: 0B = 0 after 9 episodes, normal records held by a trigger and read after it: 9)
+netlist, Yosys cell models, +peak: LOCKSTEP PASS
+netlist, Yosys cell models, +peak: lockstep seed 2: 120 frames, 96 record reads, 67 held pairs, 9211267 comparisons, 0 mismatches
+netlist, Yosys cell models, +peak: netlist against source: 0 mismatches
+netlist, Yosys cell models, +peak: (+peak: 13 episodes; peak records held by a trigger and read: P small 13, middle 13, large 13, above TPOS_MAX_PEAK 13; rising 28, falling 24; core D4 not compared)
+netlist, Yosys cell models, +peak: (+peak: 0B = 0 after 11 episodes, normal records held by a trigger and read after it: 11)
+netlist, Yosys cell models, +peak: LOCKSTEP PASS

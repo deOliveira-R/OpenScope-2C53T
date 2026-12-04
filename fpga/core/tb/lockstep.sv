@@ -2,6 +2,8 @@
 // Lockstep: core D4 (the one-file Verilog, module renamed top_d4) and the restructured core on the same pins,
 // under random traffic. Every output must be equal at every instant.
 //   +seed=N   random seed          +frames=N   number of frames
+//   +force    op 09 in the traffic   +peak     peak-detect episodes (op 0B, op 0A); see "+peak" below
+//   (with +force or +peak core D4, which knows neither, is not compared: the netlist against the source is checked)
 module lockstep;
   reg clk25 = 0; always #20 clk25 = ~clk25;
   reg sclk = 1, cs = 1, mosi = 1;
@@ -29,6 +31,8 @@ module lockstep;
   integer errs = 0; longint unsigned checks = 0; reg aligned = 0;
   integer fmode = 0, nforce = 0, nforced = 0;
   initial if ($test$plusargs("force")) fmode = 1;
+  integer pmode = 0;
+  initial if ($test$plusargs("peak")) pmode = 1;
   wire [3:0] vo = {miso_o, cka_o, ckb_o, rdy_o}, vn = {miso_n, cka_n, ckb_n, rdy_n};
   integer errs_s = 0; reg lockd = 0;
   always @(vn or vs) begin
@@ -45,7 +49,7 @@ module lockstep;
   always @(vo or vn) begin
     #0.002;
     checks = checks + 1;
-    if (aligned && !fmode && (vo & cmp_mask) !== (vn & cmp_mask)) begin
+    if (aligned && !fmode && !pmode && (vo & cmp_mask) !== (vn & cmp_mask)) begin
       errs = errs + 1;
       if (errs <= 10) $display("MISMATCH at %0t ps: old {miso,ckA,ckB,rdy} = %b, new = %b", $time, vo, vn);
     end
@@ -72,6 +76,7 @@ module lockstep;
   integer nfr, f, t, j, len, per, kind, abort_at, nrec = 0, nheldpairs = 0, r;
   reg [7:0] op, val, o, rx, hb1; real jit;
   reg [7:0] rxn, hb1n;                         // the same bytes from the new core (hb1 is core D4's)
+  reg [7:0] fval2 = 8'hFF;                     // byte 2 of a frame (op 0A's low byte); FF in every other frame
   task automatic frame(input [7:0] fop, input [7:0] fval, input integer flen, input integer half, input integer cut);
     // flen = bytes after the opcode; half = SCLK half period in 0.5 ns steps; cut >= 0: CS rises after that many bits
     integer nb; real h;
@@ -80,7 +85,7 @@ module lockstep;
       cs = 0; #(4 + ($urandom(seed) % 4000) * 0.01);                       // CS at any phase of the core clock
       begin : bits
         for (t = 0; t < flen + 1; t = t + 1) begin
-          o = (t == 0) ? fop : (t == 1 ? fval : 8'hFF);
+          o = (t == 0) ? fop : (t == 1 ? fval : (t == 2 ? fval2 : 8'hFF));
           for (j = 7; j >= 0; j = j - 1) begin
             if (nb == cut) disable bits;
             sclk = 0; mosi = o[j]; #(h);
@@ -93,6 +98,89 @@ module lockstep;
       end
       sclk = 1; #(2 + ($urandom(seed) % 30)); cs = 1; live_tail = 1'b0;
       #(20 + ($urandom(seed) % 400));
+    end
+  endtask
+
+  // ---- +peak: peak-detect acquisition (op 0B, new since D9) with the trigger position (op 0A). Core D4 knows neither,
+  // so it is not compared in such a run; the netlist against the source is what is checked. An episode sets a trigger
+  // the waveform certainly crosses, a timebase with room for peak, ACQ_PEAK, then one capture per class of P: small,
+  // middle, large, and above TPOS_MAX_PEAK (the register keeps it, a peak record clamps it). Each capture is read in
+  // full (04 then 05, a pair) with the status block (E0 to DBG_I_ACQ). Then, three times in four, 0B = 0 and one more
+  // capture, a normal record; otherwise peak stays on through the random traffic, whose timebase writes take it to
+  // dividers where it is ignored (core_pkg PEAK_MIN_DIV, TB_50MS).
+  localparam int PEAK_EVERY = 8;                    // one frame in PEAK_EVERY opens an episode
+  localparam logic [7:0] PEAK_TB_FIRST = 8'h06;     // the first timebase code with a divider of 5 (core_pkg tb_divider)
+  localparam int PEAK_TB_CODES = 3;                 // codes 06..08, dividers 5, 10, 25: slower ones cost only time
+  localparam int PEAK_WAVE = 0;                     // next_sample mode 0: A a triangle 30..D0, B the same plus 40 (58..F8),
+  localparam logic [7:0] PEAK_LVL_LO = 8'h60;       // so both cross every level PEAK_LVL_LO .. PEAK_LVL_LO + PEAK_LVL_SPAN - 1
+  localparam int PEAK_LVL_SPAN = 64;                //   in both directions (the levels the random traffic favours too)
+  localparam int PEAK_HYS_SPAN = 4;                 // hysteresis 0..3 codes: far below the triangle's swing
+  localparam logic [7:0] ACQ_NORMAL = 8'h00;        // reg 0B with ACQ_PEAK clear: normal records (core_pkg ACQ_*)
+  localparam int PEAK_BACK_ODDS = 4;                // 0B = 0 after an episode unless a 1-in-PEAK_BACK_ODDS draw says no
+  localparam int TPOS_SPREAD = 8;                   // P is drawn among this many values at its class's anchor
+  localparam int TPOS_CLASSES = 4;                  // small, middle, large, above TPOS_MAX_PEAK
+  localparam real CLK_NS = 1.0e9 / core_pkg::CLK_HZ;   // core clock period: 8 ns
+  localparam int HELD_LIMIT_RECORDS = 2;            // wait for a held record at most this many normal-record times
+  localparam real SETTLE_NS = 200.0;                // a register write or a pair's end reaches the core clock (a few cycles)
+  localparam real HELD_POLL_NS = 1000.0;            // poll step while waiting for the hold
+  localparam int HELD_JITTER_NS = 2000;             // then read up to this much later, at any phase
+  localparam int REC_FULL = core_pkg::REC_FIRST_SAMPLE - 1 + core_pkg::DEPTH;   // ops 04/05: seam (2) + every sample
+  integer pk_ep = 0, pk_rise = 0, pk_fall = 0, pk_back = 0, pk_norm = 0, pk_div, k;
+  integer pk_held [0:TPOS_CLASSES-1];
+  initial for (k = 0; k < TPOS_CLASSES; k = k + 1) pk_held[k] = 0;
+  reg [7:0] pk_edge; reg [15:0] pk_p; real pk_waited, pk_lim;
+  task automatic tpos_frame(input [15:0] p, input integer half);   // 0A hh ll
+    begin fval2 = p[7:0]; frame(core_pkg::OP_TPOS, p[15:8], 2, half, -1); fval2 = 8'hFF; end
+  endtask
+  // The stimulus is timed from the source core's own state (the same pins drive both copies): until it holds a record.
+  task automatic await_held(input integer div);
+    begin
+      #(SETTLE_NS); pk_waited = 0; pk_lim = HELD_LIMIT_RECORDS * core_pkg::DEPTH * div * CLK_NS;
+      while (new_c.held !== 1'b1 && pk_waited < pk_lim) begin #(HELD_POLL_NS); pk_waited = pk_waited + HELD_POLL_NS; end
+      #(($urandom(seed) % HELD_JITTER_NS) * 1.0);
+    end
+  endtask
+  // byte 1 of the last record frame (the new core's): a held record's seam, and of which kind
+  function automatic logic seam_valid(input [7:0] b1); seam_valid = (b1 & core_pkg::SEAM_B1_MASK) == core_pkg::SEAM_VALID; endfunction
+  function automatic logic seam_peak(input [7:0] b1); seam_peak = seam_valid(b1) && (b1 & core_pkg::SEAM_PEAK) != 0 && (b1 & core_pkg::SEAM_FORCED) == 0; endfunction
+  function automatic logic seam_normal(input [7:0] b1); seam_normal = seam_valid(b1) && (b1 & (core_pkg::SEAM_PEAK | core_pkg::SEAM_FORCED)) == 0; endfunction
+  task automatic read_pair(input integer half);
+    begin
+      frame(core_pkg::OP_REC_A, 8'hFF, REC_FULL, half, -1);
+      frame(core_pkg::OP_REC_B, 8'hFF, REC_FULL, half, -1); nrec = nrec + 1; if (seam_valid(hb1n)) nheldpairs = nheldpairs + 1;
+    end
+  endtask
+  task automatic peak_episode(input integer half);
+    integer c;
+    begin
+      pk_ep = pk_ep + 1; mode = PEAK_WAVE;
+      pk_edge = (($urandom(seed) % 2) == 0) ? core_pkg::EDGE_RISING : core_pkg::EDGE_FALLING;
+      frame(core_pkg::OP_EDGE, pk_edge | 8'(($urandom(seed) % PEAK_HYS_SPAN) << core_pkg::EDGE_HYS_SHIFT), 1, half, -1);
+      frame(core_pkg::OP_LEVEL, PEAK_LVL_LO + ($urandom(seed) % PEAK_LVL_SPAN), 1, half, -1);
+      val = PEAK_TB_FIRST + ($urandom(seed) % PEAK_TB_CODES); pk_div = core_pkg::tb_divider(val);
+      frame(core_pkg::OP_TIMEBASE, val, 1, half, -1);
+      // the first capture's P goes before 0B = 1, so that capture starts from the switch to peak itself
+      for (c = 0; c < TPOS_CLASSES; c = c + 1) begin
+        case (c)
+          0: pk_p = core_pkg::TPOS_MIN + ($urandom(seed) % TPOS_SPREAD);
+          1: pk_p = core_pkg::TPOS_MAX_PEAK / 2 - TPOS_SPREAD / 2 + ($urandom(seed) % TPOS_SPREAD);
+          2: pk_p = core_pkg::TPOS_MAX_PEAK - ($urandom(seed) % TPOS_SPREAD);
+          default: pk_p = core_pkg::TPOS_MAX_PEAK + 1 + ($urandom(seed) % (core_pkg::TPOS_MAX - core_pkg::TPOS_MAX_PEAK));
+        endcase
+        tpos_frame(pk_p, half);
+        if (c == 0) frame(core_pkg::OP_ACQ, core_pkg::ACQ_PEAK, 1, half, -1);
+        await_held(pk_div);
+        read_pair(half);
+        if (seam_peak(hb1n)) begin pk_held[c] = pk_held[c] + 1; if (pk_edge == core_pkg::EDGE_RISING) pk_rise = pk_rise + 1; else pk_fall = pk_fall + 1; end
+        frame(core_pkg::OP_DBG_STAT, 8'hFF, core_pkg::DBG_I_ACQ, half, -1);
+      end
+      if (($urandom(seed) % PEAK_BACK_ODDS) != 0) begin
+        frame(core_pkg::OP_ACQ, ACQ_NORMAL, 1, half, -1); pk_back = pk_back + 1;
+        await_held(pk_div);
+        read_pair(half);
+        if (seam_normal(hb1n)) pk_norm = pk_norm + 1;
+        frame(core_pkg::OP_DBG_STAT, 8'hFF, core_pkg::DBG_I_ACQ, half, -1);
+      end
     end
   endtask
   initial begin
@@ -125,6 +213,8 @@ module lockstep;
         frame(8'h04, 8'hFF, (($urandom(seed) % 2) == 0) ? 1026 : 8, per, -1); nrec = nrec + 1;
         frame(8'h05, 8'hFF, (($urandom(seed) % 2) == 0) ? 1026 : 8, per, -1); if (hb1n[2]) nheldpairs = nheldpairs + 1; if (hb1n[2] && hb1n[3]) nforced = nforced + 1;
       end
+      // +peak: now and then a peak-detect episode (peak_episode above)
+      if (pmode) begin if (($urandom(seed) % PEAK_EVERY) == 0) peak_episode(per); end
       if (kind < 30) begin                                                  // a record pair
         len = (($urandom(seed) % 3) == 0) ? 1026 : 2 + ($urandom(seed) % 40);
         frame(8'h04, 8'hFF, len, per, -1); nrec = nrec + 1;
@@ -136,10 +226,11 @@ module lockstep;
       end else if (kind < 53) frame(8'h06, $urandom(seed), 1, per, -1);
       else if (kind < 63) begin val = $urandom(seed); if (($urandom(seed) % 2) == 0) val[3:2] = 0; frame(8'h07, val, 1, per, -1); end
       else if (kind < 73) frame(8'h08, (($urandom(seed) % 3) == 0) ? $urandom(seed) : 8'h60 + ($urandom(seed) % 64), 1, per, -1);
-      // op 03 to byte 4 (bytes 5-8 are new since D8); in +force runs, where D4 is not compared, to its last byte
-      else if (kind < 78) frame(8'h03, 8'hFF, fmode ? core_pkg::LIVE_I_MAX_B : core_pkg::LIVE_BYTE_B, per, -1);
-      // E0 up to byte 15 only: bytes 16-17 read back the trigger position (new since D4, where byte 15 repeated)
-      else if (kind < 84) frame(8'hE0, 8'hFF, core_pkg::DBG_I_NLOST, per, -1);
+      // op 03 to byte 4 (bytes 5-8 are new since D8); in +force and +peak runs, where D4 is not compared, to its last byte
+      else if (kind < 78) frame(8'h03, 8'hFF, (fmode || pmode) ? core_pkg::LIVE_I_MAX_B : core_pkg::LIVE_BYTE_B, per, -1);
+      // E0 up to byte 15 only: bytes 16-17 read back the trigger position (new since D4, where byte 15 repeated), byte 18
+      // reg 0B (D9); in +peak runs to byte 18 (the +force run keeps its D8 traffic)
+      else if (kind < 84) frame(8'hE0, 8'hFF, pmode ? core_pkg::DBG_I_ACQ : core_pkg::DBG_I_NLOST, per, -1);
       else if (kind < 88) begin val = $urandom(seed); val[2:0] = val[2:0] % 5; val[6:4] = val[6:4] % 5; frame(8'hE1, val, 1, per, -1); end
       else if (kind < 92) frame(8'h02, $urandom(seed), 1, per, -1);
       else if (kind < 96) begin                                            // any opcode but E2, 09, 0A and 0B (new since D4)
@@ -161,7 +252,16 @@ module lockstep;
     $display("netlist against source: %0d mismatches", errs_s);
 `endif
     if (fmode) $display("(+force: %0d op 09 frames, %0d forced records read; core D4 not compared)", nforce, nforced);
+    if (pmode) begin
+      $display("(+peak: %0d episodes; peak records held by a trigger and read: P small %0d, middle %0d, large %0d, above TPOS_MAX_PEAK %0d; rising %0d, falling %0d; core D4 not compared)",
+               pk_ep, pk_held[0], pk_held[1], pk_held[2], pk_held[3], pk_rise, pk_fall);
+      $display("(+peak: 0B = 0 after %0d episodes, normal records held by a trigger and read after it: %0d)", pk_back, pk_norm);
+    end
     if (nheldpairs < 5) $display("(few held pairs in this seed: %0d)", nheldpairs);
+`ifndef NETLIST
+    // +force / +peak leave D4 out; without the netlist nothing was compared at all
+    if (fmode || pmode) begin $display("(+force / +peak without -DNETLIST: nothing compared)"); errs = errs + 1; end
+`endif
     if (errs == 0 && errs_s == 0) $display("LOCKSTEP PASS"); else $display("LOCKSTEP FAIL");
     $finish;
   end

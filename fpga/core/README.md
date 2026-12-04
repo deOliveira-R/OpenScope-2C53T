@@ -86,6 +86,7 @@ Names follow the firmware: converter A = op 04 = pins 39..46 (clock pin 47), con
     sh build.sh sim         # both directed testbenches (Icarus Verilog only), tb.sv then tb_peak.sv
     sh build.sh peak        # tb_peak.sv only
     sh build.sh lockstep    # against core D4; SEEDS="1 2 3" FRAMES=400
+    NETLIST=1 ARGS="+peak" SEEDS=1 FRAMES=120 sh build.sh lockstep   # the netlist too; +force / +peak traffic
     GOWIN_SIMLIB=<vendor>/simlib/gw1n/prim_sim.v sh build.sh cells     # our cell models against the vendor's
     GOWIN_SIMLIB=... sh build.sh sim                                   # the testbench on the vendor's models
     python3 tools/gen_c_header.py [--check] ../../firmware/src/drivers/fpga_core_regs.h
@@ -197,7 +198,11 @@ What Yosys 0.71 (`read_verilog -sv`, no plugin), Icarus Verilog 13 and Gowin 1.9
   `tb/tb.sv` (D8's checks, normal records) passes unchanged. Against D4: `tb/lockstep_runs_d9.log`, seeds 1, 2, 3, 5
   on the source, no mismatch (op 0B left out of the traffic). The lockstep on the
   netlist of this build's mapping (Yosys's Gowin cell models) ran for seed 1 and for seed 4 with op 09 (50 forced records
-  read): the netlist equals the source, 0 mismatches. Not run for D9: the testbenches on the vendor's cell models.
+  read): the netlist equals the source, 0 mismatches. With peak-detect traffic (`+peak`: 0B = 1 at dividers 5..25,
+  P small, middle, large and above TPOS_MAX_PEAK, both edges, records and E0 read, then 0B = 0 and a normal record),
+  seeds 1 and 2: 96 peak records and 20 normal records after the switch back, held by a trigger and read; the netlist
+  equals the source, 0 mismatches (a netlist with one bit of A's max word flipped fails). Not run for D9: the
+  testbenches on the vendor's cell models.
 - **D8 (roll extremes), in simulation:** `tb/tb.sv` (end of file), black box from the pins. The interval: `rtl/live_peak.sv`
   (in core clock cycles: the k-th op 03 returns the samples of the cycles from the (k-1)-th op 03's arrival up to the
   cycle before its own). Measured on the converter model, a spike the converter took up to 24 ns (A) / 20 ns (B)

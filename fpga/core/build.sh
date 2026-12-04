@@ -4,7 +4,8 @@
 #   sh build.sh sim        run the testbenches (Icarus Verilog): tb/tb.sv, then tb/tb_peak.sv (peak-detect records)
 #   sh build.sh peak       run tb/tb_peak.sv only
 #   sh build.sh cells      check our simulation models of the vendor cells against the vendor's library
-#   sh build.sh lockstep   this core against core D4, pin for pin (a few minutes per seed)
+#   sh build.sh lockstep   this core against core D4, pin for pin (a few minutes per seed); NETLIST=1 adds the
+#                          netlist, ARGS="+force" / "+peak" adds op 09 / peak-detect traffic (see the lockstep branch)
 # Tools are taken from PATH unless YOSYS, NEXTPNR, GOWIN_PACK or IVERILOG say otherwise. FREQ = the target in MHz.
 # SEED = nextpnr's placement seed. The result varies a lot with it (core D9: clk 129.0..153.9 MHz over seeds 1..16, SCLK
 # 72.2..77.7 MHz); the default has the largest margin on the tighter of the two. A build that misses 125 / 62.5 MHz fails.
@@ -29,19 +30,6 @@ if [ "$1" = cells ]; then
   ${IVERILOG:-iverilog} -g2012 -DCELL_PREFIX_OUR -s cells_tb -o build/cells.vvp tb/cells_tb.sv sim/cells_sim.sv "$GOWIN_SIMLIB" || exit 1
   exec vvp -n build/cells.vvp
 fi
-if [ "$1" = lockstep ]; then
-  # core D4 (ref/capcore_d4.v) and this core on the same pins under random traffic; SEEDS="1 2 3", FRAMES=400
-  sed -e 's/^module top(/module top_d4(/' -e 's/always @\* case (tb)/always_comb case (tb)/' -e 's/always @\* case (ph)/always_comb case (ph)/' ref/capcore_d4.v > build/top_d4.v
-  rm -f build/ls.vvp
-  ${IVERILOG:-iverilog} -g2012 -s lockstep -o build/ls.vvp -c rtl/files.f tb/lockstep.sv build/top_d4.v "${GOWIN_SIMLIB:-sim/cells_sim.sv}" || exit 1
-  rc=0
-  for s in ${SEEDS:-1 2 3}; do vvp -n build/ls.vvp +seed=$s +frames=${FRAMES:-400} | grep -E "lockstep seed|LOCKSTEP|MISMATCH" | head -8; done | tee build/lockstep.log
-  grep -q "LOCKSTEP FAIL" build/lockstep.log && rc=1
-  grep -q "LOCKSTEP PASS" build/lockstep.log || rc=1
-  exit $rc
-fi
-# nextpnr's constraint reader wants one statement per line and no comments
-python3 -c "import re; t=re.sub(r'//[^\n]*','',open('pins.cst').read()); print('\n'.join(x.strip()+';' for x in t.split(';') if x.strip()))" > build/pins_open.cst
 # synth_gowin, with its LUT mapping step (map_luts, as in Yosys 0.71) run with abc9's wire delay estimate at
 # ABC9_WIRE_PS instead of synth_gowin's 500, with -dff (abc9 maps across flip-flops and merges those that always
 # hold the same value: one on this core, in the trigger), and with LUTs of at most ABC9_MAXLUT inputs instead of 8
@@ -67,6 +55,36 @@ ABC9_WIRE_PS=1000
 ABC9_MAXLUT=4
 SYNTH="synth_gowin -top top"
 MAP_LUTS="sort; read_verilog -icells -lib -specify +/abc9_model.v; abc9 -maxlut $ABC9_MAXLUT -W $ABC9_WIRE_PS -dff; clean"
+if [ "$1" = lockstep ]; then
+  # core D4 (ref/capcore_d4.v) and this core on the same pins under random traffic; SEEDS="1 2 3", FRAMES=400.
+  # ARGS: plusargs for every seed: +force (op 09 in the traffic), +peak (peak-detect episodes: ops 0B, 0A; see
+  # tb/lockstep.sv). Either leaves core D4, which knows neither op, out of the comparison: run them with NETLIST.
+  # NETLIST=1: the netlist as a third copy (-DNETLIST), compared with the source: the synthesis above with TAG D4,
+  # written to build/ls_syn.v (build/top.json and top.fs are not touched), simulated on Yosys's Gowin cell models
+  # with ours (sim/cells_sim.sv) for IDDRC, ODDRC and GSR, which both define, and SDPB and PLLO, which Yosys's lack.
+  # The netlist runs slowly: about 20 minutes for 400 frames.
+  sed -e 's/^module top(/module top_d4(/' -e 's/always @\* case (tb)/always_comb case (tb)/' -e 's/always @\* case (ph)/always_comb case (ph)/' ref/capcore_d4.v > build/top_d4.v
+  rm -f build/ls.vvp
+  LOCKSTEP_TAG="8'hD4"   # the netlist's TAG: tb/lockstep.sv's new_c has TAG D4, so that E0 / E2 equal core D4's
+  netdef=""; netsrc=""
+  if [ -n "$NETLIST" ]; then
+    ${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < rtl/files.f); chparam -set TAG $LOCKSTEP_TAG top; $SYNTH -run begin:map_luts; $MAP_LUTS; $SYNTH -run map_cells:; rename top top_syn; write_verilog -noattr build/ls_syn.v" > build/ls_syn.log 2>&1 \
+      || { echo "FAIL yosys (lockstep netlist)"; tail -5 build/ls_syn.log; exit 1; }
+    netdef="-DNETLIST"; netsrc="build/ls_syn.v"
+    if [ -z "$GOWIN_SIMLIB" ]; then
+      awk '/^module (IDDRC|ODDRC|GSR)[ (]/ {skip = 1} !skip {print} /^endmodule/ {skip = 0}' "$(${YOSYS:-yosys}-config --datdir)/gowin/cells_sim.v" > build/ls_cells_yosys.v
+      netsrc="$netsrc build/ls_cells_yosys.v"
+    fi
+  fi
+  ${IVERILOG:-iverilog} -g2012 $netdef -s lockstep -o build/ls.vvp -c rtl/files.f tb/lockstep.sv build/top_d4.v $netsrc "${GOWIN_SIMLIB:-sim/cells_sim.sv}" || exit 1
+  rc=0
+  for s in ${SEEDS:-1 2 3}; do vvp -n build/ls.vvp +seed=$s +frames=${FRAMES:-400} $ARGS | grep -E "lockstep seed|LOCKSTEP|MISMATCH|netlist against|^\("; done | tee build/lockstep.log
+  grep -q "LOCKSTEP FAIL" build/lockstep.log && rc=1
+  grep -q "LOCKSTEP PASS" build/lockstep.log || rc=1
+  exit $rc
+fi
+# nextpnr's constraint reader wants one statement per line and no comments
+python3 -c "import re; t=re.sub(r'//[^\n]*','',open('pins.cst').read()); print('\n'.join(x.strip()+';' for x in t.split(';') if x.strip()))" > build/pins_open.cst
 ${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < rtl/files.f); $SYNTH -run begin:map_luts; $MAP_LUTS; $SYNTH -run map_cells: -json build/top.json" > build/yosys.log 2>&1 \
   || { echo "FAIL yosys"; tail -5 build/yosys.log; exit 1; }
 ${NEXTPNR:-nextpnr-himbaechel} --device GW1N-UV2QN48C7/I6 --vopt family=GW1N-2 --vopt cst=build/pins_open.cst --vopt ff_sel \
