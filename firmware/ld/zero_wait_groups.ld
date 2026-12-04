@@ -74,13 +74,7 @@ _ezw_pixel = .;
 
 /* Per record and ISR: fpga_acq_task, EXINT0_IRQHandler, EXINT3_IRQHandler, USART2_IRQHandler,
  * USBFS_L_CAN1_RX0_IRQHandler, TMR3_GLOBAL_IRQHandler, SysTick_Handler, PendSV_Handler, SVC_Handler,
- * vTaskSwitchContext */
-    */fpga_bus.o(.text.apply .text.bus_ident_parse .text.cat_begin .text.cat_end .text.cat_gap .text.deep_drop
-                 .text.deep_regs_val .text.deep_status .text.est_now .text.fpga_bus_reader_at
-                 .text.fpga_bus_reader_enter .text.fpga_bus_reader_leave .text.fpga_bus_service .text.fpga_bus_take
-                 .text.op .text.poll .text.probe_one .text.rda_begin .text.rec_reverse .text.reg_write .text.ring_put
-                 .text.ring_reset.* .text.ring_store .text.sink .text.spi3_xfer .text.synth .text.wave_arm
-                 .text.wave_detach .text.wave_on .text.wave_publish .text.wave_wanted .text.write_match)
+ * vTaskSwitchContext, bus_poll */
     */fpga_acq.o(.text.EXINT0_IRQHandler .text.fpga_acq_auto_wait_get .text.fpga_acq_cfg_snapshot
                  .text.fpga_acq_peak_next .text.fpga_acq_post_edge_get .text.fpga_acq_rate_idx_get
                  .text.fpga_acq_read_channel .text.fpga_acq_regs_keep .text.fpga_acq_task
@@ -94,8 +88,10 @@ _ezw_pixel = .;
     */mask_pf.o(.text.frame_usable.* .text.mask_pf_clear .text.mask_pf_cond_diff .text.mask_pf_frame
                 .text.mask_pf_frame_locate .text.mask_pf_init .text.mask_pf_need .text.mask_pf_reset_stats
                 .text.mask_pf_set_tol .text.point_at .text.result_init .text.stats_clear .text.update_rail_limited)
-    */can_catalog.o(.text.can_catalog_clear .text.can_catalog_feed .text.can_catalog_find .text.can_catalog_gap
-                    .text.can_frame_from_rec)
+    */fpga_bus.o(.text.bus_poll .text.cat_begin .text.cat_end .text.cat_gap .text.est_now .text.fpga_bus_reader_at
+                 .text.fpga_bus_reader_enter .text.fpga_bus_reader_leave .text.fpga_bus_take .text.op .text.ring_put
+                 .text.ring_store .text.sink .text.spi3_xfer .text.synth)
+    */can_catalog.o(.text.can_catalog_feed .text.can_catalog_find .text.can_catalog_gap .text.can_frame_from_rec)
     */meter_link.o(.text.USART2_IRQHandler)
     */scope_mask.o(.text.scope_mask_hold_active .text.scope_mask_on_commit .text.scope_mask_service
                    .text.scope_mask_tpos_need)
@@ -120,9 +116,7 @@ _ezw_pixel = .;
     */usb_cdc.o(.text.USBFS_L_CAN1_RX0_IRQHandler .text.usb_trace_add)
     */acq_tpos.o(.text.acq_tpos_clamp .text.acq_tpos_need_add .text.acq_tpos_of_col .text.acq_tpos_rest_step
                  .text.acq_tpos_want)
-    */bus_level.o(.text.bus_level_from_hist .text.bus_level_thresholds)
     */at32f403a_407_gpio.o(.text.gpio_default_para_init .text.gpio_init)
-    */can_deep.o(.text.can_deep_all_held .text.can_deep_log_span .text.can_deep_status_parse)
     */at32f403a_407_usb.o(.text.usb_enter_suspend .text.usb_exit_suspend .text.usb_flag_clear .text.usb_read_packet
                           .text.usb_set_address .text.usb_write_packet)
     */scope_screen.o(.text.scope_view_sel .text.scope_view_takes_peak)
@@ -142,7 +136,6 @@ _ezw_pixel = .;
     */scope_frontend.o(.text.scope_frontend_channel_mask)
     */button_scan.o(.rodata.bit_to_button)
     */fpga_acq.o(.rodata.div.*)
-    */fpga_bus.o(.rodata.deep_regs)
     */scope_roll.o(.rodata.roll_arr)
 _ezw_record = .;
 

@@ -602,7 +602,7 @@ static void wave_detach(void)
 }
 
 /* thresholds, the match, then the decoder's writes (REG_EN 0 first, REG_EN last: bus_cfg.c) */
-static void apply(void)
+static void bus_apply(void)
 {
     deep_drop();
     reg_write(FPGA_BUS_REG_EN, 0);
@@ -628,8 +628,11 @@ static void stop(void)
     st.running = false;
 }
 
-/* one read of everything the FIFO holds: its count, then exactly that many words */
-static void poll(void)
+/* one read of everything the FIFO holds: its count, then exactly that many words. The one part of the Bus turn
+ * that runs per word, so it and what it reaches are in the zero-wait flash (a root in scripts/check_zero_wait.py;
+ * the rest of the turn, once per FPGA_BUS_POLL_MS, is not): from the waiting flash a word cost 6 us instead of 2
+ * (unit #2, CAN at full load), more than SPI at 1 MHz leaves. */
+static void bus_poll(void)
 {
     const uint32_t c0 = DWT->CYCCNT;
     const uint32_t bad0 = parser.bad_words, lost0 = parser.lost, rec0 = parser.records;
@@ -657,7 +660,7 @@ static void poll(void)
         st.bad_words += parser.bad_words - bad0;
         st.desyncs++;
         if (probing) { op(FPGA_BUS_OP_FIFO_DROP); bus_rec_resync(&parser); }   /* a trial: on, as it is */
-        else apply();                          /* decoders off, FIFO dropped, parser reset, decoder on again */
+        else bus_apply();                          /* decoders off, FIFO dropped, parser reset, decoder on again */
     }
 }
 
@@ -685,7 +688,7 @@ static bool level(uint8_t ch, bus_level_t *out)
     }
     SPI3_CS_DEASSERT();
     reg_write(FPGA_BUS_REG_EN, 0);
-    if (st.running) apply();
+    if (st.running) bus_apply();
     *out = held ? bus_level_from_hist(level_hist) : (bus_level_t){ .ok = false };
     return held && out->ok;
 }
@@ -708,7 +711,7 @@ static void probe_one(unsigned inv, uint32_t *clean, uint32_t *total)
     probe_clean = probe_total = 0;
     for (unsigned i = 0; i < n; i++) reg_write(regs[i].reg, regs[i].val);
     for (uint32_t t = 0; t < FPGA_BUS_PROBE_MS && probe_clean < BUS_WIRE_MIN_FRAMES; t += FPGA_BUS_POLL_MS) {
-        poll();
+        bus_poll();
         vTaskDelay(pdMS_TO_TICKS(FPGA_BUS_POLL_MS));
     }
     reg_write(FPGA_BUS_REG_EN, 0);
@@ -724,7 +727,7 @@ static void probe(void)
     op(FPGA_BUS_OP_FIFO_DROP);
     bus_rec_resync(&parser);
     probing = false;
-    if (st.running) apply();
+    if (st.running) bus_apply();
     else {
         reg_write(FPGA_BUS_REG_TH_HI_A, th_hi[0]); reg_write(FPGA_BUS_REG_TH_LO_A, th_lo[0]);
         reg_write(FPGA_BUS_REG_TH_HI_B, th_hi[1]); reg_write(FPGA_BUS_REG_TH_LO_B, th_lo[1]);
@@ -773,7 +776,7 @@ void fpga_bus_service(void)
         dec_diff_h_b = req_diff_h_b; dec_dth_lo = req_dth_lo; dec_dth_hi = req_dth_hi;
         trig_gen++;
         single_done = false;                   /* single: a new setting takes a new waveform */
-        apply(); req_ok = true; req = REQ_NONE; break;
+        bus_apply(); req_ok = true; req = REQ_NONE; break;
     case REQ_LEVEL:
         req_ok = level(req_ch, &req_level); req = REQ_NONE; break;
     case REQ_STOP:
@@ -816,7 +819,7 @@ void fpga_bus_service(void)
     const bool held = !reading && wave_on() && wave_armed && wave_held_now(&wts);
     const int8_t wi = held ? wave_free() : -1; /* every buffer busy: still held, tried again next turn */
     if (wi >= 0) { wave_meta(&wbuf[wi], wts); fill.w = &wbuf[wi]; }
-    if (st.running) poll();
+    if (st.running) bus_poll();
     fill_end();
     if (dr_phase != DR_IDLE && wave_on()) deep_step();   /* (a resync in the poll dropped it: nothing to step) */
     else if (wi >= 0 && wave_on()) {           /* (a resync in the poll restarted it: op 13 then finds nothing) */

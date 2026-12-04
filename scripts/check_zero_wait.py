@@ -43,7 +43,8 @@ ROOTS = collections.OrderedDict([
     ('per record and ISR', (              # every record (acquisition task) and every interrupt
         'fpga_acq_task', 'EXINT0_IRQHandler', 'EXINT3_IRQHandler', 'USART2_IRQHandler',
         'USBFS_L_CAN1_RX0_IRQHandler', 'TMR3_GLOBAL_IRQHandler', 'SysTick_Handler', 'PendSV_Handler',
-        'SVC_Handler', 'vTaskSwitchContext')),
+        'SVC_Handler', 'vTaskSwitchContext',
+        'bus_poll')),                     # Bus: the read of its core's FIFO, per word (the rest of its turn: STOP)
     ('per frame', (                       # every display frame (20 a second) and the strip's refresh
         'display_frame',                  # the display loop's pass (main.c), and what it reaches by pointer:
         'draw_scope_live_frame', 'draw_scope_screen', 'draw_xy_screen', 'draw_fft_screen',
@@ -90,6 +91,10 @@ STOP = {
     'lcd_panel_recover':             'the panel reset itself: once per event',
     'ui_popup_overlay_cancel':       'a popup dropped: on a change of mode or page',
     'fpga_meter_link_set':           "the meter link switched: when the screen's want changed",
+    # The acquisition task's loop tests which design is in (hot) and gives the Bus instrument its turn here, once
+    # per FPGA_BUS_POLL_MS: requests, the waveform, the deep capture. Its per-word part is the root bus_poll.
+    'fpga_bus_service':              "the Bus instrument's turn: once per poll period, never with the scope",
+    'bus_apply':                     "Bus: the decoder restarted, on a request or after a word out of step",
 }
 
 # Placed in a group although no root reaches them, each with its reason.
