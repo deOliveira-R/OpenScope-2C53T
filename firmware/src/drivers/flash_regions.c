@@ -151,6 +151,12 @@ static bool                          g_ready;
 static bool                          g_claimed;
 static flash_region_stats_t          g_stats;
 
+/* What is remembered of each append log (see "What a log remembers"). Every
+ * program and erase of this file tells it which flash it is about to change. */
+typedef struct log_memo log_memo_t;
+static void log_memos_reset(void);
+static void log_memos_written(uint32_t addr, uint32_t len, const log_memo_t *by);
+
 /* ═══════════════════════════════════════════════════════════════════
  * Small helpers
  * ═══════════════════════════════════════════════════════════════════ */
@@ -255,6 +261,7 @@ flash_region_status_t flash_regions_init_table(const flash_region_backend_t *bac
     g_backend = NULL;
     g_table   = NULL;
     g_count   = 0u;
+    log_memos_reset();                   /* nothing is remembered across an init */
 
     if (backend == NULL || backend->read == NULL ||
         backend->erase_sector == NULL || backend->program == NULL) {
@@ -270,6 +277,7 @@ flash_region_status_t flash_regions_init_table(const flash_region_backend_t *bac
     g_table   = table;
     g_count   = count;
     g_ready   = true;
+    log_memos_reset();                   /* the logs of this table, none known yet */
     return FLASH_REGION_OK;
 }
 
@@ -408,7 +416,7 @@ static flash_region_status_t verify_range(uint32_t addr, const uint8_t *data, ui
 /* Program a validated range, splitting on 256 B page boundaries, then read it
  * back and compare. An unverified write is not evidence that anything was
  * written — this project has already lost weeks to that class of bug. */
-static flash_region_status_t program_verified(uint32_t addr, const uint8_t *data, uint32_t len)
+static flash_region_status_t program_pages(uint32_t addr, const uint8_t *data, uint32_t len)
 {
     uint32_t done = 0;
     while (done < len) {
@@ -423,6 +431,18 @@ static flash_region_status_t program_verified(uint32_t addr, const uint8_t *data
         done += n;
     }
     return verify_range(addr, data, len);
+}
+
+/* `by`: the log memo whose holder is writing this record itself (it brings its
+ * memo up to date afterwards), NULL for every other write. Told before and
+ * after, so a view built while the program ran is dropped too. */
+static flash_region_status_t program_verified(uint32_t addr, const uint8_t *data, uint32_t len,
+                                              const log_memo_t *by)
+{
+    log_memos_written(addr, len, by);
+    const flash_region_status_t st = program_pages(addr, data, len);
+    log_memos_written(addr, len, by);
+    return st;
 }
 
 /* Shared body of the write paths. `addr` has already passed the policy check. */
@@ -444,7 +464,7 @@ static flash_region_status_t write_checked(uint32_t addr, const uint8_t *data, u
         return FLASH_REGION_ERR_NEEDS_ERASE;
     }
 
-    st = program_verified(addr, data, len);
+    st = program_verified(addr, data, len, NULL);
     if (st == FLASH_REGION_OK) {
         g_stats.writes_programmed++;
     }
@@ -505,7 +525,7 @@ flash_region_status_t flash_regions_write_abs(uint32_t addr, const void *data, u
 /* Erase a validated, sector-aligned range, lowest sector first unless
  * top_down. Sectors already at 0xFF are skipped: a redundant erase is pure risk
  * with no benefit. */
-static flash_region_status_t erase_checked(uint32_t addr, uint32_t len, bool top_down)
+static flash_region_status_t erase_sectors(uint32_t addr, uint32_t len, bool top_down)
 {
     uint8_t buf[IO_CHUNK];
     const uint32_t n_sec = len / FLASH_REGION_SECTOR_SIZE;
@@ -533,6 +553,16 @@ static flash_region_status_t erase_checked(uint32_t addr, uint32_t len, bool top
         g_stats.erases_performed++;
     }
     return FLASH_REGION_OK;
+}
+
+/* No log memo survives an erase of its flash: told before and after, as for a
+ * program. */
+static flash_region_status_t erase_checked(uint32_t addr, uint32_t len, bool top_down)
+{
+    log_memos_written(addr, len, NULL);
+    const flash_region_status_t st = erase_sectors(addr, len, top_down);
+    log_memos_written(addr, len, NULL);
+    return st;
 }
 
 static flash_region_status_t region_erase(flash_region_id_t id, uint32_t offset,
@@ -922,8 +952,159 @@ static uint32_t bank_limit(const log_view_t *v, uint32_t i, const flash_region_t
     return (i == 0u && v->crossed) ? r->length : v->bank[i].length;
 }
 
+/* ═══════════════════════════════════════════════════════════════════
+ * What a log remembers
+ *
+ * log_view() reads every record of both banks and checks each CRC, and an
+ * append then reads the rest of the bank to see that it is blank. Done on every
+ * save that kept the saving task busy for tens of milliseconds, with the
+ * display and the acquisition waiting behind it (2026-12-04: one display pass
+ * of 69 ms where 32 ms is normal, per saved setting). So the view of each log
+ * is kept once a scan has built it, and a save costs what it writes.
+ *
+ * THE RULE: a memo is the result of a scan of the flash as it is now, or it is
+ * not used. It is never the source of an erase decision (the bank move scans).
+ *   - It lives in RAM: a power cut, the only way a record is torn, also drops it.
+ *   - Every program and every erase of this file goes through
+ *     log_memos_written(), which marks the memo of any log it lands in. A marked
+ *     memo is rebuilt by a scan at its next use.
+ *   - One writer is exempt: the append that holds the memo. It drops the memo
+ *     before its first byte goes down and writes the new view only after the
+ *     whole record was programmed and read back, on the one path where a scan
+ *     would give exactly that view. Anything else leaves the memo dropped.
+ *   - Only one call works with a memo at a time. A second task arriving
+ *     meanwhile scans for itself as before, and what it writes marks the memo.
+ * flash_region_log_audit() compares a memo against a fresh scan; the host tests
+ * do that after every step of the power-cut sweeps, and `settings` on the unit.
+ *
+ * NOT COVERED: flash_fs_raw_*() called directly (the bench command `flash
+ * wtest`) does not pass through this file; it calls flash_regions_logs_forget().
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* One per append log of the shipped table; a log past that number is scanned
+ * every time, as all were before. */
+#define LOG_MEMOS  3u
+
+struct log_memo {
+    bool          used;        /* this entry belongs to a log                  */
+    flash_region_id_t id;
+    log_bank_t    span[LOG_BANKS];   /* the flash of the log                   */
+    uint32_t      spans;
+    log_view_t    view;
+    bool          known;       /* view is what a scan gives now                */
+    bool          tail_blank;  /* and all after the log's end was read blank   */
+    volatile bool written;     /* its flash was written by someone else since  */
+    volatile bool held;        /* a call is working with it                    */
+};
+
+static log_memo_t g_log_memo[LOG_MEMOS];
+
+static void log_memos_reset(void)
+{
+    uint32_t n = 0u;
+    memset(g_log_memo, 0, sizeof g_log_memo);
+    for (uint32_t i = 0; g_ready && i < g_count && n < LOG_MEMOS; i++) {
+        if (g_table[i].kind != FLASH_REGION_KIND_APPEND) continue;
+        log_memo_t *m = &g_log_memo[n++];
+        log_view_t v;
+        log_banks((flash_region_id_t)i, &g_table[i], &v);
+        m->used = true;
+        m->id = (flash_region_id_t)i;
+        m->spans = v.banks;
+        for (uint32_t b = 0; b < v.banks; b++) m->span[b] = v.bank[b];
+    }
+}
+
+static void log_memos_written(uint32_t addr, uint32_t len, const log_memo_t *by)
+{
+    for (uint32_t i = 0; i < LOG_MEMOS; i++) {
+        log_memo_t *m = &g_log_memo[i];
+        if (!m->used || m == by) continue;
+        for (uint32_t b = 0; b < m->spans; b++) {
+            if (addr < m->span[b].start + m->span[b].length && m->span[b].start < addr + len) {
+                m->written = true;
+            }
+        }
+    }
+}
+
+void flash_regions_logs_forget(void)
+{
+    for (uint32_t i = 0; i < LOG_MEMOS; i++) g_log_memo[i].written = true;
+}
+
+/* The view of a log: the remembered one, or a scan (kept when this call got the
+ * memo). *held is the memo this call now holds, to be given back with
+ * log_view_release(); NULL when the log has none or another call holds it. */
+static flash_region_status_t log_view_take(flash_region_id_t id, const flash_region_t *r,
+                                           log_view_t *v, log_memo_t **held)
+{
+    *held = NULL;
+    for (uint32_t i = 0; i < LOG_MEMOS; i++) {
+        log_memo_t *m = &g_log_memo[i];
+        if (!m->used || m->id != id) continue;
+        if (__atomic_exchange_n(&m->held, true, __ATOMIC_SEQ_CST)) break;   /* in use */
+        if (__atomic_exchange_n(&m->written, false, __ATOMIC_SEQ_CST)) m->known = false;
+        if (m->known) {
+            *v = m->view;
+            *held = m;
+            return FLASH_REGION_OK;
+        }
+        const flash_region_status_t st = log_view(id, r, v);
+        if (st != FLASH_REGION_OK) {
+            __atomic_store_n(&m->held, false, __ATOMIC_SEQ_CST);
+            return st;
+        }
+        m->view = *v;
+        m->tail_blank = false;
+        m->known = true;
+        *held = m;
+        return FLASH_REGION_OK;
+    }
+    return log_view(id, r, v);
+}
+
+static void log_view_release(log_memo_t *m)
+{
+    if (m != NULL) __atomic_store_n(&m->held, false, __ATOMIC_SEQ_CST);
+}
+
+/* Is all of bank w from `next` to where records may end blank? See the append. */
+static flash_region_status_t log_tail_blank(const log_view_t *v, uint32_t w,
+                                            const flash_region_t *r, bool *blank)
+{
+    uint8_t buf[IO_CHUNK];
+    const uint32_t next = v->scan[w].next_offset;
+    const uint32_t limit = bank_limit(v, w, r);
+    /* A pre-bank log's walk runs on across the middle of its region when a
+     * record ends exactly there, so old data in the second half counts as
+     * being behind this slot until that half has a bank header. */
+    const bool walk_continues = !v->scan[w].has_header && !v->crossed && v->banks > 1u &&
+                                v->bank[1].start == v->bank[0].start + v->bank[0].length &&
+                                !v->scan[1].has_header;
+    const uint32_t end = walk_continues ? r->length : limit;
+    *blank = true;
+    for (uint32_t done = next; done < end; ) {
+        uint32_t n = end - done;
+        if (n > IO_CHUNK) n = IO_CHUNK;
+        flash_region_status_t st = backend_read(v->bank[w].start + done, buf, n);
+        if (st != FLASH_REGION_OK) {
+            return st;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            if (buf[i] != 0xFFu) {
+                *blank = false;
+                return FLASH_REGION_OK;
+            }
+        }
+        done += n;
+    }
+    return FLASH_REGION_OK;
+}
+
 /* Header first, then the payload: see "Append log". */
-static flash_region_status_t record_program(uint32_t addr, const void *data, uint32_t len)
+static flash_region_status_t record_program(uint32_t addr, const void *data, uint32_t len,
+                                            const log_memo_t *by)
 {
     flash_region_status_t st;
     uint32_t crc = crc32_of((const uint8_t *)data, len);
@@ -937,15 +1118,94 @@ static flash_region_status_t record_program(uint32_t addr, const void *data, uin
     hdr[6] = (uint8_t)((crc >> 16) & 0xFFu);
     hdr[7] = (uint8_t)((crc >> 24) & 0xFFu);
 
-    st = program_verified(addr, hdr, REC_HDR_SIZE);
+    st = program_verified(addr, hdr, REC_HDR_SIZE, by);
     if (st != FLASH_REGION_OK) {
         return st;
     }
-    st = program_verified(addr + REC_HDR_SIZE, (const uint8_t *)data, len);
+    st = program_verified(addr + REC_HDR_SIZE, (const uint8_t *)data, len, by);
     if (st != FLASH_REGION_OK) {
         return st;
     }
     g_stats.writes_programmed++;
+    return FLASH_REGION_OK;
+}
+
+/* The append, on a view of the log. `m`: the memo this call holds, or NULL. */
+static flash_region_status_t append_to_view(const flash_region_t *r, log_view_t *v, log_memo_t *m,
+                                            const void *data, uint32_t len)
+{
+    flash_region_status_t st;
+
+    /* No-op elision at the record level. This is the case that actually matters
+     * for a hot value: saving unchanged settings costs nothing at all. */
+    if (v->active >= 0 && v->scan[v->active].latest_len == len) {
+        const bank_scan_t *newest = &v->scan[v->active];
+        bool same = false;
+        st = flash_equals(v->bank[v->active].start + newest->latest_offset + REC_HDR_SIZE,
+                          (const uint8_t *)data, len, &same);
+        if (st != FLASH_REGION_OK) {
+            return st;
+        }
+        if (same) {
+            g_stats.writes_elided++;
+            return FLASH_REGION_OK;
+        }
+    }
+
+    /* With nothing valid anywhere, the first bank takes the record, unless it
+     * was opened (a cut after its header): then the caller moves on. */
+    const uint32_t w = (v->active >= 0) ? (uint32_t)v->active : 0u;
+    if (v->active < 0 && v->scan[0].has_header) {
+        g_stats.writes_refused++;
+        return FLASH_REGION_ERR_LOG_DAMAGED;
+    }
+    const uint32_t limit = bank_limit(v, w, r);
+    const uint32_t next = v->scan[w].next_offset;
+    uint32_t total = rec_total(len);
+    if (!range_fits(next, total, limit)) {
+        g_stats.writes_refused++;
+        return FLASH_REGION_ERR_FULL;
+    }
+
+    /* Everything from here to the end of the bank must be blank, not only this
+     * slot. That is what makes position mean age: a record is only ever written
+     * behind all the others. A power cut inside an erase can leave a blank slot
+     * with whole old records after it; a record put in that gap would be
+     * followed by older ones, and the next scan would take the last of them as
+     * the newest. Anything not blank here is a torn header, a half-erased
+     * sector or damage, and nothing can safely be appended, so say so rather
+     * than NEEDS_ERASE, which a caller rightly will not act on (issue #57:
+     * every later save was refused, silently). Read once per scan: the memo
+     * keeps the answer, and only this append writes there while it holds. */
+    if (m == NULL || !m->tail_blank) {
+        bool blank = false;
+        st = log_tail_blank(v, w, r, &blank);
+        if (st != FLASH_REGION_OK) {
+            return st;
+        }
+        if (!blank) {
+            g_stats.writes_refused++;
+            return FLASH_REGION_ERR_LOG_DAMAGED;
+        }
+    }
+
+    if (m != NULL) m->known = false;     /* until the record is whole */
+    st = record_program(v->bank[w].start + next, data, len, m);
+    if (st != FLASH_REGION_OK || m == NULL) {
+        return st;
+    }
+
+    /* What a scan gives now: this record is the newest of its bank, and the
+     * bank ends behind it. Nothing else of the view moves: the record stayed
+     * inside the limit the view gave, so no bank was entered or left. */
+    v->scan[w].latest_offset = next;
+    v->scan[w].latest_len = len;
+    v->scan[w].valid_records++;
+    v->scan[w].next_offset = next + total;
+    v->active = (int)w;
+    m->view = *v;
+    m->tail_blank = true;
+    m->known = true;
     return FLASH_REGION_OK;
 }
 
@@ -964,80 +1224,14 @@ flash_region_status_t flash_region_append(flash_region_id_t id, const void *data
     }
 
     log_view_t v;
-    flash_region_status_t st = log_view(id, r, &v);
+    log_memo_t *m;
+    flash_region_status_t st = log_view_take(id, r, &v, &m);
     if (st != FLASH_REGION_OK) {
         return st;
     }
-
-    /* No-op elision at the record level. This is the case that actually matters
-     * for a hot value: saving unchanged settings costs nothing at all. */
-    if (v.active >= 0 && v.scan[v.active].latest_len == len) {
-        const bank_scan_t *newest = &v.scan[v.active];
-        bool same = false;
-        st = flash_equals(v.bank[v.active].start + newest->latest_offset + REC_HDR_SIZE,
-                          (const uint8_t *)data, len, &same);
-        if (st != FLASH_REGION_OK) {
-            return st;
-        }
-        if (same) {
-            g_stats.writes_elided++;
-            return FLASH_REGION_OK;
-        }
-    }
-
-    /* With nothing valid anywhere, the first bank takes the record, unless it
-     * was opened (a cut after its header): then the caller moves on. */
-    const uint32_t w = (v.active >= 0) ? (uint32_t)v.active : 0u;
-    if (v.active < 0 && v.scan[0].has_header) {
-        g_stats.writes_refused++;
-        return FLASH_REGION_ERR_LOG_DAMAGED;
-    }
-    const uint32_t limit = bank_limit(&v, w, r);
-    const uint32_t next = v.scan[w].next_offset;
-    uint32_t total = rec_total(len);
-    if (!range_fits(next, total, limit)) {
-        g_stats.writes_refused++;
-        return FLASH_REGION_ERR_FULL;
-    }
-
-    uint32_t addr = v.bank[w].start + next;
-
-    /* Everything from here to the end of the bank must be blank, not only this
-     * slot. That is what makes position mean age: a record is only ever written
-     * behind all the others. A power cut inside an erase can leave a blank slot
-     * with whole old records after it; a record put in that gap would be
-     * followed by older ones, and the next scan would take the last of them as
-     * the newest. Anything not blank here is a torn header, a half-erased
-     * sector or damage, and nothing can safely be appended, so say so rather
-     * than NEEDS_ERASE, which a caller rightly will not act on (issue #57:
-     * every later save was refused, silently). */
-    {
-        uint8_t buf[IO_CHUNK];
-        /* A pre-bank log's walk runs on across the middle of its region when a
-         * record ends exactly there, so old data in the second half counts as
-         * being behind this slot until that half has a bank header. */
-        const bool walk_continues = !v.scan[w].has_header && !v.crossed && v.banks > 1u &&
-                                    v.bank[1].start == v.bank[0].start + v.bank[0].length &&
-                                    !v.scan[1].has_header;
-        const uint32_t tail = (walk_continues ? r->length : limit) - next;
-        for (uint32_t done = 0; done < tail; ) {
-            uint32_t n = tail - done;
-            if (n > IO_CHUNK) n = IO_CHUNK;
-            st = backend_read(addr + done, buf, n);
-            if (st != FLASH_REGION_OK) {
-                return st;
-            }
-            for (uint32_t i = 0; i < n; i++) {
-                if (buf[i] != 0xFFu) {
-                    g_stats.writes_refused++;
-                    return FLASH_REGION_ERR_LOG_DAMAGED;
-                }
-            }
-            done += n;
-        }
-    }
-
-    return record_program(addr, data, len);
+    st = append_to_view(r, &v, m, data, len);
+    log_view_release(m);
+    return st;
 }
 
 static flash_region_status_t log_save_locked_out(flash_region_id_t id, const void *data,
@@ -1049,6 +1243,7 @@ static flash_region_status_t log_save_locked_out(flash_region_id_t id, const voi
         return st;
     }
 
+    /* An erase is decided on a scan of the flash, never on what is remembered. */
     const flash_region_t *r = flash_region_get(id);
     log_view_t v;
     st = log_view(id, r, &v);
@@ -1082,11 +1277,11 @@ static flash_region_status_t log_save_locked_out(flash_region_id_t id, const voi
     hdr[9]  = (uint8_t)((hcrc >> 8) & 0xFFu);
     hdr[10] = (uint8_t)((hcrc >> 16) & 0xFFu);
     hdr[11] = (uint8_t)((hcrc >> 24) & 0xFFu);
-    st = program_verified(b->start, hdr, LOG_BANK_HDR_SIZE);
+    st = program_verified(b->start, hdr, LOG_BANK_HDR_SIZE, NULL);
     if (st != FLASH_REGION_OK) {
         return st;
     }
-    st = record_program(b->start + LOG_BANK_HDR_SIZE, data, len);
+    st = record_program(b->start + LOG_BANK_HDR_SIZE, data, len, NULL);
     if (st == FLASH_REGION_OK && moved != NULL) *moved = true;
     return st;
 }
@@ -1117,10 +1312,12 @@ flash_region_status_t flash_region_read_latest(flash_region_id_t id, void *buf,
     if (r->kind != FLASH_REGION_KIND_APPEND)        return FLASH_REGION_ERR_BAD_ARG;
 
     log_view_t v;
-    flash_region_status_t st = log_view(id, r, &v);
+    log_memo_t *m;
+    flash_region_status_t st = log_view_take(id, r, &v, &m);
     if (st != FLASH_REGION_OK) {
         return st;
     }
+    log_view_release(m);                 /* v is this call's own copy */
     if (v.active < 0) {
         return FLASH_REGION_ERR_NOT_FOUND;
     }
@@ -1146,16 +1343,65 @@ flash_region_status_t flash_region_log_info(flash_region_id_t id, uint32_t *byte
     if (r == NULL || r->kind != FLASH_REGION_KIND_APPEND) return FLASH_REGION_ERR_BAD_ARG;
 
     log_view_t v;
-    flash_region_status_t st = log_view(id, r, &v);
+    log_memo_t *m;
+    flash_region_status_t st = log_view_take(id, r, &v, &m);
     if (st != FLASH_REGION_OK) {
         return st;
     }
+    log_view_release(m);
     const uint32_t w = (v.active >= 0) ? (uint32_t)v.active : 0u;
     const uint32_t limit = bank_limit(&v, w, r);
     const uint32_t used = v.scan[w].next_offset;
     if (bytes_used)    *bytes_used    = used;
     if (bytes_free)    *bytes_free    = (limit > used) ? limit - used : 0u;
     if (valid_records) *valid_records = v.scan[w].valid_records;
+    return FLASH_REGION_OK;
+}
+
+static bool scan_same(const bank_scan_t *a, const bank_scan_t *b)
+{
+    return a->has_header == b->has_header && a->generation == b->generation &&
+           a->next_offset == b->next_offset && a->latest_offset == b->latest_offset &&
+           a->latest_len == b->latest_len && a->valid_records == b->valid_records;
+}
+
+flash_region_status_t flash_region_log_audit(flash_region_id_t id, bool *remembered, bool *agrees)
+{
+    const flash_region_t *r = flash_region_get(id);
+    if (!g_ready) return FLASH_REGION_ERR_NOT_INIT;
+    if (r == NULL || r->kind != FLASH_REGION_KIND_APPEND || remembered == NULL || agrees == NULL) {
+        return FLASH_REGION_ERR_BAD_ARG;
+    }
+    *remembered = false;
+    *agrees = true;
+    for (uint32_t i = 0; i < LOG_MEMOS; i++) {
+        log_memo_t *m = &g_log_memo[i];
+        if (!m->used || m->id != id) continue;
+        if (__atomic_exchange_n(&m->held, true, __ATOMIC_SEQ_CST)) break;
+        flash_region_status_t st = FLASH_REGION_OK;
+        if (m->known && !m->written) {
+            log_view_t now;
+            bool blank = true;
+            *remembered = true;
+            st = log_view(id, r, &now);
+            if (st == FLASH_REGION_OK && m->tail_blank) {
+                const uint32_t w = (now.active >= 0) ? (uint32_t)now.active : 0u;
+                st = log_tail_blank(&now, w, r, &blank);
+            }
+            if (st == FLASH_REGION_OK) {
+                *agrees = blank && now.banks == m->view.banks && now.active == m->view.active &&
+                          now.max_generation == m->view.max_generation &&
+                          now.crossed == m->view.crossed;
+                for (uint32_t b = 0; b < LOG_BANKS; b++) {
+                    if (!scan_same(&now.scan[b], &m->view.scan[b]) ||
+                        now.bank[b].start != m->view.bank[b].start ||
+                        now.bank[b].length != m->view.bank[b].length) *agrees = false;
+                }
+            }
+        }
+        __atomic_store_n(&m->held, false, __ATOMIC_SEQ_CST);
+        return st;
+    }
     return FLASH_REGION_OK;
 }
 

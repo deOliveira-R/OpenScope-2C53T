@@ -85,6 +85,14 @@ typedef struct {
      * nothing — the exact "write silently did nothing" failure this project
      * has already been bitten by. */
     bool     drop_programs;
+    /* When not 0: that many more programs succeed, and the one after fails with
+     * nothing written (an I/O error part-way through a record). */
+    uint32_t programs_until_fault;
+    bool     fault_armed;
+    /* Called from inside a read, once, when set: another task arriving in the
+     * middle of whatever the layer is doing. */
+    void   (*on_read)(void);
+    uint32_t on_read_after;             /* reads that pass before it is called */
     /* Lowest and highest address ever modified, so a test can assert that a
      * refused operation touched nothing anywhere. */
     uint32_t touched_lo;
@@ -105,6 +113,10 @@ static void model_init(void)
     memset(model.mem, 0xFF, MODEL_SIZE);
     model.erases = model.programs = model.bytes_programmed = model.reads = 0;
     model.drop_programs = false;
+    model.fault_armed = false;
+    model.programs_until_fault = 0;
+    model.on_read = NULL;
+    model.on_read_after = 0;
     model.touched_lo = UINT32_MAX;
     model.touched_hi = 0;
 }
@@ -129,6 +141,13 @@ static int model_read(void *ctx, uint32_t addr, void *buf, uint32_t len)
         exit(3);
     }
     model.reads++;
+    if (model.on_read != NULL && model.on_read_after != 0u) {
+        model.on_read_after--;
+    } else if (model.on_read != NULL) {
+        void (*hook)(void) = model.on_read;
+        model.on_read = NULL;
+        hook();
+    }
     memcpy(buf, model.mem + addr, len);
     return 0;
 }
@@ -167,6 +186,13 @@ static int model_program(void *ctx, uint32_t addr, const void *data, uint32_t le
     model.bytes_programmed += len;
     if (model.drop_programs) {
         return 0;                       /* claims success, writes nothing */
+    }
+    if (model.fault_armed) {
+        if (model.programs_until_fault == 0u) {
+            model.fault_armed = false;
+            return -1;
+        }
+        model.programs_until_fault--;
     }
     model_touch(addr, len);
     for (uint32_t i = 0; i < len; i++) {
@@ -826,6 +852,9 @@ static void test_append_survives_a_torn_record(void)
     uint32_t base = R(FLASH_REGION_USER_CAL)->start;
     uint32_t second_off = 8u + ((strlen(a) + 3u) & ~3u);
     model.mem[base + second_off + 8u] = 0x00;
+    /* A record is torn by a power cut, and the unit starts again: what the
+     * layer remembered of the log is gone with the RAM. */
+    CHECK_ST(flash_regions_init(&model_backend), FLASH_REGION_OK);
 
     uint8_t buf[64];
     uint32_t len = 0;
@@ -937,6 +966,295 @@ static void test_read_latest_on_empty_log(void)
  * main
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* ═══════════════════════════════════════════════════════════════════
+ * What a log remembers (flash_regions.c): a save costs what it writes, and
+ * what is remembered always equals a scan.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static const flash_region_id_t LOGS[] = {
+    FLASH_REGION_USER_CAL, FLASH_REGION_SETTINGS, FLASH_REGION_SESSION,
+};
+#define N_LOGS (sizeof LOGS / sizeof LOGS[0])
+
+/* The memo of `id` agrees with the flash; returns whether there is one. */
+static bool audit_at(flash_region_id_t id, int line)
+{
+    bool remembered = false, agrees = false;
+    flash_region_status_t st = flash_region_log_audit(id, &remembered, &agrees);
+    if (st != FLASH_REGION_OK || !agrees) {
+        printf("  FAIL (line %d): what is remembered of %s differs from a scan (%s)\n",
+               line, R(id)->name, flash_region_strerror(st));
+        current_failed++;
+    }
+    return remembered;
+}
+#define AUDIT(id) audit_at((id), __LINE__)
+
+static void test_every_shipped_log_is_remembered(void)
+{
+    fresh();
+    uint32_t logs = 0;
+    for (uint32_t i = 0; i < FLASH_REGION_COUNT; i++) {
+        if (flash_region_table[i].kind != FLASH_REGION_KIND_APPEND) continue;
+        logs++;
+        uint8_t p[16] = { (uint8_t)i };
+        CHECK_ST(flash_region_append((flash_region_id_t)i, p, sizeof p), FLASH_REGION_OK);
+        CHECK(AUDIT((flash_region_id_t)i), "%s is an append log the layer does not remember: "
+              "raise LOG_MEMOS", flash_region_table[i].name);
+    }
+    CHECK(logs == N_LOGS, "the table has %u append logs, this suite knows %u", logs, (unsigned)N_LOGS);
+}
+
+/* The defect this exists for: every save read the whole log (each record's CRC,
+ * then the rest of the bank). The reads of a save must not grow with the log. */
+static void test_a_save_does_not_read_the_log_again(void)
+{
+    fresh();
+    uint8_t p[300];
+    memset(p, 0x11, sizeof p);
+    CHECK_ST(flash_region_log_save(FLASH_REGION_SETTINGS, p, sizeof p, NULL), FLASH_REGION_OK);
+
+    uint32_t first = 0, worst = 0;
+    for (uint32_t i = 0; i < 60u; i++) {
+        p[0] = (uint8_t)(i + 1u);
+        const uint32_t before = model.reads;
+        bool moved = false;
+        CHECK_ST(flash_region_log_save(FLASH_REGION_SETTINGS, p, sizeof p, &moved), FLASH_REGION_OK);
+        CHECK(!moved, "60 records of 300 B fit a 32 KB bank");
+        const uint32_t reads = model.reads - before;
+        if (i == 0u) first = reads;
+        if (reads > worst) worst = reads;
+    }
+    /* Compare with the newest (elision), then read back what was programmed:
+     * a few chunks per record, the same with 1 record in the log or with 60. */
+    CHECK(worst <= first + 2u, "a save's reads grew with the log: %u with one record, %u at worst",
+          first, worst);
+    CHECK(first <= 4u * (sizeof p / 64u + 2u), "a save of %u B took %u reads", (unsigned)sizeof p, first);
+
+    /* Reading the newest back, and the log's occupancy, cost no scan either. */
+    uint8_t back[300];
+    uint32_t len = 0, before = model.reads;
+    CHECK_ST(flash_region_read_latest(FLASH_REGION_SETTINGS, back, sizeof back, &len), FLASH_REGION_OK);
+    CHECK(model.reads - before == 1u, "read_latest took %u reads", model.reads - before);
+    CHECK(len == sizeof p && memcmp(back, p, len) == 0, "the newest record is wrong");
+    before = model.reads;
+    CHECK_ST(flash_region_log_info(FLASH_REGION_SETTINGS, NULL, NULL, &len), FLASH_REGION_OK);
+    CHECK(model.reads == before && len == 61u, "log_info: %u reads, %u records", model.reads - before, len);
+    CHECK(AUDIT(FLASH_REGION_SETTINGS), "the settings log is not remembered");
+}
+
+static uint32_t rnd_state;
+static uint32_t rnd(void)
+{
+    rnd_state = rnd_state * 1664525u + 1013904223u;
+    return rnd_state >> 8;
+}
+
+/* Saves of random sizes into the three logs, through bank moves, unchanged
+ * saves, reads and "power cycles", against a model of what each log must hold.
+ * After every step what is remembered equals a scan. */
+static void test_remembered_view_equals_a_scan(void)
+{
+    fresh();
+    rnd_state = 0xC0FFEEu;
+    static uint8_t want[N_LOGS][FLASH_REGION_RECORD_MAX];
+    uint32_t want_len[N_LOGS] = { 0 };
+    uint32_t moves = 0, cycles = 0;
+
+    for (uint32_t step = 0; step < 4000u; step++) {
+        const uint32_t k = rnd() % N_LOGS;
+        const flash_region_id_t id = LOGS[k];
+        const uint32_t what = rnd() % 16u;
+        if (what == 0u) {                           /* the unit starts again */
+            CHECK_ST(flash_regions_init(&model_backend), FLASH_REGION_OK);
+            cycles++;
+        } else if (what <= 2u && want_len[k] != 0u) {   /* the same again: elided */
+            const uint32_t programs = model.programs;
+            CHECK_ST(flash_region_log_save(id, want[k], want_len[k], NULL), FLASH_REGION_OK);
+            CHECK(model.programs == programs, "an unchanged save programmed flash");
+        } else {
+            uint8_t p[FLASH_REGION_RECORD_MAX];
+            const uint32_t len = 1u + rnd() % ((what < 6u) ? FLASH_REGION_RECORD_MAX : 400u);
+            for (uint32_t i = 0; i < len; i++) p[i] = (uint8_t)rnd();
+            bool moved = false;
+            CHECK_ST(flash_region_log_save(id, p, len, &moved), FLASH_REGION_OK);
+            if (moved) moves++;
+            memcpy(want[k], p, len);
+            want_len[k] = len;
+        }
+        for (uint32_t j = 0; j < N_LOGS; j++) {
+            (void)AUDIT(LOGS[j]);
+            uint8_t back[FLASH_REGION_RECORD_MAX];
+            uint32_t len = 0;
+            const flash_region_status_t st = flash_region_read_latest(LOGS[j], back, sizeof back, &len);
+            if (want_len[j] == 0u) {
+                CHECK_ST(st, FLASH_REGION_ERR_NOT_FOUND);
+            } else {
+                CHECK_ST(st, FLASH_REGION_OK);
+                CHECK(len == want_len[j] && memcmp(back, want[j], len) == 0,
+                      "step %u: %s does not hold what was last saved", step, R(LOGS[j])->name);
+            }
+        }
+        if (current_failed) return;
+    }
+    CHECK(moves > 20u && cycles > 100u, "the run made %u bank moves and %u restarts", moves, cycles);
+}
+
+/* A log's flash written by another path of this layer (it is a writable region
+ * to flash_region_write and flash_region_erase): the memo must not outlive it.
+ * Junk after the log's end is what issue #57's check refuses to append behind. */
+static void test_a_write_by_another_path_drops_what_is_remembered(void)
+{
+    fresh();
+    const flash_region_id_t id = FLASH_REGION_SETTINGS;
+    uint8_t p[100];
+    memset(p, 0x31, sizeof p);
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_OK);
+    p[0] = 0x32;
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_OK);   /* tail now known blank */
+
+    const uint8_t junk[4] = { 0x12, 0x34, 0x56, 0x78 };
+    CHECK_ST(flash_region_write(id, 0x3000u, junk, sizeof junk), FLASH_REGION_OK);
+    (void)AUDIT(id);
+    uint8_t *snap = snapshot();
+    p[0] = 0x33;
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_ERR_LOG_DAMAGED);
+    CHECK(unchanged_since(snap), "an append behind junk modified flash");
+    free(snap);
+
+    /* The save moves to the other bank, as it does after a reboot. */
+    bool moved = false;
+    CHECK_ST(flash_region_log_save(id, p, sizeof p, &moved), FLASH_REGION_OK);
+    CHECK(moved, "the save did not move banks");
+    (void)AUDIT(id);
+
+    /* An erase of the bank in use by the plain path: the log is empty after it. */
+    const uint32_t half = R(id)->length / 2u;
+    CHECK_ST(flash_region_erase(id, half, half), FLASH_REGION_OK);
+    CHECK_ST(flash_region_erase(id, 0u, half), FLASH_REGION_OK);
+    uint8_t back[100];
+    uint32_t len = 0;
+    CHECK_ST(flash_region_read_latest(id, back, sizeof back, &len), FLASH_REGION_ERR_NOT_FOUND);
+    (void)AUDIT(id);
+
+    /* And flash_region_reset(), with a record remembered. */
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_OK);
+    CHECK_ST(flash_region_reset(id), FLASH_REGION_OK);
+    CHECK_ST(flash_region_read_latest(id, back, sizeof back, &len), FLASH_REGION_ERR_NOT_FOUND);
+    (void)AUDIT(id);
+
+    /* A writer outside the layer says so. */
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_OK);
+    model.mem[R(id)->start + 0x2000u] = 0x00;
+    flash_regions_logs_forget();
+    p[0] = 0x34;
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_ERR_LOG_DAMAGED);
+}
+
+static void hook_reads_the_log_of_usercal(void);
+
+/* A save that fails after its header went down leaves a torn record on the
+ * flash. The memo was dropped before the first byte: the next save scans, steps
+ * over the torn record and lands behind it. */
+static void test_a_failed_save_is_not_remembered(void)
+{
+    fresh();
+    const flash_region_id_t id = FLASH_REGION_USER_CAL;
+    uint8_t a[80], b[80], c[80];
+    memset(a, 0xA1, sizeof a);
+    memset(b, 0xB2, sizeof b);
+    memset(c, 0xC3, sizeof c);
+    CHECK_ST(flash_region_append(id, a, sizeof a), FLASH_REGION_OK);
+    CHECK(AUDIT(id), "nothing remembered after an append");
+
+    model.fault_armed = true;
+    model.programs_until_fault = 1u;            /* the header lands, the payload does not */
+    CHECK_ST(flash_region_append(id, b, sizeof b), FLASH_REGION_ERR_IO);
+    CHECK(!AUDIT(id), "a view is still remembered after a failed append");
+
+    uint8_t back[80];
+    uint32_t len = 0, records = 0;
+    CHECK_ST(flash_region_read_latest(id, back, sizeof back, &len), FLASH_REGION_OK);
+    CHECK(len == sizeof a && memcmp(back, a, len) == 0, "the newest whole record is not the first");
+
+    CHECK_ST(flash_region_append(id, c, sizeof c), FLASH_REGION_OK);
+    CHECK_ST(flash_region_read_latest(id, back, sizeof back, &len), FLASH_REGION_OK);
+    CHECK(len == sizeof c && memcmp(back, c, len) == 0, "the save after a failed one is not the newest");
+    CHECK_ST(flash_region_log_info(id, NULL, NULL, &records), FLASH_REGION_OK);
+    CHECK(records == 2u, "expected 2 whole records, saw %u", records);
+    (void)AUDIT(id);
+
+    /* The same failure with another task reading the log between the header
+     * and the payload: its scan is its own, it is not what the log remembers. */
+    uint8_t d[80];
+    memset(d, 0xD4, sizeof d);
+    model.fault_armed = true;
+    model.programs_until_fault = 1u;
+    model.on_read = hook_reads_the_log_of_usercal;
+    model.on_read_after = 1u;                   /* past the compare with the newest (differs in its first read) */
+    CHECK_ST(flash_region_append(id, d, sizeof d), FLASH_REGION_ERR_IO);
+    CHECK(model.on_read == NULL, "the other task never ran");
+    CHECK(!AUDIT(id), "a view is remembered after a failed append another task read during");
+    CHECK_ST(flash_region_read_latest(id, back, sizeof back, &len), FLASH_REGION_OK);
+    CHECK(len == sizeof c && memcmp(back, c, len) == 0, "the newest whole record is not the third");
+}
+
+/* Another task arrives while a save is under way (here: from inside one of the
+ * save's reads). It reads the log for itself and may not disturb the memo; what
+ * it WRITES into the log drops the memo. */
+static uint32_t hook_records;
+static flash_region_status_t hook_st;
+static void hook_reads_the_log(void)
+{
+    uint8_t back[64];
+    uint32_t len = 0;
+    hook_st = flash_region_read_latest(FLASH_REGION_SETTINGS, back, sizeof back, &len);
+    if (hook_st == FLASH_REGION_OK) {
+        hook_st = flash_region_log_info(FLASH_REGION_SETTINGS, NULL, NULL, &hook_records);
+    }
+}
+static void hook_reads_the_log_of_usercal(void)
+{
+    uint8_t back[80];
+    uint32_t len = 0;
+    hook_st = flash_region_read_latest(FLASH_REGION_USER_CAL, back, sizeof back, &len);
+}
+static void hook_writes_into_the_log(void)
+{
+    const uint8_t junk[4] = { 1, 2, 3, 4 };
+    hook_st = flash_region_write(FLASH_REGION_SETTINGS, 0x4000u, junk, sizeof junk);
+}
+
+static void test_another_task_during_a_save(void)
+{
+    fresh();
+    const flash_region_id_t id = FLASH_REGION_SETTINGS;
+    uint8_t p[48];
+    memset(p, 0x51, sizeof p);
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_OK);
+
+    p[0] = 0x52;
+    hook_st = FLASH_REGION_ERR_IO;
+    hook_records = 0;
+    model.on_read = hook_reads_the_log;
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_OK);
+    CHECK_ST(hook_st, FLASH_REGION_OK);
+    CHECK(hook_records == 1u, "the reader saw %u records while the second was being saved", hook_records);
+    CHECK(AUDIT(id), "nothing remembered after the save");
+    uint32_t records = 0;
+    CHECK_ST(flash_region_log_info(id, NULL, NULL, &records), FLASH_REGION_OK);
+    CHECK(records == 2u, "expected 2 records, saw %u", records);
+
+    p[0] = 0x53;
+    hook_st = FLASH_REGION_ERR_IO;
+    model.on_read = hook_writes_into_the_log;
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_OK);
+    CHECK_ST(hook_st, FLASH_REGION_OK);
+    (void)AUDIT(id);
+    p[0] = 0x54;                                 /* junk now lies behind the log's end */
+    CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_ERR_LOG_DAMAGED);
+}
+
 int main(void)
 {
     printf("=== W25Q region layer ===\n");
@@ -976,6 +1294,15 @@ int main(void)
     run("append rejects non-append regions", test_append_rejects_non_append_regions);
     run("read_latest on an empty log", test_read_latest_on_empty_log);
     run("a log's second bank refuses direct access", test_a_log_bank_refuses_direct_access);
+
+    run("every append log of the table is remembered", test_every_shipped_log_is_remembered);
+    run("a save does not read the log again", test_a_save_does_not_read_the_log_again);
+    run("what is remembered equals a scan (random saves, moves, restarts)",
+        test_remembered_view_equals_a_scan);
+    run("a write by another path drops what is remembered",
+        test_a_write_by_another_path_drops_what_is_remembered);
+    run("a failed save is not remembered", test_a_failed_save_is_not_remembered);
+    run("another task during a save", test_another_task_during_a_save);
 
     printf("\n%d tests, %d failed\n", tests_run, tests_failed);
     if (tests_failed == 0) {

@@ -120,6 +120,12 @@ void cmd_fpga_core(const char *args)
                          (unsigned long)fpga_frames_misdirected(FPGA_CORE_CAPTURE),
                          (unsigned long)fpga_frames_misdirected(FPGA_CORE_BUS));
     }
+    if (fpga_core_kind() == FPGA_CORE_BUS) {
+        /* What follows is the capture core's identity and counters; a bus core
+         * has its own (it used to be reported here as "NOT USABLE: no valid identity"). */
+        usb_send_str("core: a bus core is not a capture core: its identity and counters are in: bus stat\r\n");
+        return;
+    }
     if (!fpga_acq_core_ok())
         usb_debug_printf("core: no usable core; register writes asked for and not sent: %lu\r\n",
                          (unsigned long)fpga_acq_reg_writes_refused());

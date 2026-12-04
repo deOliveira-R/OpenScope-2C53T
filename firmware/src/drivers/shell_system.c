@@ -597,6 +597,24 @@ void cmd_settings(void)
                      (unsigned long)cs->saves_failed,
                      (unsigned long)cs->saves_disabled,
                      (long)cs->last_save_status);
+    /* The log itself, and what the region layer remembers of it against a scan
+     * made now (flash_regions.c, "What a log remembers"). */
+    {
+        uint32_t used = 0, free_ = 0, records = 0;
+        bool remembered = false, agrees = false;
+        const flash_region_status_t li = flash_region_log_info(FLASH_REGION_SETTINGS, &used, &free_, &records);
+        const flash_region_status_t au = flash_region_log_audit(FLASH_REGION_SETTINGS, &remembered, &agrees);
+        if (li != FLASH_REGION_OK || au != FLASH_REGION_OK) {
+            usb_debug_printf("log           : not read (%s, %s)\r\n", flash_region_strerror(li),
+                             flash_region_strerror(au));
+        } else {
+            usb_debug_printf("log           : %lu records, %lu of %lu bytes of the bank in use; %s\r\n",
+                             (unsigned long)records, (unsigned long)used, (unsigned long)(used + free_),
+                             !remembered ? "nothing remembered (the next save scans it)"
+                             : agrees    ? "remembered, and a scan made now agrees"
+                                         : "REMEMBERED WRONGLY: a scan made now differs");
+        }
+    }
     usb_send_str("(a change carries only if a later button press or an "
                  "orderly power-off follows it - see settings_store.h)\r\n");
 }

@@ -232,7 +232,13 @@ flash_region_status_t flash_regions_erase_abs(uint32_t addr, uint32_t len);
  * there, so a power cut at any moment leaves the newest complete record readable.
  * flash_region_append() is the step that never erases: it returns
  * FLASH_REGION_ERR_FULL, or FLASH_REGION_ERR_LOG_DAMAGED when anything after the
- * log's end is not blank (issue #57), and changes nothing. */
+ * log's end is not blank (issue #57), and changes nothing.
+ *
+ * The layer remembers each log's view once it has scanned it, so a save costs
+ * what it writes and not a read of the whole log; flash_regions.c, "What a log
+ * remembers", has the rule that keeps this equal to a scan. One task saves a
+ * given log at a time (as before: two appends at once would both write the same
+ * slot); a reader in another task is safe. */
 #define FLASH_REGION_RECORD_MAX  1024u
 
 flash_region_status_t flash_region_append(flash_region_id_t id,
@@ -258,6 +264,16 @@ flash_region_status_t flash_region_log_info(flash_region_id_t id,
                                             uint32_t *bytes_used,
                                             uint32_t *bytes_free,
                                             uint32_t *valid_records);
+
+/* What the layer remembers of a log (its view, kept between saves so that a
+ * save does not read the whole log again) against a scan of the flash made now.
+ * *remembered: something is remembered of it; *agrees: and it is what the scan
+ * gives (true when nothing is remembered). A diagnostic: reads both banks. */
+flash_region_status_t flash_region_log_audit(flash_region_id_t id, bool *remembered, bool *agrees);
+
+/* Drops what is remembered of every log. For a writer that changed log flash
+ * without going through this layer (flash_fs_raw_*: the bench's `flash wtest`). */
+void flash_regions_logs_forget(void);
 
 /* ── Counters ────────────────────────────────────────────────────────
  * Cheap and worth having: "refused" climbing is how a caller with a bad address

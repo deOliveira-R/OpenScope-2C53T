@@ -332,6 +332,10 @@ static void ram_reset(void)
 /* main() up to the scheduler: the settings load, which loads the snapshot. */
 static void boot_load(void)
 {
+    /* settings_store_init() on the unit: the region layer starts again, and
+     * with it what it remembered of the logs. (Not where a test took the
+     * storage away: that boot is the one without it.) */
+    if (flash_regions_ready() && flash_regions_bind_w25q() != FLASH_REGION_OK) { printf("FATAL: region layer\n"); exit(2); }
     ram_reset();
     (void)settings_store_load_and_apply();
     g_log[0] = '\0';
@@ -554,11 +558,13 @@ static void logs_back(void)
     memcpy(nor + flash_region_table[FLASH_REGION_SETTINGS].start, g_logs, region_len(FLASH_REGION_SETTINGS));
     memcpy(nor + flash_region_table[FLASH_REGION_SESSION].start, g_logs + 0x10000u, region_len(FLASH_REGION_SESSION));
     memcpy(nor + flash_region_table[FLASH_REGION_SESSION_B].start, g_logs + 0x11000u, region_len(FLASH_REGION_SESSION_B));
+    flash_regions_logs_forget();         /* written around the layer */
 }
 static void session_log_blank(void)
 {
     memset(nor + flash_region_table[FLASH_REGION_SESSION].start, 0xFF, region_len(FLASH_REGION_SESSION));
     memset(nor + flash_region_table[FLASH_REGION_SESSION_B].start, 0xFF, region_len(FLASH_REGION_SESSION_B));
+    flash_regions_logs_forget();         /* written around the layer */
 }
 
 static char g_out[4096];
@@ -1393,6 +1399,7 @@ static void test_flash(void)
     (void)session_snapshot_log_info(&used, NULL, NULL);
     nor[flash_region_table[FLASH_REGION_SESSION].start + used + 1u] = 0x00u;
     nor[flash_region_table[FLASH_REGION_SESSION_B].start + used + 1u] = 0x00u;
+    flash_regions_logs_forget();         /* written around the layer */
     const uint32_t e0 = nor_erases[1];
     CHECK(power_off() && nor_erases[1] == e0 + 1u && log_records() == 1);
     boot();

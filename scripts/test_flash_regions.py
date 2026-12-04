@@ -141,7 +141,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         expect_fail=("append is elided when unchanged",),
     ),
     Mutation(
-        name="page-boundary splitting in program_verified()",
+        name="page-boundary splitting in program_pages()",
         old="""        uint32_t page_left = FLASH_REGION_PAGE_SIZE - ((addr + done) % FLASH_REGION_PAGE_SIZE);
         uint32_t n = len - done;
         if (n > page_left) n = page_left;
@@ -155,6 +155,50 @@ MUTATIONS: tuple[Mutation, ...] = (
         old="""    if (!bitcompat) {""",
         new="""    if (!bitcompat && addr == 0xFFFFFFFFu) {""",
         expect_fail=("write needing a bit set is refused, not erased",),
+    ),
+    # What a log remembers: each rule of the memo, deleted.
+    Mutation(
+        name="use of the remembered view (every save scans the log again)",
+        old="""        if (m->known) {
+            *v = m->view;""",
+        new="""        if (m->known && id == FLASH_REGION_COUNT) {
+            *v = m->view;""",
+        expect_fail=("a save does not read the log again",),
+    ),
+    Mutation(
+        name="mark on the memo of a log whose flash is written",
+        old="""                m->written = true;""",
+        new="""                (void)m;""",
+        expect_fail=(
+            "a write by another path drops what is remembered",
+            "another task during a save",
+        ),
+    ),
+    Mutation(
+        name="drop of the memo before the record's first byte",
+        old="""    if (m != NULL) m->known = false;     /* until the record is whole */
+""",
+        new="",
+        expect_fail=("a failed save is not remembered",),
+    ),
+    Mutation(
+        name="one call per memo (a second task scans for itself)",
+        old="""        if (__atomic_exchange_n(&m->held, true, __ATOMIC_SEQ_CST)) break;   /* in use */
+""",
+        new="",
+        expect_fail=("a failed save is not remembered",),
+    ),
+    Mutation(
+        name="blank-tail check of a log just scanned (issue #57)",
+        old="""    if (m == NULL || !m->tail_blank) {""",
+        new="""    if (m == NULL) {""",
+        expect_fail=("a write by another path drops what is remembered",),
+    ),
+    Mutation(
+        name="forget on request (a writer outside the layer)",
+        old="""    for (uint32_t i = 0; i < LOG_MEMOS; i++) g_log_memo[i].written = true;""",
+        new="""    (void)g_log_memo;""",
+        expect_fail=("a write by another path drops what is remembered",),
     ),
 )
 

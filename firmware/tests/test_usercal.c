@@ -75,6 +75,11 @@ static const flash_region_backend_t backend = { m_read, m_erase, m_program, NULL
 
 static void power_cycle(void)
 {
+    if (powered && flash_regions_ready()) {     /* what the layer remembers of the log equals a scan */
+        bool remembered = false, agrees = false;
+        CHECK(flash_region_log_audit(FLASH_REGION_USER_CAL, &remembered, &agrees) == FLASH_REGION_OK && agrees,
+              "what is remembered of the usercal log differs from a scan");
+    }
     powered = true;
     program_budget = -1;
     CHECK(flash_regions_init(&backend) == FLASH_REGION_OK, "region layer init");
@@ -83,6 +88,7 @@ static void power_cycle(void)
 static void chip_blank(void)
 {
     memset(chip, 0xFF, FLASH_REGION_CHIP_SIZE);
+    flash_regions_logs_forget();         /* written around the layer */
     erases = 0;
     power_cycle();
 }
@@ -436,6 +442,7 @@ static void test_torn_and_damaged(void)
      * what NOR rot (and a stray program) can do. */
     CHECK(chip[base + used - USERCAL_REC_LEN] == 'O', "located the newest record");
     chip[base + used - USERCAL_REC_LEN] &= 0x0F;
+    flash_regions_logs_forget();         /* written around the layer */
     power_cycle();
     CHECK(usercal_store_load(&out) == USERCAL_ST_OK && same(&a, &out), "rotten newest record skipped");
 }

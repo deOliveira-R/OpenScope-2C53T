@@ -456,9 +456,26 @@ static void fresh_device(void)
     }
 }
 
+/* What the region layer remembers of each log equals a scan of the flash
+ * (flash_regions.c, "What a log remembers"). Checked at the end of every
+ * powered session of this suite, so through each power-cut sweep. */
+static void logs_remembered_as_scanned(void)
+{
+    if (cut.dead || !flash_regions_ready()) return;
+    for (uint32_t i = 0; i < FLASH_REGION_COUNT; i++) {
+        const flash_region_t *r = flash_region_get((flash_region_id_t)i);
+        bool remembered = false, agrees = false;
+        if (r == NULL || r->kind != FLASH_REGION_KIND_APPEND) continue;
+        const flash_region_status_t st = flash_region_log_audit((flash_region_id_t)i, &remembered, &agrees);
+        CHECK(st == FLASH_REGION_OK && agrees, "what is remembered of the %s log differs from a scan (%s)",
+              r->name, flash_region_strerror(st));
+    }
+}
+
 /* Simulate a power cycle: flash contents survive, all RAM state does not. */
 static void power_cycle(void)
 {
+    logs_remembered_as_scanned();
     model_restore_power();
     model_counters_reset();
     theme_init(THEME_DARK_BLUE);
@@ -523,7 +540,7 @@ static uint32_t forge_record(uint32_t offset, const void *payload, uint16_t len,
         (uint8_t)((crc >> 16) & 0xFF), (uint8_t)((crc >> 24) & 0xFF),
     };
     memcpy(model.mem + addr, hdr, REC_HDR_SIZE);
-    memcpy(model.mem + addr + REC_HDR_SIZE, payload, len);
+    memcpy(model.mem + addr + REC_HDR_SIZE, payload, len); flash_regions_logs_forget();   /* written around the layer */
     return offset + REC_HDR_SIZE + ((len + 3u) & ~3u);
 }
 
@@ -672,7 +689,7 @@ static void test_torn_record_falls_back_to_the_previous_one(void)
     /* Tear the newest record the way a power cut mid-program does: header
      * already programmed, payload only partly written (bits cleared). */
     uint32_t second_off = REC_HDR_SIZE + ((sizeof(device_config_t) + 3u) & ~3u);
-    model.mem[settings_start() + second_off + REC_HDR_SIZE + 4] = 0x00;
+    model.mem[settings_start() + second_off + REC_HDR_SIZE + 4] = 0x00; flash_regions_logs_forget();   /* written around the layer */
 
     power_cycle();
     device_config_t loaded;
@@ -799,7 +816,7 @@ static void test_completely_corrupt_log_falls_back_to_defaults(void)
 
     /* Clear bits all over the record: header magic intact is not required —
      * this is the "the log is rubble" case. */
-    memset(model.mem + settings_start(), 0x00, 512);
+    memset(model.mem + settings_start(), 0x00, 512); flash_regions_logs_forget();   /* written around the layer */
 
     device_config_t loaded;
     config_load_result_t r = config_load_or_defaults(&loaded);
@@ -822,7 +839,7 @@ static void test_writer_cannot_reach_a_readonly_region(void)
      * READ-ONLY and holds "factory calibration". */
     model_blank();
     /* irreplaceable content in a read-only region */
-    memset(model.mem + settings_start(), 0x5A, 301);
+    memset(model.mem + settings_start(), 0x5A, 301); flash_regions_logs_forget();   /* written around the layer */
     config_persist_stats_reset();
     model_counters_reset();
     CHECK(flash_regions_init_table(&model_backend, hostile_settings_readonly(),
@@ -2565,7 +2582,7 @@ static void test_a_compaction_cut_inside_a_sector_erase_is_never_applied(void)
     for (uint32_t k = 0; !current_failed; k++) {
         char what[48];
         snprintf(what, sizeof what, "cut inside erase #%u", (unsigned)k);
-        memcpy(model.mem, full, MODEL_SIZE);
+        memcpy(model.mem, full, MODEL_SIZE); flash_regions_logs_forget();   /* written around the layer */
         power_cycle();
 
         model_cut_power_inside_erase(k);
@@ -3069,7 +3086,7 @@ static void test_a_cut_while_making_room_keeps_the_newest_save(void)
     for (uint32_t kind = 0; kind < 3u && !current_failed; kind++) {
         const uint32_t cuts = kind == 2u ? ROOM_CUT_MAX_BYTES : ROOM_CUT_MAX_ERASES;
         for (uint32_t k = 0; k < cuts && !current_failed; k++) {
-            memcpy(model.mem, full, MODEL_SIZE);
+            memcpy(model.mem, full, MODEL_SIZE); flash_regions_logs_forget();   /* written around the layer */
             if (kind == 0u)      model_cut_power_after(UINT32_MAX, k);
             else if (kind == 1u) model_cut_power_inside_erase(k);
             else                 model_cut_power_after(k, UINT32_MAX);
@@ -3145,7 +3162,7 @@ static void test_a_save_into_an_erase_gap_stays_the_newest(void)
                 CHECK(gap_save(logs[l], GAP_TAG_OLD + i, len) == FLASH_REGION_OK,
                       "%s, %u bytes: filling the log failed", r->name, len);
             }
-            memset(model.mem + r->start + GAP_SLOT_INDEX * slot, 0xFF, slot);
+            memset(model.mem + r->start + GAP_SLOT_INDEX * slot, 0xFF, slot); flash_regions_logs_forget();   /* written around the layer */
             power_cycle();
 
             for (uint32_t k = 0; k < 2u && !current_failed; k++) {
@@ -3193,7 +3210,7 @@ static void test_every_log_keeps_its_newest_record_across_a_cut(void)
             for (uint32_t kind = 0; kind < 3u && !current_failed; kind++) {
                 const uint32_t cuts = kind == 2u ? len + ROOM_CUT_MAX_BYTES : ROOM_CUT_MAX_ERASES;
                 for (uint32_t k = 0; k < cuts && !current_failed; k++) {
-                    memcpy(model.mem, full, MODEL_SIZE);
+                    memcpy(model.mem, full, MODEL_SIZE); flash_regions_logs_forget();   /* written around the layer */
                     if (kind == 0u)      model_cut_power_after(UINT32_MAX, k);
                     else if (kind == 1u) model_cut_power_inside_erase(k);
                     else                 model_cut_power_after(k, UINT32_MAX);

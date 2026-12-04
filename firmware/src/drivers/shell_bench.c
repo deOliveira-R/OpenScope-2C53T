@@ -35,6 +35,7 @@
 #include "../util/raw_block.h"
 #include "dfu_boot.h"
 #include "flash_fs.h"
+#include "flash_regions.h"        /* flash wtest writes around the region layer: its logs' memos go */
 #include "fw_loader.h"
 #include "cal_backup.h"
 #include "can_scope.h"
@@ -908,6 +909,8 @@ void cmd_flash_wtest(const char *args)
     }
     usb_debug_printf("wtest @0x%lX: sector blank, OK to proceed\r\n", (unsigned long)addr);
 
+    flash_regions_logs_forget();         /* raw writes from here: nothing remembered of a log holds */
+
     /* Path 1: program-in-place (target erased) — ascending pattern. */
     for (uint32_t i = 0; i < TLEN; i++) b[i] = (uint8_t)i;
     if (flash_fs_raw_write_block(addr, b, TLEN) != FLASH_FS_OK) { usb_send_str("ERR: write_block#1\r\n"); goto restore; }
@@ -932,7 +935,9 @@ void cmd_flash_wtest(const char *args)
 
 restore:
     /* Restore: erase the sector back to all-0xFF (its pre-test state). */
-    if (flash_fs_raw_sector_erase(addr) != FLASH_FS_OK) { usb_send_str("ERR: restore erase\r\n"); return; }
+    const flash_fs_error_t restored = flash_fs_raw_sector_erase(addr);
+    flash_regions_logs_forget();
+    if (restored != FLASH_FS_OK) { usb_send_str("ERR: restore erase\r\n"); return; }
     {
         bool blank = true;
         for (uint32_t off = 0; off < 4096 && blank; off += sizeof(b)) {
