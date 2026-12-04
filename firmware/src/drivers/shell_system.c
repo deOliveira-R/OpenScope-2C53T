@@ -603,7 +603,9 @@ void cmd_settings(void)
         uint32_t used = 0, free_ = 0, records = 0;
         bool remembered = false, agrees = false;
         const flash_region_status_t li = flash_region_log_info(FLASH_REGION_SETTINGS, &used, &free_, &records);
+        const TickType_t t0 = xTaskGetTickCount();
         const flash_region_status_t au = flash_region_log_audit(FLASH_REGION_SETTINGS, &remembered, &agrees);
+        const unsigned long scan_ms = (unsigned long)((xTaskGetTickCount() - t0) * portTICK_PERIOD_MS);
         if (li != FLASH_REGION_OK || au != FLASH_REGION_OK) {
             usb_debug_printf("log           : not read (%s, %s)\r\n", flash_region_strerror(li),
                              flash_region_strerror(au));
@@ -613,6 +615,8 @@ void cmd_settings(void)
                              !remembered ? "nothing remembered (the next save scans it)"
                              : agrees    ? "remembered, and a scan made now agrees"
                                          : "REMEMBERED WRONGLY: a scan made now differs");
+            /* What a save cost before the layer remembered, and what the save after a bank move still costs. */
+            if (remembered) usb_debug_printf("                that scan took %lu ms\r\n", scan_ms);
         }
     }
     usb_send_str("(a change carries only if a later button press or an "

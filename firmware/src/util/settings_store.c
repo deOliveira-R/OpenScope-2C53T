@@ -259,6 +259,7 @@ config_load_result_t settings_store_load_and_apply(void)
 
     config_load_result_t r = config_load_or_defaults(&g_live);
     g_status.load_result = r;
+    config_prepare_saves();              /* the log's one long read, here and not in the first save */
 
     settings_store_apply(&g_live);
 

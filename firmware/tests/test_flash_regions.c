@@ -1041,6 +1041,44 @@ static void test_a_save_does_not_read_the_log_again(void)
     CHECK_ST(flash_region_log_info(FLASH_REGION_SETTINGS, NULL, NULL, &len), FLASH_REGION_OK);
     CHECK(model.reads == before && len == 61u, "log_info: %u reads, %u records", model.reads - before, len);
     CHECK(AUDIT(FLASH_REGION_SETTINGS), "the settings log is not remembered");
+
+    /* A boot: the store loads its record and has the log prepared. The first
+     * save of the session then costs what the others did (it read the rest of
+     * the bank, 78 ms on the unit, before flash_region_log_prepare existed). */
+    CHECK_ST(flash_regions_init(&model_backend), FLASH_REGION_OK);
+    CHECK_ST(flash_region_read_latest(FLASH_REGION_SETTINGS, back, sizeof back, &len), FLASH_REGION_OK);
+    uint8_t *snap = snapshot();
+    CHECK_ST(flash_region_log_prepare(FLASH_REGION_SETTINGS), FLASH_REGION_OK);
+    CHECK(unchanged_since(snap), "preparing a log wrote to it");
+    free(snap);
+    p[0] = 0xF0;
+    before = model.reads;
+    CHECK_ST(flash_region_log_save(FLASH_REGION_SETTINGS, p, sizeof p, NULL), FLASH_REGION_OK);
+    CHECK(model.reads - before <= worst, "the first save after a boot took %u reads, a later one %u",
+          model.reads - before, worst);
+    (void)AUDIT(FLASH_REGION_SETTINGS);
+
+    /* A bank move is the long save (it erases); the save after it is not. */
+    bool moved = false;
+    for (uint32_t i = 0; i < 200u && !moved; i++) {
+        p[0] = (uint8_t)i; p[1] = 0x77;
+        CHECK_ST(flash_region_log_save(FLASH_REGION_SETTINGS, p, sizeof p, &moved), FLASH_REGION_OK);
+    }
+    CHECK(moved, "200 more records of 300 B did not fill the bank");
+    CHECK(AUDIT(FLASH_REGION_SETTINGS), "nothing is remembered of the log after its move");
+    p[0] = 0xF1;
+    before = model.reads;
+    CHECK_ST(flash_region_log_save(FLASH_REGION_SETTINGS, p, sizeof p, &moved), FLASH_REGION_OK);
+    CHECK(!moved && model.reads - before <= worst, "the save after a bank move took %u reads, a usual one %u",
+          model.reads - before, worst);
+
+    /* Preparing a log that is damaged behind its end is not an error and
+     * hides nothing: the save reports it. */
+    model.mem[R(FLASH_REGION_SETTINGS)->start + R(FLASH_REGION_SETTINGS)->length / 2u + 0x3000u] = 0x00;
+    flash_regions_logs_forget();             /* written around the layer */
+    CHECK_ST(flash_region_log_prepare(FLASH_REGION_SETTINGS), FLASH_REGION_OK);
+    p[0] = 0xF2;
+    CHECK_ST(flash_region_append(FLASH_REGION_SETTINGS, p, sizeof p), FLASH_REGION_ERR_LOG_DAMAGED);
 }
 
 static uint32_t rnd_state;
@@ -1098,6 +1136,68 @@ static void test_remembered_view_equals_a_scan(void)
         if (current_failed) return;
     }
     CHECK(moves > 20u && cycles > 100u, "the run made %u bank moves and %u restarts", moves, cycles);
+}
+
+/* Logs written before banks existed have no bank header and may run past the
+ * middle of their region ("crossed"): they are read in place and keep taking
+ * records to the region's end. No save of this firmware makes one, so they are
+ * forged here from whole records. What is remembered of them must equal a scan
+ * too, through saves. */
+static void test_a_pre_bank_log_is_remembered_as_scanned(void)
+{
+    const flash_region_id_t id = FLASH_REGION_SETTINGS;
+    uint8_t p[248], back[248];               /* 256 B a record: the first bank holds a whole number */
+    uint32_t len = 0;
+
+    /* Past the middle: the first bank full to its last byte, three more records behind it. */
+    fresh();
+    const uint32_t mid = R(id)->length / 2u;
+    for (uint32_t i = 0; i < mid / 256u; i++) {
+        memset(p, (int)(i + 1u), sizeof p);
+        CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_OK);
+    }
+    memcpy(model.mem + R(id)->start + mid, model.mem + R(id)->start, 3u * 256u);
+    flash_regions_logs_forget();             /* written around the layer */
+    CHECK_ST(flash_region_read_latest(id, back, sizeof back, &len), FLASH_REGION_OK);
+    CHECK(len == sizeof p && back[0] == 3u, "the newest of a crossed log is the last record past the middle");
+    uint32_t used = 0, freeb = 0;
+    CHECK_ST(flash_region_log_info(id, &used, &freeb, NULL), FLASH_REGION_OK);
+    CHECK(used == mid + 3u * 256u && used + freeb == R(id)->length, "a crossed log runs to the region's end");
+    for (uint32_t i = 0; i < 3u; i++) {
+        memset(p, (int)(0xA0u + i), sizeof p);
+        const uint32_t before = model.reads;
+        bool moved = true;
+        CHECK_ST(flash_region_log_save(id, p, sizeof p, &moved), FLASH_REGION_OK);
+        CHECK(!moved && model.erases == 0, "a crossed log with room takes the record in place");
+        if (i > 0u) CHECK(model.reads - before < 20u, "save %u on a crossed log took %u reads", i, model.reads - before);
+        CHECK(AUDIT(id), "a crossed log is not remembered after a save");
+        CHECK_ST(flash_region_read_latest(id, back, sizeof back, &len), FLASH_REGION_OK);
+        CHECK(len == sizeof p && back[0] == (uint8_t)(0xA0u + i), "the save on a crossed log is not the newest");
+    }
+    CHECK_ST(flash_regions_init(&model_backend), FLASH_REGION_OK);   /* and a restart reads the same */
+    CHECK_ST(flash_region_read_latest(id, back, sizeof back, &len), FLASH_REGION_OK);
+    CHECK(len == sizeof p && back[0] == 0xA2u, "a restart does not find the last save of a crossed log");
+
+    /* Ending exactly at the middle with something that is no record behind it:
+     * nothing can be appended (the walk would run on into it once a record
+     * ended there), so the save opens the second bank. */
+    fresh();
+    for (uint32_t i = 0; i < mid / 256u; i++) {
+        memset(p, (int)(i + 1u), sizeof p);
+        CHECK_ST(flash_region_append(id, p, sizeof p), FLASH_REGION_OK);
+    }
+    memset(model.mem + R(id)->start + mid + 0x100u, 0x00, 16);
+    flash_regions_logs_forget();             /* written around the layer */
+    for (uint32_t i = 0; i < 3u; i++) {
+        memset(p, (int)(0xB0u + i), sizeof p);
+        bool moved = false;
+        CHECK_ST(flash_region_log_save(id, p, sizeof p, &moved), FLASH_REGION_OK);
+        CHECK(moved == (i == 0u), "save %u: moved %d", i, (int)moved);
+        (void)AUDIT(id);
+        CHECK_ST(flash_region_read_latest(id, back, sizeof back, &len), FLASH_REGION_OK);
+        CHECK(len == sizeof p && back[0] == (uint8_t)(0xB0u + i), "the save after the move is not the newest");
+    }
+    CHECK(AUDIT(id), "the log is not remembered after saves in its second bank");
 }
 
 /* A log's flash written by another path of this layer (it is a writable region
@@ -1299,6 +1399,7 @@ int main(void)
     run("a save does not read the log again", test_a_save_does_not_read_the_log_again);
     run("what is remembered equals a scan (random saves, moves, restarts)",
         test_remembered_view_equals_a_scan);
+    run("a log from before banks is remembered as scanned", test_a_pre_bank_log_is_remembered_as_scanned);
     run("a write by another path drops what is remembered",
         test_a_write_by_another_path_drops_what_is_remembered);
     run("a failed save is not remembered", test_a_failed_save_is_not_remembered);

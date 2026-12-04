@@ -195,6 +195,25 @@ MUTATIONS: tuple[Mutation, ...] = (
         expect_fail=("a write by another path drops what is remembered",),
     ),
     Mutation(
+        name="preparation of the log after a bank move",
+        old="""    if (st == FLASH_REGION_OK && went) (void)flash_region_log_prepare(id);
+""",
+        new="",
+        expect_fail=("a save does not read the log again",),
+    ),
+    Mutation(
+        name="blank-tail read in flash_region_log_prepare()",
+        old="""        if (st == FLASH_REGION_OK && blank) m->tail_blank = true;""",
+        new="""        (void)blank;""",
+        expect_fail=("a save does not read the log again",),
+    ),
+    Mutation(
+        name="blank answer required in flash_region_log_prepare()",
+        old="""        if (st == FLASH_REGION_OK && blank) m->tail_blank = true;""",
+        new="""        if (st == FLASH_REGION_OK) m->tail_blank = true;""",
+        expect_fail=("a save does not read the log again",),
+    ),
+    Mutation(
         name="forget on request (a writer outside the layer)",
         old="""    for (uint32_t i = 0; i < LOG_MEMOS; i++) g_log_memo[i].written = true;""",
         new="""    (void)g_log_memo;""",

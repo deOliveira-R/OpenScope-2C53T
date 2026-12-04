@@ -231,6 +231,7 @@ const char *const ui_perf_name[UI_PERF_COUNT] = {
     [UI_PERF_INFO_BAR]      = "info bar",
     [UI_PERF_REDRAW_ALL]    = "whole screen (redraw all)",
     [UI_PERF_LOOP]          = "display loop pass (after its wake-up)",
+    [UI_PERF_SETTINGS_SAVE] = "settings save (input task, a flush that wrote)",
 };
 volatile uint32_t ui_scope_live_draws  = 0;
 volatile uint32_t ui_redraw_all_count  = 0;   /* DCMD_REDRAW_ALL handled (any mode) */

@@ -265,6 +265,15 @@ flash_region_status_t flash_region_log_info(flash_region_id_t id,
                                             uint32_t *bytes_free,
                                             uint32_t *valid_records);
 
+/* Scans the log now if the layer does not remember it, and reads the rest of
+ * its bank (the blank check an append makes once per scan), so that the next
+ * save costs only what it writes. For the boot, after a store has loaded its
+ * record: without it the first save of the session reads up to a whole bank
+ * (78 ms for the settings log, in the input task, 2026-12-04). Changes
+ * nothing on the flash; a log that is damaged behind its end is found by the
+ * save, as before. */
+flash_region_status_t flash_region_log_prepare(flash_region_id_t id);
+
 /* What the layer remembers of a log (its view, kept between saves so that a
  * save does not read the whole log again) against a scan of the flash made now.
  * *remembered: something is remembered of it; *agrees: and it is what the scan

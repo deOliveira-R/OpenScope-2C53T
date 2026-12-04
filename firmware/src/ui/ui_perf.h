@@ -35,6 +35,8 @@ enum {
     UI_PERF_INFO_BAR,       /* the bottom bar, whole (only when what it shows changed) */
     UI_PERF_REDRAW_ALL,     /* the whole screen: both bars and the body */
     UI_PERF_LOOP,           /* one pass of the display loop, from its wake-up (the wait is not in it) */
+    UI_PERF_SETTINGS_SAVE,  /* not a paint: a settings flush that wrote, in the input task (it holds up
+                             * the display and the acquisition, both of lower priority, for that long) */
     UI_PERF_COUNT
 };
 

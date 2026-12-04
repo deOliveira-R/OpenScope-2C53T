@@ -885,6 +885,23 @@ static void test_acquire_without_peak(void)
           idle == 0 && lit == 1 && then == 0 && dimmed == 1 &&
           !osc_menu_item_acts(OSC_ROW_TRIGGER, OSC_TRIG_ACQ) && osc_menu_item_acts(OSC_ROW_TRIGGER, OSC_TRIG_MODE));
     t_core_peak = true;
+
+    /* the footer's note is about the page as the key left it: a core with peak loaded under
+     * "Kept: core has no peak" ends it (it stayed until the next key), in the same paint as the row */
+    open_in(OSC_ROW_TRIGGER);
+    t_ops.acq_core_peak = f_core_peak;
+    t_core_peak = false;
+    down(OSC_TRIG_ACQ);
+    (void)env_key(BTN_RIGHT);
+    g_gate_primed = false;
+    (void)frames(1);
+    const int said = strcmp(note(), "Kept: core has no peak") == 0, kept = frames(20);
+    const int still = strcmp(note(), "Kept: core has no peak") == 0;
+    t_core_peak = true;
+    const int gone = note()[0] == '\0', one = frames(1), none = frames(20);
+    CHECK("a note stays while nothing on the page moves, and goes when the core under the page gains peak "
+          "records: one paint", said && kept == 0 && still && gone && one == 1 && none == 0);
+    (void)env_key(BTN_RIGHT);                            /* back to normal for the tests after this one */
 }
 
 /* ── the router: who is asked, in which order ──────────────────────── */

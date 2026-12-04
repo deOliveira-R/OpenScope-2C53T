@@ -46,6 +46,7 @@
 #include "battery.h"
 #include "dfu_boot.h"
 #include "flash_regions.h"
+#include "../ui/ui_perf.h"  /* a settings save's time (ui dump) */
 #include "fpga_bus.h"       /* the Bus posture: the bus core, its ring */
 #include "bus_setup.h"      /* ... the wires found */
 #include "../ui/bus_auto.h" /* ... set up from the lines at entry */
@@ -216,7 +217,9 @@ void input_autooff_poll(void)
          * flush below) or re-raises the flag for the next pass. */
         g_settings_flush_req = false;
         const uint32_t seq = g_flush_req_seq;
+        const uint32_t c0 = DWT->CYCCNT;
         g_flush_outcome = settings_store_flush_ex(now);
+        if (g_flush_outcome == SETTINGS_FLUSH_SAVED) ui_perf_since(UI_PERF_SETTINGS_SAVE, c0);
         g_flush_done_seq = seq;
     }
     settings_reset_service();          /* the shell's `reset settings CONFIRM` */
@@ -524,7 +527,8 @@ void ui_env_screenshot(void)
  * test-settings-notify. */
 static void settings_after_key(void)
 {
-    (void)settings_store_service(settings_now_ms());
+    const uint32_t c0 = DWT->CYCCNT;
+    if (settings_store_service(settings_now_ms())) ui_perf_since(UI_PERF_SETTINGS_SAVE, c0);
 }
 
 /* ═══════════════════════════════════════════════════════════════════

@@ -1294,12 +1294,39 @@ bool flash_region_save_active(void)
     return g_log_saves_active != 0u;
 }
 
+flash_region_status_t flash_region_log_prepare(flash_region_id_t id)
+{
+    const flash_region_t *r = flash_region_get(id);
+    if (!g_ready) return FLASH_REGION_ERR_NOT_INIT;
+    if (r == NULL || r->kind != FLASH_REGION_KIND_APPEND) return FLASH_REGION_ERR_BAD_ARG;
+
+    log_view_t v;
+    log_memo_t *m;
+    flash_region_status_t st = log_view_take(id, r, &v, &m);
+    if (st != FLASH_REGION_OK || m == NULL) {
+        return st;                       /* no memo to keep the answer in */
+    }
+    if (!m->tail_blank) {
+        bool blank = false;
+        st = log_tail_blank(&v, (v.active >= 0) ? (uint32_t)v.active : 0u, r, &blank);
+        if (st == FLASH_REGION_OK && blank) m->tail_blank = true;
+    }
+    log_view_release(m);
+    return st;
+}
+
 flash_region_status_t flash_region_log_save(flash_region_id_t id, const void *data,
                                             uint32_t len, bool *moved)
 {
+    bool went = false;
     (void)__atomic_add_fetch(&g_log_saves_active, 1u, __ATOMIC_SEQ_CST);
-    const flash_region_status_t st = log_save_locked_out(id, data, len, moved);
+    const flash_region_status_t st = log_save_locked_out(id, data, len, &went);
+    /* The move wrote around the memo (it erased a bank), so the save after it
+     * would scan and read the new bank's tail. Done here instead, inside the
+     * one save that is long anyway (the erase). Its outcome is not the save's. */
+    if (st == FLASH_REGION_OK && went) (void)flash_region_log_prepare(id);
     (void)__atomic_sub_fetch(&g_log_saves_active, 1u, __ATOMIC_SEQ_CST);
+    if (moved != NULL) *moved = went;
     return st;
 }
 
@@ -1398,6 +1425,12 @@ flash_region_status_t flash_region_log_audit(flash_region_id_t id, bool *remembe
                         now.bank[b].length != m->view.bank[b].length) *agrees = false;
                 }
             }
+        }
+        /* Written by another task while this scan ran: the two are not of the
+         * same flash, and the memo is rebuilt at its next use anyway. */
+        if (m->written) {
+            *remembered = false;
+            *agrees = true;
         }
         __atomic_store_n(&m->held, false, __ATOMIC_SEQ_CST);
         return st;

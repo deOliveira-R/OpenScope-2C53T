@@ -143,16 +143,24 @@ bool osc_menu_screen_paints(uint16_t groups)
  * closes the page (key_model.c map_osc_menu). */
 static uint8_t s_opener = BTN_NONE;
 /* A one-line result of the last key ("Keep one CH on"); "" = show the hint.
+ * A note is about the page as that key left it, so it is shown only while
+ * that still holds:
  * s_note_opens: the osc_menu_state()->opens it was written under. A note
- * from an earlier visit (or from before a deep-link jump) is not shown. */
-static char    s_note[28];
-static uint8_t s_note_opens;
+ * from an earlier visit (or from before a deep-link jump) is not shown.
+ * s_note_facts: page_facts() after that key. A value or a row's dimming that
+ * moved since without a key (a shell set, a design loaded under the page)
+ * ends the note: "Kept: core has no peak" stayed under a core that has it. */
+static char     s_note[28];
+static uint8_t  s_note_opens;
+static uint32_t s_note_facts;
+
+static uint32_t page_facts(void);
 
 uint8_t osc_menu_screen_opener(void) { return s_opener; }
 
 const char *osc_menu_screen_note(void)
 {
-    return (s_note[0] && s_note_opens == osc_menu_state()->opens) ? s_note : "";
+    return (s_note[0] && s_note_opens == osc_menu_state()->opens && s_note_facts == page_facts()) ? s_note : "";
 }
 
 static void note(const char *t) { snprintf(s_note, sizeof s_note, "%s", t); }
@@ -271,6 +279,7 @@ static osc_result_t page_key(osc_key_t k)
     if (r != OSC_RES_NONE || s_note_opens != osc_menu_state()->opens) s_note[0] = '\0';
     s_note_opens = osc_menu_state()->opens;
     apply(&a);
+    s_note_facts = page_facts();         /* what the note, if any, is about */
 
     /* The Measure pane's selection is edited by the page's model (explicit
      * action, osc_menu_screen.h): tell the property model what moved. chN.meas
@@ -358,6 +367,17 @@ static uint32_t oms_epoch(void)
     h = redraw_epoch_mix(h, (uint32_t)s.open | ((uint32_t)s.in_pane << 1) | ((uint32_t)s.locked << 2)
                             | ((uint32_t)s.meas_set << 3) | ((uint32_t)s.row << 8)
                             | ((uint32_t)s.item << 16) | ((uint32_t)s.opens << 24));
+    h = redraw_epoch_mix(h, page_facts());
+    for (const char *t = osc_menu_screen_note(); *t; t++)
+        h = redraw_epoch_mix(h, (uint32_t)(unsigned char)*t);
+    return h;
+}
+
+/* What the page shows that a key does not own: every bound value, whoever set
+ * it, and whether its row can act. */
+static uint32_t page_facts(void)
+{
+    uint32_t h = REDRAW_EPOCH_SEED;
     for (unsigned r = 0; r < OSC_ROW_COUNT; r++) {
         for (unsigned i = 0; i < OSC_BIND_SLOTS; i++)
             if (k_bind[r].prop[i] != B_NONE)
@@ -365,8 +385,6 @@ static uint32_t oms_epoch(void)
         for (uint8_t i = 0; i < osc_menu_layout((osc_row_t)r)->n_items; i++)
             h = redraw_epoch_mix(h, (uint32_t)osc_menu_item_acts((osc_row_t)r, i));
     }
-    for (const char *t = osc_menu_screen_note(); *t; t++)
-        h = redraw_epoch_mix(h, (uint32_t)(unsigned char)*t);
     return h;
 }
 

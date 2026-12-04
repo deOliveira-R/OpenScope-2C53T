@@ -272,6 +272,12 @@ bool config_deserialize(device_config_t *cfg, const uint8_t *buf, uint32_t buf_s
  * refused the write, or could not verify it. */
 bool config_save(const device_config_t *cfg);
 
+/* At boot, after the load: has the region layer read the settings log through
+ * (flash_region_log_prepare), so that the first save of the session costs what
+ * the later ones do. Nothing is written. No-op without storage or with writes
+ * disabled at build time. */
+void config_prepare_saves(void);
+
 /* Load the newest valid record. Returns false — leaving *cfg BYTE-FOR-BYTE
  * untouched — when there is no storage, no record, or the record fails any
  * integrity check. Nothing partially-parsed is ever left in the caller's

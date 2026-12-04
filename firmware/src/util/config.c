@@ -226,6 +226,15 @@ bool config_save(const device_config_t *cfg)
 #endif /* SETTINGS_PERSIST_WRITES */
 }
 
+void config_prepare_saves(void)
+{
+#if SETTINGS_PERSIST_WRITES
+    if (flash_regions_ready()) {
+        (void)flash_region_log_prepare(CONFIG_REGION);   /* a damaged log is the save's to report */
+    }
+#endif
+}
+
 /* Forward: the load worker, defined below with the rest of the load path. */
 static config_load_result_t config_try_load(device_config_t *cfg);
 
