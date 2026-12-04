@@ -15,6 +15,7 @@
 #include "flash_fs.h"
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
+#include "task.h"
 #include "semphr.h"
 #include "heap_opt.h"
 
@@ -192,8 +193,39 @@ static bool raw_write_enable(void)   /* FUN_0802f344 + WEL confirm */
     return (sr1 != 0xFFu) && (sr1 & W25Q_STATUS_WEL) != 0u;
 }
 
+/* How the wait for the flash goes while tasks run. A page program ends
+ * within W25Q_BUSY_SPIN_MS (W25Q128JV datasheet: 0.4 ms typical, 3 ms
+ * maximum), so it is polled without a pause; a sector erase takes about
+ * 45 ms (400 ms maximum), and polled without a pause it kept the CPU for all
+ * of it: every saved setting stopped the trace and the acquisition for one
+ * erase (measured 2026-12-03: a live frame 17.6 -> 67.6 ms, unrotate 0.14 ->
+ * 50.2 ms after a `set tb.code`). Past the spin the task sleeps a tick
+ * between two looks. W25Q_BUSY_BUDGET_MS bounds the wait: well over the
+ * slowest erase, so a dead bus (which reads FF: busy) ends it. */
+#define W25Q_BUSY_SPIN_MS     3u
+#define W25Q_BUSY_BUDGET_MS   2000u
+
+static bool raw_status_busy(void)    /* one look at SR1 */
+{
+    SPI_FLASH_CS_ASSERT();
+    flash_fs_raw_spi_xfer(W25Q_CMD_RDSR);
+    const uint8_t sr1 = flash_fs_raw_spi_xfer(0xFF);
+    SPI_FLASH_CS_DEASSERT();
+    return (sr1 & W25Q_STATUS_BUSY) != 0u;
+}
+
 static bool raw_wait_busy(void)      /* FUN_0802f11c: poll RDSR until BUSY clears */
 {
+    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+        const TickType_t t0 = xTaskGetTickCount();
+        while (raw_status_busy()) {
+            const TickType_t waited = (TickType_t)(xTaskGetTickCount() - t0);
+            if (waited >= pdMS_TO_TICKS(W25Q_BUSY_BUDGET_MS)) return false;
+            if (waited >= pdMS_TO_TICKS(W25Q_BUSY_SPIN_MS)) vTaskDelay(1);
+        }
+        return true;
+    }
+    /* No tasks (boot) or the scheduler suspended: one frame, read until idle. */
     SPI_FLASH_CS_ASSERT();
     flash_fs_raw_spi_xfer(W25Q_CMD_RDSR);
     /* Bounded poll: flash_fs_raw_spi_xfer returns 0xFF on its OWN timeout, and

@@ -149,13 +149,13 @@ _ezw_record = .;
 /* Per frame: display_frame, draw_scope_live_frame, draw_scope_screen, draw_xy_screen, draw_fft_screen,
  * draw_waterfall_screen, draw_split_screen, scope_ui_strip_refresh, scope_ui_cursor_row_refresh, scope_view_tick,
  * scope_render */
+    */scope_furniture.o(.text.draw_fft_strip .text.draw_mask_slot .text.draw_measurement_badges
+                        .text.draw_strip_cells .text.fft_strip_top .text.rows_hidden .text.scope_ui_can_row_refresh
+                        .text.scope_ui_mask_slot_refresh .text.scope_ui_strip_refresh .text.strip_aux
+                        .text.strip_cell_paint .text.strip_layout .text.strip_sent_begin .text.strip_top)
     */scope_spectrum.o(.text.ctext_add .text.ctext_paint_row .text.ctext_place .text.draw_fft_screen
                        .text.fft_display_ref .text.fft_furniture_draw .text.fft_history_track .text.fft_note_compose
                        .text.fft_paint_base .text.fft_pane_draw .text.fft_prepare_input .text.fft_source_now)
-    */scope_furniture.o(.text.draw_fft_strip .text.draw_mask_slot .text.draw_measurement_badges
-                        .text.draw_strip_cells .text.fft_strip_top .text.rows_hidden .text.scope_ui_can_row_refresh
-                        .text.scope_ui_strip_refresh .text.strip_aux .text.strip_cell_paint .text.strip_layout
-                        .text.strip_sent_begin .text.strip_top)
     */scope_measure.o(.text.scope_measure_record .text.scope_params_compute .text.scope_prm_format
                       .text.scope_prm_label)
     */main.o(.text.display_frame .text.info_bar_epoch .text.info_bar_paint .text.layer_paint .text.layer_paint_update

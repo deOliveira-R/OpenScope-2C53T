@@ -81,11 +81,11 @@ STOP = {
     'can_scope_screen_line':         'CAN decoding: only with the CAN screen on, at its own rate',
     '__kernel_rem_pio2f':            'cosf/sinf past 2^7*pi/2 only; the hot callers (scope_freq, the FFT window) stay within 2*pi',
     # The display loop's pass (display_frame) compares every frame what the bars and the screen show (their
-    # epochs and keys: hot) and paints them only when that changed; the painters are not per frame.
+    # epochs and keys: hot) and paints them only when that changed; these painters are not per frame. (The
+    # mask's pass/fail slot is: its epoch moves with every judged record while a mask is testing, so it is hot.)
     'draw_status_bar':               'the top bar: once a second and when a slot it shows changed',
     'draw_info_bar':                 'the bottom bar: when what it shows changed',
     'redraw_all':                    'the whole screen: on a command (a key, a change of view), never per frame',
-    'scope_ui_mask_slot_refresh':    "the mask's pass/fail slot: when its counters changed",
     'gallery_ui_capture_run':        'a screenshot: the SAVE key',
     'lcd_panel_recover':             'the panel reset itself: once per event',
     'ui_popup_overlay_cancel':       'a popup dropped: on a change of mode or page',
