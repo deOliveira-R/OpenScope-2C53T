@@ -14,6 +14,7 @@ input that is not one of the packer's known disconnections or that its cell's fu
 or two, a bench probe it cannot follow into the routed netlist, or witnesses of a probe that disagree."""
 import argparse, json, os, re, subprocess, sys
 from collections import defaultdict
+import routed_sdf
 
 HERE = os.path.dirname(os.path.abspath(__file__)); BUS = os.path.dirname(HERE)
 MODELS = os.path.join(BUS, 'sim', 'cells_routed.sv')
@@ -374,8 +375,20 @@ def routed_port(c, port, i):
 
 
 # ---------------------------------------------------------------- output
-def emit(net, probes, pnr_path):
+def emit(net, probes, pnr_path, timing=None):
+    """the netlist; with timing (routed_sdf.plan) each delay as a ROUTED_DLY on its pin (sim/cells_timed.sv)"""
     p = net.p
+    dl = []                                              # the delay elements and their wires
+    def dly(a, y, pin_, v, part):
+        f = dict(ic='', ic_ps=0, io='', io_ps=0, extra_ps=0)
+        if part in ('all', 'ic'): f.update(ic=v['ic'], ic_ps=v['ic_ps'])
+        if part in ('all', 'io'): f.update(io=v['io'], io_ps=v['io_ps'], extra_ps=v['extra_ps'])
+        d = f['ic_ps'] + f['io_ps'] + f['extra_ps']
+        dl.append('  ROUTED_DLY #(.D_PS(%d), .PIN("%s"), .IC("%s"), .IC_PS(%d), .IO("%s"), .IO_PS(%d), .EXTRA_PS(%d)) '
+                  '%s (.A(%s), .Y(%s));' % (d, pin_, f['ic'], f['ic_ps'], f['io'], f['io_ps'], f['extra_ps'],
+                                           esc('~dly%d/%s' % (len(dl), pin_)), a, y))
+    def tw():
+        dl.append(None); return 't%d' % len(dl)      # a fresh wire name (the None is dropped)
     def w(b):
         if isinstance(b, int): return 'n%d' % b
         if b in ('0', '1'): return "1'b" + b
@@ -397,20 +410,52 @@ def emit(net, probes, pnr_path):
         for i, b in enumerate(pv['bits']):
             ref = pn if len(pv['bits']) == 1 else '%s[%d]' % (pn, i)
             L.append('  assign %s = %s;' % ((w(b), ref) if pv['direction'] == 'input' else (ref, w(b))))
+    timed_wires = []; CL = []                            # the cells' lines, after the wires they use
     for n, c in p['cells'].items():
         prm = ', '.join('.%s(%s)' % (k, param_value(v)) for k, v in c['parameters'].items())
-        cn = []
+        base = {}
         for port, bits in c['connections'].items():
             if port in net.extra[n]:
-                x = net.extra[n][port]; cn.append('.%s(%s)' % (port, x if isinstance(x, str) else w(x)))
-            elif port in net.ties[n]: cn.append('.%s(%s)' % (port, net.ties[n][port]))
-            elif not bits: cn.append('.%s()' % port)
+                x = net.extra[n][port]; base[port] = x if isinstance(x, str) else w(x)
+            elif port in net.ties[n]: base[port] = net.ties[n][port]
+            elif not bits: base[port] = ''
             else:
                 if len(bits) != 1: die('%s.%s: %d bits (the routed netlist has single-bit ports)' % (n, port, len(bits)))
-                cn.append('.%s(%s)' % (port, w(bits[0])))
+                base[port] = w(bits[0])
         for port, x in net.ties[n].items():
-            if port not in c['connections']: cn.append('.%s(%s)' % (port, x))
-        L.append('  %s %s%s (%s);' % (c['type'], '#(%s) ' % prm if prm else '', esc(n), ', '.join(cn)))
+            if port not in c['connections']: base[port] = x
+        copies = [(n, None)]
+        if timing and n in timing['split']: copies = [(n, 'SUM'), (n + '~COUT', 'COUT')]   # one ALU per output
+        elif timing and c['type'] == 'ALU': copies = [(n, ([o for o in ('SUM', 'COUT') if c['connections'].get(o)] or [None])[0])]
+        for name, only in copies:
+            cn = []
+            for port, x in base.items():
+                d = c['port_directions'].get(port)
+                if only and d == 'output' and port in ('SUM', 'COUT') and port != only: x = ''
+                if timing and x and d == 'input' and not x.startswith("1'b"):
+                    v = timing['in'].get((n, port, only if c['type'] == 'ALU' else None))
+                    if v and v['d_ps']:
+                        pin_ = '%s/%s' % (n, port)
+                        if v['extra_ps']:                # an asynchronous clear: interconnect, then the rest
+                            t1, t2 = tw(), tw(); timed_wires += [t1, t2]
+                            dly(x, t1, pin_, v, 'ic'); dly(t1, t2, pin_, v, 'io')
+                            clk = timing.setdefault('async', [])
+                            clk.append((n, t1, t2)); x = t2
+                        else:
+                            t = tw(); timed_wires.append(t); dly(x, t, pin_, v, 'all'); x = t
+                if timing and x and d == 'output':
+                    v = timing['out'].get((n, port))
+                    if v and v['d_ps']:
+                        t = tw(); timed_wires.append(t); dly(t, x, '%s/%s' % (n, port), v, 'all'); x = t
+                cn.append('.%s(%s)' % (port, x))
+            CL.append('  %s %s%s (%s);' % (c['type'], '#(%s) ' % prm if prm else '', esc(name), ', '.join(cn)))
+            if timing: timing.setdefault('pins', {})[name] = dict(re.findall(r'\.(\w+)\(([^()]*)\)', ', '.join(cn)))
+    L += ['  wire %s;' % t for t in timed_wires] + CL
+    if timing:
+        L += [x for x in dl if x]
+        for n, at_pin, seen in timing.get('async', []):
+            L.append('  ROUTED_ASYNC_WIN #(.CELL("%s")) %s (.CLK(%s), .AT_PIN(%s), .SEEN(%s));'
+                     % (n, esc('~win/' + n), timing['pins'][n]['CLK'], at_pin, seen))
     L.append('  // the signals tb_bench.sv reads inside the design (dut.X), followed into the routed netlist')
     for pr, bits in probes.items():
         width = len(bits)
@@ -425,6 +470,8 @@ def main():
     ap.add_argument('--bus', default=BUS, help='the core directory: its rtl/ and build/ (default: this one)')
     ap.add_argument('--family', default='can', choices=sorted(FAMILIES))
     ap.add_argument('--out', required=True)
+    ap.add_argument('--sdf', help="nextpnr's SDF for this netlist: its delays in the netlist (sim/cells_timed.sv)")
+    ap.add_argument('--corner', default='max', choices=sorted(routed_sdf.CORNERS))
     a = ap.parse_args()
     bus = os.path.abspath(a.bus); out = os.path.abspath(a.out); os.makedirs(out, exist_ok=True)
     pnr_rel, syn_rel, files = FAMILIES[a.family]
@@ -440,7 +487,14 @@ def main():
     net.check_unconnected(); net.check_cells(); net.check_drivers()
     rtl = rtl_names(bus, files, yosys, out)
     probes = resolve_probes(rtl, syn, net, bench_probes(TB))
-    open(os.path.join(out, 'routed_top.v'), 'w').write(emit(net, probes, pnr_path))
+    timing = None
+    if a.sdf:
+        try:
+            timing = routed_sdf.plan(routed_sdf.read(a.sdf, a.corner), pnr['cells'],
+                                     {(c, pt) for c, d in net.extra.items() for pt in d})
+        except routed_sdf.SdfError as e:
+            die(str(e))
+    open(os.path.join(out, 'routed_top.v'), 'w').write(emit(net, probes, pnr_path, timing))
     count = defaultdict(int)
     for c in pnr['cells'].values(): count[c['type']] += 1
     ytypes = sorted(set(count) - set(models))

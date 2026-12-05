@@ -107,3 +107,81 @@ vendor's library by ../../core build.sh cells) and on Yosys's of the LUTs and fl
 type's value (Yosys's INIT default: 1 for DFFS/SE/P/PE, else 0); gowin_pack.py sets each type's REGSET the same way,
 and that the chip loads REGSET at configuration is assumed, not read from a source. Only the CAN core: the bus core's
 top has a parameter its netlist has fixed.
+
+## The timed run (SDF=max|typ|min)
+
+The routed netlist above with nextpnr's own delays for it, in Icarus:
+
+    FAMILY=can NETLIST=routed SDF=max SIM=icarus python3 run.py OUTDIR [CASE...]   # SDF=typ, SDF=min: the other corners
+    SDF_SCALE=1.2 ...     # every delay times 1.2 (a copy of the SDF; the negative control)
+
+`sh ../build.sh pnr OUTDIR/pnr1can` runs nextpnr again with the build's own command line (build.sh's `place_route`,
+one definition for both) plus `--sdf`; its JSON must be `build/can_pnr.json` byte for byte, or the run stops (the SDF
+would be another netlist's). `../tools/routed_sdf.py scale` writes the copy that is applied (`applied_x1.sdf`),
+`routed_netlist.py --sdf` puts every delay into the netlist itself, and `routed_sdf.py audit` reads the netlist back
+and stops the run unless every IOPATH and INTERCONNECT entry is carried exactly once, on the right wire, with its
+value. Verilator is refused.
+
+Not Icarus's `$sdf_annotate` (Icarus 13.0): its module-path and interconnect delays send the newest value at the
+oldest pending event (vvp/delay.cc, `run_run` of `vvp_fun_modpath` and `vvp_fun_intermodpath` send `cur_vec4_`):
+through a 1000 ps path, input edges at 5000, 5300 and 5600 ps gave the output's last edge at 6000 ps, not 6600, so an
+edge that follows another inside the delay arrives early, the error a timing run must not make. It also splits
+instance names on `.` (2,672 of this netlist's 3,778 cells have one), ignores TIMINGCHECK ("not supported"), ignores
+the SDF's TIMESCALE (an IOPATH value is read in the cell module's units; an interconnect's came out in the test
+bench's 1 ns although $sdf_annotate was called from a 1 ps module: seen, cause not established). So the delays are
+transport delays (`../sim/cells_timed.sv` ROUTED_DLY: every edge exactly D_PS later; the same three edges come out at
+6000, 6300, 6600 ps), placed as nextpnr's timing model has them: on each cell input pin its INTERCONNECT plus, for a
+LUT or an ALU, that pin's IOPATH to the output (rise = fall in every entry, so this is exact; an ALU is two
+instances, one per output, each with its own pin delays); on a flip-flop's Q its CLK->Q, on the RAM's DO its
+CLKB->DO. An asynchronous clear or preset (35 flip-flops, CLEAR->Q 1378 ps against CLK->Q 339 ps at max) gets the
+difference on its pin; a clock edge while the two disagree is reported and fails the run (none in the 29 timed
+simulations; the report itself checked on a small example).
+
+The audit, at max (2026-12-04, C2 seed 4): 8,458 IOPATH applied (sum 5,094,708 ps), 9,860 INTERCONNECT applied
+(8,921,029 ps), 1,430 INTERCONNECT of 0 ps (their connection checked), 0 unexplained; 6,820 SETUPHOLD checks not
+applied. What nextpnr's SDF does not time: the pads (IBUF, OBUF: no IOPATH), the wires inside an IO tile (an IDDRC's
+pad, an ODDRC's pad) and IDDRC's clock to Q8, the PLL's input pin and its insertion delay, and the constant COUT of
+the 66 ALU chain heads. At typ the IOPATHs sum to 4,318,337 ps; nextpnr's interconnect has the same value at every
+corner. A changed value of 1 ps, or one delay element taken out, fails the audit.
+
+Measured against the SDF, at max: from the PLL's edge through ts_DFF_Q_31 (189 ps to its clock pin, CLK->Q 339, 248
+to its LUT1, I0->F 764, 0 to its D) 1,540 ps in the simulation, 1,540 by the SDF; from spi_sclk's rising edge to
+spi_miso (1,331 to the DFFP's clock pin, CLK->Q 339, 907 to the OBUF) 2,577 ps both.
+
+Cases at max: can_500k_std, can_match_data, can_500k_stuff_error identical to the untimed run; wave_can_sof_sh0,
+deep_log_match pass with differences that are the delays': the register write that restarts the capture crosses from
+the SPI clock to the core clock 2 ns before a core clock edge in the untimed run (bus_sync's wr_s), and with the
+delays (1,331 ps to the SPI flip-flop's clock, CLK->Q 339, 605 to wr_s's D) after it, so the capture starts one clock
+later: the waveform's seam reads 241 for 242 (the same 1024 pairs, rotated by one), the level log's first entry is at
+5549 for 5548 and its next DT one less (the same absolute times). At typ (can_500k_std, can_match_data,
+can_500k_stuff_error, wave_can_sof_sh0): all pass, the first three identical to the untimed run, wave_can_sof_sh0 to
+the max run (the same slip). At min (wave_can_sof_sh0): identical to the untimed run: CLK->Q is 246 ps there, and the
+toggle reaches wr_s 7 ps before the clock edge (at max, 86 ps after). deep_chunks at max: 4,586 of its 5,912 output
+lines so far (seed 1; it runs for hours), 3 differing: the log's DT as above, and one `ra` line's timestamp one less
+(tb_bench prints dut.ts at the instant its chip select falls; the counter's bits change about 0.5 ns after the PLL's
+edge). Simulation times (wall clock, Icarus, 10 cores shared): 227 s (wave_can_sof_sh0) to 562 s (can_500k_std,
+alone) without load, up to ~30 min each with ten others running; deep_log_match and deep_chunks take hours.
+
+Negative control (SDF_SCALE, max corner): wave_can_sof_sh0 passes at 1.10, 1.15, 1.17, 1.18 and 1.19 and fails at
+1.20 (and 1.25; can_500k_stuff_error passes at 1.20, fails at 1.25). The first bench-visible failure is
+u_can.run_DFFRE_Q_1's synchronous reset, from u_can.bit_v_DFFSE_Q through four LUTs: 6,893 ps against its clock pin
+at 189 ps, late above scale 1.1933; measured at its pins, the reset arrives 21 ps before the clock edge at 1.19 and
+45 ps after it at 1.20 (u_can's run register keeps a 1 its reset should have cleared, and the frame decodes wrong). A
+path with less slack is crossed first (can_w2_DFFRE_Q's reset, late above 1.1815: 59 ps late at 1.19, a one-clock
+wrong value the bench does not see). nextpnr's own critical paths (with their setup time, which the simulation does
+not have) fail above 1.077, 1.082 without it (clk: u_log.sat to lg_t's CE, 7.43 ns, only on a saturation entry, which
+these cases do not make), and 1.193, 1.220 without setup (the SPI clock, 13.41 ns of 16): a case fails only on a path
+it exercises. At 1.19 the first wrong values are already in (can_w2's reset 59 ps late, four cn_id bits for one
+clock) and the bench passes; at 1.20 the run register is the one difference that stays.
+
+At start-up (to 70 us, every flip-flop sampled at each core clock): no x anywhere; the reset that follows the PLL's
+lock is released one clock later than in the untimed run (52,130 ns for 52,122 ns: LOCK reaches the asynchronous
+clears through their delays), and with it the lock counter and the log's DT; the SPI side is identical.
+
+What it proves: with nextpnr's delays, at max, typ or min, the routed design does on these cases what the RTL does,
+and the differences are the clock-crossing slips above; scaled up, it fails on the path the static numbers predict,
+to the picosecond. What it does not: setup and hold (Icarus has no timing checks: a late data edge shows only as a
+wrong value, as above), the pads, the PLL's jitter and insertion delay, the chip itself (nextpnr's delay model is
+what is simulated), and realistic I/O timing: tb_bench drives the converter inputs at the stimulus's own times
+(asynchronous to the core clock, or from the PLL's undelayed clock with +ts_on_a), MOSI at SCLK's falling edge and
+reads MISO at the rising edge, with no pad, board or MCU delay.

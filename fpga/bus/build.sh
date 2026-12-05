@@ -2,6 +2,7 @@
 # Bus analyser core for the FNIRSI 2C53T: open flow (Yosys, nextpnr-himbaechel, Apicula) -> build/top.fs
 #   sh build.sh            build (the test bench is bench/, see bench/README.md)
 #   FAMILY=can sh build.sh the CAN core (rtl/can_pkg.sv) from the same sources -> build/can.fs (its files build/can_*)
+#   sh build.sh pnr OUTDIR the place and route only, again, with nextpnr's delays (SDF) into OUTDIR (below)
 # CAN core C2 (this flow, seeds 1..32, 2026-12-01; rtl/files_can.f): 17 of 32 seeds meet both clocks; the default 4
 # has the largest clk margin (134.68 / 74.55 MHz: 7.7 %), then 8 (133.51 / 73.30: 6.8 %), 9 (132.98 / 79.16); seeds 6,
 # 7, 24 and 28 do not place (84 % LUT4, 79 % DFF), the other misses reach 112.31-123.17 MHz. (C1: 19 of 32, seed 9 at
@@ -23,15 +24,27 @@ case "${FAMILY:-bus}" in
   can) N=can; J=build/can.json; P=build/can_pnr; L=build/can_; F=rtl/files_can.f; DSEED=4; PAR= ;;
   *) echo "FAMILY is bus or can"; exit 1 ;;
 esac
+# nextpnr, one command line for the build below and for "sh build.sh pnr OUTDIR" (more arguments follow it)
+place_route() {
+  ${NEXTPNR:-nextpnr-himbaechel} --device GW1N-UV2QN48C7/I6 --vopt family=GW1N-2 --vopt cst=build/pins_open.cst --vopt ff_sel \
+    --freq ${FREQ:-125} --seed ${SEED:-$DSEED} --sdc clocks.sdc --json $J "$@"
+}
+# sh build.sh pnr OUTDIR: the place and route again, from this build's $J and build/pins_open.cst as they are, into
+# OUTDIR: <N>_pnr.json, <N>.sdf (nextpnr's delays: bench/run.py's timed run), <N>_pnr.log; nothing else is written
+if [ "$1" = pnr ]; then
+  [ -n "$2" ] && [ -f "$J" ] && [ -f build/pins_open.cst ] || { echo "usage: sh build.sh pnr OUTDIR, after a build"; exit 1; }
+  mkdir -p "$2"
+  place_route --write "$2/${N}_pnr.json" --sdf "$2/$N.sdf" > "$2/${N}_pnr.log" 2>&1 \
+    || { echo "FAIL nextpnr"; grep -iE 'error' "$2/${N}_pnr.log" | head -5; exit 1; }
+  exit 0
+fi
 # nextpnr's constraint reader wants one statement per line and no comments
 python3 -c "import re; t=re.sub(r'//[^\n]*','',open('pins.cst').read()); print('\n'.join(x.strip()+';' for x in t.split(';') if x.strip()))" > build/pins_open.cst
 SYN="synth_gowin -nowidelut -top top"
 MAP_LUTS="sort; read_verilog -icells -lib -specify +/abc9_model.v; abc9 -maxlut 4 -W 500; clean"
 ${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < $F); $PAR $SYN -run begin:map_luts; $MAP_LUTS; $SYN -run map_cells: -json $J" > ${L}yosys.log 2>&1 \
   || { echo "FAIL yosys"; tail -5 ${L}yosys.log; exit 1; }
-${NEXTPNR:-nextpnr-himbaechel} --device GW1N-UV2QN48C7/I6 --vopt family=GW1N-2 --vopt cst=build/pins_open.cst --vopt ff_sel \
-  --freq ${FREQ:-125} --seed ${SEED:-$DSEED} --sdc clocks.sdc --json $J --write $P.json > $P.log 2>&1 \
-  || { echo "FAIL nextpnr"; grep -iE 'error' $P.log | head -5; exit 1; }
+place_route --write $P.json > $P.log 2>&1 || { echo "FAIL nextpnr"; grep -iE 'error' $P.log | head -5; exit 1; }
 # a constraint that names a net which no longer exists is silently dropped: refuse that
 if grep -q "matched no objects" $P.log; then echo "FAIL clocks.sdc names a net that does not exist:"; grep "matched no objects" $P.log; exit 1; fi
 ${GOWIN_PACK:-gowin_pack} -d GW1N-2 --sspi_as_gpio --mspi_as_gpio --i2c_as_gpio -o build/$N.fs $P.json > ${L}pack.log 2>&1 \

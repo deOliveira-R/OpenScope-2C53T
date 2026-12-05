@@ -111,8 +111,9 @@ module SDP (
     $display("SDP model: BIT_WIDTH_1 %0d is not modelled (the 9-bit-byte widths)", BIT_WIDTH_1); $finish;
   end
   // port A only writes and port B only reads: the constants pack_SDPB ties on (a 16-bit read port)
-  always @(posedge CLKA) if (WREA !== 1'b1) begin $display("SDP model: WREA is not 1"); $finish; end
-  always @(posedge CLKB) if (WREB !== 1'b0) begin $display("SDP model: WREB is not 0"); $finish; end
+  // (=== on the wrong value: in the timed run a constant reaches the pin a few ns after time 0, x until then)
+  always @(posedge CLKA) if (WREA === 1'b0) begin $display("SDP model: WREA is 0"); $finish; end
+  always @(posedge CLKB) if (WREB === 1'b1) begin $display("SDP model: WREB is 1"); $finish; end
   our_SDPB #(.READ_MODE(READ_MODE), .BIT_WIDTH_0(BIT_WIDTH_0), .BIT_WIDTH_1(BIT_WIDTH_1), .BLK_SEL_0(BLK_SEL_0),
              .BLK_SEL_1(BLK_SEL_1), .RESET_MODE(RESET_MODE)) u (
     .DO(dout), .DI(di), .BLKSELA({BLKSELA2, BLKSELA1, BLKSELA0}), .BLKSELB({BLKSELB2, BLKSELB1, BLKSELB0}),
@@ -151,7 +152,8 @@ module PLLO (
   parameter PSD_COARSE = 1;
   initial if (INSEL != "CLKIN0") begin $display("PLLO model: INSEL %0s is not modelled", INSEL); $finish; end
   always @(posedge CLKIN)
-    if ({RESET, RESET_P, RESET_I, RESET_S} !== 4'b0000 || {ENCLKA, ENCLKB, ENCLKC, ENCLKD} !== 4'b1111) begin
+    if (RESET === 1'b1 || RESET_P === 1'b1 || RESET_I === 1'b1 || RESET_S === 1'b1 ||   // === the wrong value: x
+        ENCLKA === 1'b0 || ENCLKB === 1'b0 || ENCLKC === 1'b0 || ENCLKD === 1'b0) begin   // until a timed constant arrives
       $display("PLLO model: a reset is on or an output disabled: not modelled"); $finish;
     end
   our_PLLO #(.FCLKIN(FCLKIN), .IDIV_SEL(IDIV_SEL), .FBDIV_SEL(FBDIV_SEL), .ODIVA_SEL(ODIVA_SEL), .ODIVB_SEL(ODIVB_SEL),
