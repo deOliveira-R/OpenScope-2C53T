@@ -64,7 +64,9 @@ def can_frame(pay, flags):
 
 def candump_line(t, iface, f):
     ident = ("%08X" % f["id"]) if f["ext"] else ("%03X" % f["id"])
-    body = "R" if f["rtr"] else "".join("%02X" % b for b in f["data"])
+    # a remote frame carries its length ("R8", can-utils' lib.c): SavvyCAN's reader looks for that digit, and
+    # python-can and can-utils read it too
+    body = ("R%d" % min(f["dlc"], CAN_DATA_MAX)) if f["rtr"] else "".join("%02X" % b for b in f["data"])
     return "(%.6f) %s %s#%s" % (t, iface, ident, body)
 
 
@@ -243,7 +245,7 @@ def selftest():
     for ev in ss.Demuxer().feed(stream, final=True):
         if ev[0] == "frame":
             cap.batch(ss.decode(ev[1], ev[4]))
-    want_log = ["(1000.000000) can0 123#010203\n", "(1000.010000) can0 18DAF110#R\n",
+    want_log = ["(1000.000000) can0 123#010203\n", "(1000.010000) can0 18DAF110#R8\n",
                 "(1068.714477) can0 456#AAAAAAAAAAAAAAAA\n", "(1068.715477) can0 456#ABABABABABABABAB\n"]
     if log != want_log:
         fails.append("candump lines: %r" % log)
@@ -264,7 +266,7 @@ def selftest():
         msgs = list(pycan.CanutilsLogReader(f.name))
         os.unlink(f.name)
         if ([m.arbitration_id for m in msgs] != [0x123, 0x18DAF110, 0x456, 0x456] or not msgs[1].is_remote_frame
-                or not msgs[1].is_extended_id or bytes(msgs[0].data) != b"\x01\x02\x03"):
+                or not msgs[1].is_extended_id or msgs[1].dlc != 8 or bytes(msgs[0].data) != b"\x01\x02\x03"):
             fails.append("python-can read: %r" % msgs)
         pc = "python-can reads the log"
     except ImportError:

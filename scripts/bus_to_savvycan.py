@@ -4,13 +4,18 @@
     bus_to_savvycan.py CAPTURE.csv|CAPTURE.log [--out FILE] [--absolute] [--no-dir]
     bus_to_savvycan.py --selftest
 
-Output columns: Time Stamp,ID,Extended,Dir,Bus,LEN,D1..D8 -- SavvyCAN's own "save as CSV" layout as best known
-(ID as 8 hex digits, Extended true/false, Dir Rx, data bytes as hex, unused data bytes 00). If your SavvyCAN
-build wants the older layout without the Dir column, use --no-dir. Time Stamp is in microseconds from the first
-frame (--absolute: microseconds on the capture's clock). SavvyCAN's native layout has no remote-frame flag, so a
-remote frame is written with its length and zero data. Only whole frames without errors are converted (the .csv
+Output columns: Time Stamp,ID,Extended,Dir,Bus,LEN,D1..D8 -- SavvyCAN's native CSV as its own writer makes it
+(framefileio.cpp saveNativeCSVFile, read 5 Dec 2026: ID as 8 hex digits, Extended true/false, Dir Rx, data bytes
+as hex, unused data bytes 00, a comma after D8). --no-dir writes the older layout without the Dir column, which
+SavvyCAN still reads. Time Stamp is in microseconds from the first frame (--absolute: microseconds on the
+capture's clock). The native layout has no remote-frame flag: SavvyCAN's writer puts a remote frame down with
+LEN 0, and so does this tool (their number is printed). Only whole frames without errors are converted (the .csv
 also holds broken ones and losses; the .log never does). Event marks cannot be carried: they are printed with
 their offsets so they can be looked up in SavvyCAN's timeline.
+
+For SavvyCAN prefer this file to the candump .log: its candump reader (loadCanDumpFile) keeps a remote frame as
+one, but it leaves out every data frame without data bytes ("123#"), and one of those among the first 100 lines
+stops SavvyCAN from recognising the file at all.
 """
 import argparse
 import csv
@@ -24,6 +29,8 @@ import bus_compare  # noqa: E402  (reads the capture .csv)
 
 US_PER_S = 1000000                  # SavvyCAN's time stamps are microseconds
 BUS_NUMBER = 0                      # the scope has one CAN bus
+REMOTE_LEN = 0                      # what SavvyCAN's own writer gives a remote frame (its payload is empty)
+ROW_END = ""                        # SavvyCAN ends every data row with a comma: one empty last field
 CAN_DATA_MAX = 8
 EXT_ID_DIGITS = 8                   # candump writes 29-bit IDs with 8 hex digits, 11-bit with 3
 LOG_LINE = re.compile(r"^\((\d+\.\d+)\)\s+\S+\s+([0-9A-Fa-f]+)#(R\d*|[0-9A-Fa-f]*)\s*$")
@@ -58,10 +65,11 @@ def rows(cap, absolute=False, with_dir=True):
     out = [head]
     for f in frames:
         data = [] if f["rtr"] else f["data"][:CAN_DATA_MAX]
+        length = REMOTE_LEN if f["rtr"] else min(f["dlc"], CAN_DATA_MAX)
         data = ["%02X" % b for b in data] + ["00"] * (CAN_DATA_MAX - len(data))
         out.append(["%d" % round((f["t"] - t0) * US_PER_S), "%08X" % int(f["id"], 16),
                     "true" if f["ext"] else "false"] + (["Rx"] if with_dir else []) +
-                   [BUS_NUMBER, min(f["dlc"], CAN_DATA_MAX)] + data)
+                   [BUS_NUMBER, length] + data + [ROW_END])
     return out
 
 
@@ -72,6 +80,9 @@ def convert(path, out, absolute=False, with_dir=True):
     t0 = cap["frames"][0]["t"] if cap["frames"] and not absolute else 0.0
     for m in cap["marks"]:
         print("mark %d (%s) at %.6f s" % (m["n"], m["src"], m["t"] - t0))
+    remote = sum(1 for f in cap["frames"] if f["rtr"])
+    if remote:
+        print("%d remote frames written with LEN %d (the layout has no remote flag)" % (remote, REMOTE_LEN))
     return len(cap["frames"])
 
 
@@ -92,23 +103,24 @@ def selftest():
         w.writerow({"time_s": "100.7", "kind": "mark", "load": 1, "detail": "1 key "})
     with open(log_path, "w") as f:
         for t, i, ext, rtr, data, dlc in spec:
-            f.write("(%.6f) can0 %s#%s\n" % (t, i, "R" if rtr else "".join("%02X" % b for b in data)))
+            f.write("(%.6f) can0 %s#%s\n" % (t, i, ("R%d" % dlc) if rtr else "".join("%02X" % b for b in data)))
     out_c, out_l = os.path.join(d, "oc.csv"), os.path.join(d, "ol.csv")
     n_c, n_l = convert(csv_path, out_c), convert(log_path, out_l)
     got = list(csv.reader(open(out_c)))
     want = [["Time Stamp", "ID", "Extended", "Dir", "Bus", "LEN"] + ["D%d" % i for i in range(1, 9)],
-            ["0", "00000123", "false", "Rx", "0", "3", "01", "02", "03", "00", "00", "00", "00", "00"],
-            ["500000", "18DAF110", "true", "Rx", "0", "8"] + ["00"] * 8,
-            ["1250000", "000007FF", "false", "Rx", "0", "8"] + ["FF"] * 8]
+            ["0", "00000123", "false", "Rx", "0", "3", "01", "02", "03", "00", "00", "00", "00", "00", ""],
+            ["500000", "18DAF110", "true", "Rx", "0", "0"] + ["00"] * 8 + [""],      # remote: LEN 0
+            ["1250000", "000007FF", "false", "Rx", "0", "8"] + ["FF"] * 8 + [""]]
+    raw = open(out_c).read().split("\n")
+    if raw[0] != "Time Stamp,ID,Extended,Dir,Bus,LEN,D1,D2,D3,D4,D5,D6,D7,D8" or \
+            raw[1] != "0,00000123,false,Rx,0,3,01,02,03,00,00,00,00,00,":           # SavvyCAN's writer, byte for byte
+        fails.append("csv text: %r" % raw[:2])
     if got != want:
         fails.append("csv conversion: %r" % got)
     if n_c != 3 or n_l != 3:
         fails.append("frame counts %d %d" % (n_c, n_l))
     got_l = list(csv.reader(open(out_l)))
-    # the log cannot hold a remote frame's length: it comes back as 0
-    want_l = [r[:] for r in want]
-    want_l[2][5] = "0"
-    if got_l != want_l:
+    if got_l != want:
         fails.append("log conversion: %r" % got_l)
     if len(rows(load(csv_path), with_dir=False)[0]) != len(want[0]) - 1:
         fails.append("--no-dir")
