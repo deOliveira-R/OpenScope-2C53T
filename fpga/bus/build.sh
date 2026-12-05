@@ -3,6 +3,10 @@
 #   sh build.sh            build (the test bench is bench/, see bench/README.md)
 #   FAMILY=can sh build.sh the CAN core (rtl/can_pkg.sv) from the same sources -> build/can.fs (its files build/can_*)
 #   sh build.sh pnr OUTDIR the place and route only, again, with nextpnr's delays (SDF) into OUTDIR (below)
+# The build ends with the bench on the netlist it has just routed (bench/README.md "The routed netlist": the default
+# cases in Verilator, about 2 minutes): a core whose netlist does not do what its sources do fails here, as the one
+# with kline_wake's two drivers would have. ROUTED_BENCH=0 leaves it out and says so (for a seed search; not for a
+# core that goes into the firmware).
 # CAN core C2 (this flow, seeds 1..32, 2026-12-01; rtl/files_can.f): 17 of 32 seeds meet both clocks; the default 4
 # has the largest clk margin (134.68 / 74.55 MHz: 7.7 %), then 8 (133.51 / 73.30: 6.8 %), 9 (132.98 / 79.16); seeds 6,
 # 7, 24 and 28 do not place (84 % LUT4, 79 % DFF), the other misses reach 112.31-123.17 MHz. (C1: 19 of 32, seed 9 at
@@ -62,5 +66,16 @@ got = {c: float(f) for c, f in re.findall(r"Max frequency for clock +'([^']+)': 
 ok = len(got) == 2 and got.get('clk', 0) >= 125.0 and all(v >= 62.5 for k, v in got.items() if k != 'clk')
 sys.exit(0 if ok else 1)
 EOF
+# the bench on this build's routed netlist: the family's default cases (the bus core's for this FIFO_BLOCKS)
+if [ "${ROUTED_BENCH:-1}" = 0 ]; then
+  echo "routed bench LEFT OUT (ROUTED_BENCH=0): build/$N.fs is not checked against its sources"
+else
+  rm -rf ${L}routed_bench
+  FAMILY=${FAMILY:-bus} FIFO_BLOCKS=${FIFO_BLOCKS:-1} NETLIST=routed SIM=verilator python3 bench/run.py ${L}routed_bench > ${L}routed_bench.log 2>&1
+  if ! tail -1 ${L}routed_bench.log | grep -q "^BENCH PASS"; then
+    echo "FAIL routed bench (${L}routed_bench.log):"; grep -E "FAIL|REFUSED|Error|error" ${L}routed_bench.log | head -10; tail -2 ${L}routed_bench.log; exit 1
+  fi
+  echo "routed bench: $(grep -c PASS ${L}routed_bench.log) checks pass on $P.json"
+fi
 shasum -a 256 build/$N.fs
 echo "ok: build/$N.fs"

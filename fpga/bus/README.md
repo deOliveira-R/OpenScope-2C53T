@@ -276,8 +276,9 @@ take before: it now takes a bus core once per load, `fpga_boot`'s `core_loads`).
   more fits without taking something out. `FIFO_BLOCKS=2` has not been built since.
 - The bench runs the sources and each core's routed netlist (`NETLIST=routed`, bench/README.md): a difference between
   simulation and synthesis (as `kline_wake`'s two drivers were) fails its case there; the routed run of the core
-  before that fix fails both 5-baud cases. It is run by hand, not by build.sh (102 s without the slow cases). The
-  bus core has no timed run and no `FIFO_BLOCKS=2` netlist.
+  before that fix fails both 5-baud cases. build.sh ends with it (the default cases, about 2 minutes; `ROUTED_BENCH=0` leaves it
+  out and says so); the slow cases, the two 5-baud ones among them, are run by hand with `--slow` before a core
+  goes into the firmware. The bus core has no timed run and no `FIFO_BLOCKS=2` netlist.
 - The CAN core: 19 of 32 seeds at 84 % of the LUTs and 80 % of the DFFs; one register more in a busy place costs
   seeds (DFF placement). No room is left for more in it without taking something out.
 - The CAN core's bench does not cover yet: `LOG_A_IS_CAN` single-ended, `REG_GLITCH` above 0 on the single-ended

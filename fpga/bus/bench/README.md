@@ -123,6 +123,11 @@ kline_5baud_2 ("kind = wake" where the address record should be), which is what 
 the RTL run of those sources passes both. Not done for the bus core: the timed run (SDF), a FIFO_BLOCKS=2 build,
 INIT-bit flips.
 
+build.sh runs the default cases of this leg at the end of every build, on the netlist it has just routed (the bus
+core's for the build's FIFO_BLOCKS), and fails the build on any failing check: bus core 158 s for the whole build,
+CAN core 92 s (2026-12-05). A copy with mutate_rtl.py's wave_swapped built this way stops with "FAIL routed bench"
+(47 failing checks).
+
 ## The timed run (SDF=max|typ|min)
 
 The routed netlist above with nextpnr's own delays for it, in Icarus:

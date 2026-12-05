@@ -39,8 +39,9 @@ SIM = os.environ.get('SIM', 'icarus')   # icarus (vvp) or verilator (~45x faster
 FAMILY = os.environ.get('FAMILY', 'bus')
 FILES = {'bus': 'rtl/files.f', 'can': 'rtl/files_can.f'}   # each family's sources (its own top)
 NETLIST = os.environ.get('NETLIST', 'rtl')    # rtl (the sources) or routed (the family's placed and routed netlist)
-ROUTED_FIFO_BLOCKS = 1                        # build.sh's FIFO_BLOCKS for the core that is built in (its default): which
-                                              # cases run; a netlist built otherwise fails every case's identity check
+# the routed netlist is one built core: its FIFO_BLOCKS as build.sh was given it (the same variable, the same default)
+# says which cases run; a netlist built otherwise fails every case's identity check
+ROUTED_FIFO_BLOCKS = int(os.environ.get('FIFO_BLOCKS', '1'))
 if NETLIST not in ('rtl', 'routed'): sys.exit('NETLIST is rtl or routed')
 SDF = os.environ.get('SDF', '')               # the timed run's corner: max, typ or min (empty: no delays)
 SDF_SCALE = float(os.environ.get('SDF_SCALE', '1'))
