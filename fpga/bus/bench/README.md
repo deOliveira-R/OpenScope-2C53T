@@ -64,3 +64,46 @@ Not covered yet: a CAN frame broken before its DLC (in its ID, SRR, IDE, RTR, r1
 Icarus runs 20-25 k core cycles a second (about 10 ms of signal a minute); Verilator ~45 times that. `+progress=N` prints the simulated time every N ms; the testbench
 flags a FIFO count above 2048 (a wrong count would make every read clock out thousands of words).
 Stimulus waits are 64-bit in both readers (a 32-bit wait overflows from 2.1 ms on, as the K-line case first showed).
+
+## The routed netlist (NETLIST=routed)
+
+The same cases on the CAN core as nextpnr placed and routed it, instead of its sources: `build/can_pnr.json` (nextpnr's
+`--write`, the netlist that `build/can.fs` is packed from) made Verilog by `../tools/routed_netlist.py`, on the cell
+models of `../sim/cells_routed.sv`. No delays: every cell switches at once, as in the RTL run.
+
+    FAMILY=can NETLIST=routed SIM=verilator python3 run.py OUTDIR [CASE...]   # Icarus too (SIM=icarus, slower)
+    ROUTED_BUS=DIR ...    # the netlist, synthesis JSON and RTL of another tree (a copy with its own build/)
+
+Yosys must be on PATH (the RTL's signal names are read from an elaboration of the sources, below). The netlist is
+bel level, in nextpnr's conventions, not synthesis primitives: ALUs as LUT values with the hard carry (Apicula
+doc/alu.md), the chain's helper cells (C2L, ONE2C), pass-through LUTs in front of flip-flops, the block RAM as single-bit
+ports on a 36-bit word (SDP), IDDRC's output as Q8, PLLO's buses as bits. `cells_routed.sv` gives each convention its
+source line in nextpnr or Apicula; LUTs, flip-flops and GSR are Yosys's models, and IDDRC, ODDRC, SDP and PLLO wrap our
+models of the synthesis cells (`../../core/sim/cells_sim.sv` as `our_*`), so they behave, and the PLL clocks, as in the
+RTL run. The generator restores the connections the packer makes inside a tile (an IDDRC's pad, an ODDRC's pad, the
+PLL's dedicated clock pin; each checked against the synthesis netlist), and refuses rather than guesses: an input left
+unconnected must be one the packer is known to drop or one the cell's truth table does not use; every net read must
+have exactly one driver; a cell type, port or parameter its model lacks stops it. The signals the bench reads inside
+the design (`dut.ts`, `dut.wts`, `dut.wwe`, ...; the list is read from `tb_bench.sv`) are followed from the RTL's
+names (`ts_hi` is `ts`'s upper half, `wwe` reaches the waveform RAM's CEA) through the synthesis netlist to the
+routed one, by each name or cell port that still witnesses them; witnesses that disagree, or none, stop it. Cell
+instances keep their JSON names (escaped), as an SDF from `nextpnr --sdf` addresses them.
+
+2026-12-04, build/can_pnr.json of seed 4 (C2): all 60 CAN cases pass in Verilator, and every `.rtl` output (61 files)
+is byte-identical to the RTL run's; five (can_500k_std, can_match_data, wave_can_sof_sh0, deep_log_match,
+can_500k_stuff_error) also in Icarus, identical too (6.5 minutes for the five; all 60 take about 2 minutes in
+Verilator). It fails when it must: one INIT bit of one LUT flipped in a copy of the JSON turns can_500k_std,
+can_500k_ext and deep_log_match red; two of mutate_rtl.py's faults (crec_ts_swapped, log_dt_kept), synthesised and
+routed from a copy with build.sh, fail their cases. Of 12 random single INIT-bit flips (LUT2..LUT4, 2026-12-05) the
+60 cases notice 6; the other 6 leave all 61 outputs identical (a table entry no case reaches, or one no reachable
+state can: not told apart).
+
+What it proves: the design that is in the bitstream, after synthesis, packing, placement and routing (and nextpnr's
+own changes: pass-through LUTs, folded ALU constants, the block RAM's port renaming, the packer's IO wiring), does
+what the RTL does on these cases, cycle for cycle. What it does not: timing (no delays; nextpnr's own timing report
+covers the clocks, the next stage takes its SDF), what gowin_pack makes of the JSON (the bitstream itself is not
+read back), and the cells' behaviour, which rests on our models of IDDRC, ODDRC, SDPB and PLLO (checked against the
+vendor's library by ../../core build.sh cells) and on Yosys's of the LUTs and flip-flops. A flip-flop starts at its
+type's value (Yosys's INIT default: 1 for DFFS/SE/P/PE, else 0); gowin_pack.py sets each type's REGSET the same way,
+and that the chip loads REGSET at configuration is assumed, not read from a source. Only the CAN core: the bus core's
+top has a parameter its netlist has fixed.

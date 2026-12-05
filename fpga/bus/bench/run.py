@@ -5,7 +5,10 @@ each, compare (compare.py).
   The C decoders are this repository's (firmware/src/decode); JOBS=8; SIM=icarus (default) or verilator.
   FAMILY=can: the cases on the CAN core (rtl/files_can.f): by default the CAN ones (gen.CAN_CASES, the bus
   core's CAN, CAN match and CAN waveform cases, and the CAN core's own). A case of the CAN core's own (gen: family 'can')
-  runs on it whatever FAMILY says."""
+  runs on it whatever FAMILY says.
+  NETLIST=routed: the same cases on the CAN core's placed and routed netlist (build/can_pnr.json, made Verilog by
+  tools/routed_netlist.py, on sim/cells_routed.sv), no delays, instead of the RTL; ROUTED_BUS=DIR takes the netlist,
+  synthesis JSON and RTL from DIR (a copy with its own build/) instead of this directory. README.md "The routed netlist"."""
 import json, os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 import gen
@@ -15,6 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__)); BUS = os.path.dirname(HERE)
 REPO = os.path.abspath(os.path.join(BUS, '..', '..'))                  # fpga/bus/bench -> the repository
 DEC = os.path.join(REPO, 'firmware', 'src', 'decode')
 CELLS = os.path.abspath(os.path.join(BUS, '..', 'core', 'sim', 'cells_sim.sv'))   # the cell models, shared with the capture core
+ROUTED_CELLS = os.path.join(BUS, 'sim', 'cells_routed.sv')   # the routed netlist's cells (some wrap CELLS' as our_*)
+ROUTED_GEN = os.path.join(BUS, 'tools', 'routed_netlist.py')
 
 VVP_TIMEOUT_S = 30 * 60      # one simulation, wall clock: the slowest case (kline_fast_init_kwp, ~13 min) twice over;
                              # longer is a hang (an error, not a result)
@@ -22,6 +27,8 @@ VVP_TIMEOUT_S = 30 * 60      # one simulation, wall clock: the slowest case (kli
 SIM = os.environ.get('SIM', 'icarus')   # icarus (vvp) or verilator (~45x faster; the 5-baud init needs it)
 FAMILY = os.environ.get('FAMILY', 'bus')
 FILES = {'bus': 'rtl/files.f', 'can': 'rtl/files_can.f'}   # each family's sources (its own top)
+NETLIST = os.environ.get('NETLIST', 'rtl')    # rtl (the sources) or routed (the CAN core's routed netlist)
+if NETLIST not in ('rtl', 'routed'): sys.exit('NETLIST is rtl or routed')
 
 def family(meta): return meta.get('family') or FAMILY
 
@@ -29,15 +36,24 @@ def sh(cmd, **kw): return subprocess.run(cmd, shell=True, check=True, **kw)
 
 def build(out, fifo_blocks, bus=BUS, fam='bus'):
     """the testbench for FIFO_BLOCKS = fifo_blocks and the family fam, in the simulator SIM, of the RTL in bus (rtl/, sim/)"""
-    src = f'-f {FILES[fam]} {HERE}/tb_bench.sv {CELLS}'
     tag = f'{fifo_blocks}{fam}'
     dfn = ' -DCAN_CORE' if fam == 'can' else ''          # tb_bench: the CAN core's top has no FIFO_BLOCKS
+    if NETLIST == 'routed':                             # the design: the routed netlist, not the sources
+        if fam != 'can': sys.exit('NETLIST=routed: the CAN core only (FAMILY=can), not a bus core case')
+        rb = os.path.abspath(os.environ.get('ROUTED_BUS', bus)); rd = f'{out}/routed{tag}'
+        sh(f'{sys.executable} {ROUTED_GEN} --bus {rb} --family {fam} --out {rd} > {rd}.log 2>&1')
+        print(open(f'{rd}.log').readline().strip(), flush=True)
+        src = isrc = f'{HERE}/tb_bench.sv {rd}/routed_top.v {rd}/routed_yosys_cells.v {ROUTED_CELLS} {CELLS}'
+        dfn += ' -DCELL_PREFIX_OUR'                     # CELLS' models as our_*: the routed cells wrap them
+    else:
+        src = f'-f {FILES[fam]} {HERE}/tb_bench.sv {CELLS}'
+        isrc = f'-c {FILES[fam]} {HERE}/tb_bench.sv {CELLS}'
     if SIM == 'verilator':
         sh(f'cd {bus} && verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style -GFIFO_BLOCKS={fifo_blocks} '
            f'--top-module tb_bench -Mdir {out}/vl{tag}{dfn} {src} > {out}/verilator{tag}.log 2>&1')
     else:
         sh(f'cd {bus} && iverilog -g2012{dfn} -s tb_bench -P tb_bench.FIFO_BLOCKS={fifo_blocks} '
-           f'-o {out}/tb{tag}.vvp -c {FILES[fam]} {HERE}/tb_bench.sv {CELLS} > {out}/iverilog{tag}.log 2>&1')
+           f'-o {out}/tb{tag}.vvp {isrc} > {out}/iverilog{tag}.log 2>&1')
 
 def sim_cmd(out, fifo_blocks, fam='bus'):
     tag = f'{fifo_blocks}{fam}'
