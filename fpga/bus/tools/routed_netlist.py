@@ -21,7 +21,8 @@ MODELS = os.path.join(BUS, 'sim', 'cells_routed.sv')
 TB = os.path.join(BUS, 'bench', 'tb_bench.sv')
 # each family's files, as build.sh names them (J = the synthesis JSON, $P.json = the routed one, F = the source list).
 # The CAN core only: the bus core's top has a parameter (FIFO_BLOCKS) its netlist has fixed, and is not checked here.
-FAMILIES = {'can': ('build/can_pnr.json', 'build/can.json', 'rtl/files_can.f')}
+FAMILIES = {'can': ('build/can_pnr.json', 'build/can.json', 'rtl/files_can.f'),
+            'bus': ('build/pnr.json', 'build/top.json', 'rtl/files.f')}
 # nextpnr's constant nets (pack_luts.cc:27, replace_constants)
 VCC_NET, GND_NET = '$PACKER_VCC', '$PACKER_GND'
 LUT_INPUTS = ['I0', 'I1', 'I2', 'I3']

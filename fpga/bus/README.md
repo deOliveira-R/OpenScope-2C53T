@@ -274,9 +274,10 @@ take before: it now takes a bus core once per load, `fpga_boot`'s `core_loads`).
   end. A deeper waveform (a CAN family core) is the way to both.
 - Room and timing margin: at 87 % of the LUTs 5 of 32 seeds place and 3 pass; the shipped seed 31 has 6.7 %. Nothing
   more fits without taking something out. `FIFO_BLOCKS=2` has not been built since.
-- The bench runs the sources (and, for the CAN core, its routed netlist): the bus core's synthesised netlist is not
-  simulated, so a difference between simulation and synthesis in it (as `kline_wake`'s two drivers were) shows only
-  in Yosys's warnings (build.sh fails on that one) or on the unit.
+- The bench runs the sources and each core's routed netlist (`NETLIST=routed`, bench/README.md): a difference between
+  simulation and synthesis (as `kline_wake`'s two drivers were) fails its case there; the routed run of the core
+  before that fix fails both 5-baud cases. It is run by hand, not by build.sh (102 s without the slow cases). The
+  bus core has no timed run and no `FIFO_BLOCKS=2` netlist.
 - The CAN core: 19 of 32 seeds at 84 % of the LUTs and 80 % of the DFFs; one register more in a busy place costs
   seeds (DFF placement). No room is left for more in it without taking something out.
 - The CAN core's bench does not cover yet: `LOG_A_IS_CAN` single-ended, `REG_GLITCH` above 0 on the single-ended

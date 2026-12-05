@@ -25,7 +25,7 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
   reg sclk = 1, cs = 1, mosi = 1; wire miso, ca, cb, rdy;
   reg [7:0] a = 8'hC0, b = 8'hC0;
   GSR GSR(.GSRI(1'b1));
-`ifdef CAN_CORE                                          // run.py: the CAN core's top (one FIFO block, no parameter)
+`ifdef TOP_FIXED                                          // run.py: the CAN core's top (one FIFO block, no parameter)
   top dut(
 `else
   top #(.FIFO_BLOCKS(FIFO_BLOCKS)) dut(

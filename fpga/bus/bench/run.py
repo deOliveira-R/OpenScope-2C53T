@@ -6,8 +6,9 @@ each, compare (compare.py).
   FAMILY=can: the cases on the CAN core (rtl/files_can.f): by default the CAN ones (gen.CAN_CASES, the bus
   core's CAN, CAN match and CAN waveform cases, and the CAN core's own). A case of the CAN core's own (gen: family 'can')
   runs on it whatever FAMILY says.
-  NETLIST=routed: the same cases on the CAN core's placed and routed netlist (build/can_pnr.json, made Verilog by
-  tools/routed_netlist.py, on sim/cells_routed.sv), no delays, instead of the RTL; ROUTED_BUS=DIR takes the netlist,
+  NETLIST=routed: the same cases on the family's placed and routed netlist (build/pnr.json, build/can_pnr.json; made
+  Verilog by tools/routed_netlist.py, on sim/cells_routed.sv), no delays, instead of the RTL; the bus core's without
+  the FIFO_BLOCKS=2 cases (the netlist is the built core, FIFO_BLOCKS=1). ROUTED_BUS=DIR takes the netlist,
   synthesis JSON and RTL from DIR (a copy with its own build/) instead of this directory. README.md "The routed netlist".
   SDF=max|typ|min (with NETLIST=routed, Icarus only): the routed netlist with nextpnr's delays at that corner. build.sh
   pnr runs nextpnr again into OUTDIR with --sdf; its JSON must be the netlist's byte for byte. SDF_SCALE=X: every
@@ -29,13 +30,17 @@ TIMED_CELLS = os.path.join(BUS, 'sim', 'cells_timed.sv')     # the delay element
 
 VVP_TIMEOUT_S = 30 * 60      # one simulation, wall clock: the slowest case (kline_fast_init_kwp, ~13 min) twice over;
                              # longer is a hang (an error, not a result)
+VVP_ROUTED_TIMEOUT_S = 2 * 60 * 60  # the routed netlist, no delays: kline_5baud_2 (2.5 s of bus time) took about 40 min in
+                                    # Verilator beside three other simulations (2026-12-05); the rest take seconds
 VVP_TIMED_TIMEOUT_S = 4 * 60 * 60   # the timed run (SDF=...): can_500k_std took 562 s alone and 1,720 s beside 13 other
                                     # simulations on 10 cores (2026-12-04), the deep cases longer still
 
 SIM = os.environ.get('SIM', 'icarus')   # icarus (vvp) or verilator (~45x faster; the 5-baud init needs it)
 FAMILY = os.environ.get('FAMILY', 'bus')
 FILES = {'bus': 'rtl/files.f', 'can': 'rtl/files_can.f'}   # each family's sources (its own top)
-NETLIST = os.environ.get('NETLIST', 'rtl')    # rtl (the sources) or routed (the CAN core's routed netlist)
+NETLIST = os.environ.get('NETLIST', 'rtl')    # rtl (the sources) or routed (the family's placed and routed netlist)
+ROUTED_FIFO_BLOCKS = 1                        # build.sh's FIFO_BLOCKS for the core that is built in (its default): which
+                                              # cases run; a netlist built otherwise fails every case's identity check
 if NETLIST not in ('rtl', 'routed'): sys.exit('NETLIST is rtl or routed')
 SDF = os.environ.get('SDF', '')               # the timed run's corner: max, typ or min (empty: no delays)
 SDF_SCALE = float(os.environ.get('SDF_SCALE', '1'))
@@ -50,9 +55,10 @@ def sh(cmd, **kw): return subprocess.run(cmd, shell=True, check=True, **kw)
 def build(out, fifo_blocks, bus=BUS, fam='bus'):
     """the testbench for FIFO_BLOCKS = fifo_blocks and the family fam, in the simulator SIM, of the RTL in bus (rtl/, sim/)"""
     tag = f'{fifo_blocks}{fam}'
-    dfn = ' -DCAN_CORE' if fam == 'can' else ''          # tb_bench: the CAN core's top has no FIFO_BLOCKS
+    # tb_bench: a top without the FIFO_BLOCKS parameter (the CAN core's; a routed netlist, which is one built core)
+    dfn = ' -DTOP_FIXED' if fam == 'can' or NETLIST == 'routed' else ''
     if NETLIST == 'routed':                             # the design: the routed netlist, not the sources
-        if fam != 'can': sys.exit('NETLIST=routed: the CAN core only (FAMILY=can), not a bus core case')
+        if fifo_blocks != ROUTED_FIFO_BLOCKS: sys.exit('NETLIST=routed: the built core has FIFO_BLOCKS=%d' % ROUTED_FIFO_BLOCKS)
         rb = os.path.abspath(os.environ.get('ROUTED_BUS', bus)); rd = f'{out}/routed{tag}'
         timed = ''
         if SDF:                                        # nextpnr again, with the delays, into the output directory
@@ -95,8 +101,13 @@ def main():
     slow = '--slow' in args; args = [a for a in args if a != '--slow']
     pool = gen.CAN_CASES if FAMILY == 'can' else [n for n in gen.CASES if gen.make_family(n) != 'can']
     names = args or [n for n in pool if (slow or n not in gen.SLOW) and (SIM == 'verilator' or n not in gen.VERILATOR_ONLY)]
+    made = []
     for n in names:
-        c = gen.make(n); c.setdefault('family', FAMILY); gen.write_case(out, c)
+        c = gen.make(n); c.setdefault('family', FAMILY)
+        if NETLIST == 'routed' and not args and c.get('fifo_blocks', 1) != ROUTED_FIFO_BLOCKS:
+            print('%-28s left out: FIFO_BLOCKS=%d is not the routed core' % (n, c['fifo_blocks']), flush=True); continue
+        gen.write_case(out, c); made.append(n)
+    names = made
     rev = subprocess.run(['git', '-C', REPO, 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout.strip()
     dirty = subprocess.run(['git', '-C', REPO, 'status', '--porcelain', '--', 'firmware/src/decode'], capture_output=True, text=True).stdout.strip()
     print('C decoders: firmware %s%s' % (rev, ' (firmware/src/decode modified)' if dirty else ''), flush=True)
@@ -117,7 +128,7 @@ def main():
         extra = gen.tb_args(meta)
         tb = sim_cmd(out, meta.get('fifo_blocks', 1), meta['family'])
         t0 = time.time()
-        tmo = VVP_TIMED_TIMEOUT_S if SDF else VVP_TIMEOUT_S
+        tmo = VVP_TIMED_TIMEOUT_S if SDF else VVP_ROUTED_TIMEOUT_S if NETLIST == 'routed' else VVP_TIMEOUT_S
         if 'seeds' not in meta: sh(f'cd {out} && {tb} +stim={n}.stim +out={n}.rtl{extra} > {n}.vvp.log', timeout=tmo)
         for s in meta.get('seeds', []):                 # the reads' times and phases differ with the seed
             sh(f'cd {out} && {tb} +stim={n}.stim +out={n}.s{s}.rtl +seed={s}{extra} > {n}.s{s}.vvp.log', timeout=tmo)

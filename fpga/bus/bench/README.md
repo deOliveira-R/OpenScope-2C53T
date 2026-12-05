@@ -67,11 +67,13 @@ Stimulus waits are 64-bit in both readers (a 32-bit wait overflows from 2.1 ms o
 
 ## The routed netlist (NETLIST=routed)
 
-The same cases on the CAN core as nextpnr placed and routed it, instead of its sources: `build/can_pnr.json` (nextpnr's
-`--write`, the netlist that `build/can.fs` is packed from) made Verilog by `../tools/routed_netlist.py`, on the cell
+The same cases on a core as nextpnr placed and routed it, instead of its sources: `build/can_pnr.json` for the CAN
+core, `build/pnr.json` for the bus core (nextpnr's `--write`, the netlist that `build/can.fs` or `build/top.fs` is
+packed from) made Verilog by `../tools/routed_netlist.py`, on the cell
 models of `../sim/cells_routed.sv`. No delays: every cell switches at once, as in the RTL run.
 
     FAMILY=can NETLIST=routed SIM=verilator python3 run.py OUTDIR [CASE...]   # Icarus too (SIM=icarus, slower)
+    NETLIST=routed SIM=verilator python3 run.py OUTDIR [--slow] [CASE...]      # the bus core (FIFO_BLOCKS=1 cases)
     ROUTED_BUS=DIR ...    # the netlist, synthesis JSON and RTL of another tree (a copy with its own build/)
 
 Yosys must be on PATH (the RTL's signal names are read from an elaboration of the sources, below). The netlist is
@@ -106,8 +108,20 @@ covers the clocks, the next stage takes its SDF), what gowin_pack makes of the J
 read back), and the cells' behaviour, which rests on our models of IDDRC, ODDRC, SDPB and PLLO (checked against the
 vendor's library by ../../core build.sh cells) and on Yosys's of the LUTs and flip-flops. A flip-flop starts at its
 type's value (Yosys's INIT default: 1 for DFFS/SE/P/PE, else 0); gowin_pack.py sets each type's REGSET the same way,
-and that the chip loads REGSET at configuration is assumed, not read from a source. Only the CAN core: the bus core's
-top has a parameter its netlist has fixed.
+and that the chip loads REGSET at configuration is assumed, not read from a source.
+
+The bus core, 2026-12-05, build/pnr.json of seed 31 (B3 with the 5-baud address sampler): its netlist is one built
+core, so the test bench takes `top` without the FIFO_BLOCKS parameter (`TOP_FIXED`, as for the CAN core) and the two
+FIFO_BLOCKS=2 cases (fifo2_overflow, fifo2_dense_spi) are left out, by name in the run's output; a netlist built with
+another FIFO_BLOCKS fails every case's identity check. All 111 other cases pass in Verilator with `--slow` (614
+checks), and all 138 `.rtl` outputs are byte-identical to the RTL run's. The default run (107 cases) takes 102 s;
+the two 5-baud cases (2.5 s of bus time) take 30 to 40 minutes each beside other simulations, hence `--slow` and a
+time limit of their own (`VVP_ROUTED_TIMEOUT_S`). It fails when it must, on the fault it was built after: the core
+before `kline_wake.adr` had one driver (the tree at 464842d0^, built with its build.sh: top.fs sha256 0f19cd77..., the
+core that was in the firmware), run with `ROUTED_BUS`, passes kline_fast_init_kwp and fails kline_5baud and
+kline_5baud_2 ("kind = wake" where the address record should be), which is what unit #2 showed on a 12 V K-line;
+the RTL run of those sources passes both. Not done for the bus core: the timed run (SDF), a FIFO_BLOCKS=2 build,
+INIT-bit flips.
 
 ## The timed run (SDF=max|typ|min)
 
