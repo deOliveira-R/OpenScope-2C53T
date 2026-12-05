@@ -156,11 +156,12 @@ later: the waveform's seam reads 241 for 242 (the same 1024 pairs, rotated by on
 5549 for 5548 and its next DT one less (the same absolute times). At typ (can_500k_std, can_match_data,
 can_500k_stuff_error, wave_can_sof_sh0): all pass, the first three identical to the untimed run, wave_can_sof_sh0 to
 the max run (the same slip). At min (wave_can_sof_sh0): identical to the untimed run: CLK->Q is 246 ps there, and the
-toggle reaches wr_s 7 ps before the clock edge (at max, 86 ps after). deep_chunks at max: 4,586 of its 5,912 output
-lines so far (seed 1; it runs for hours), 3 differing: the log's DT as above, and one `ra` line's timestamp one less
-(tb_bench prints dut.ts at the instant its chip select falls; the counter's bits change about 0.5 ns after the PLL's
-edge). Simulation times (wall clock, Icarus, 10 cores shared): 227 s (wave_can_sof_sh0) to 562 s (can_500k_std,
-alone) without load, up to ~30 min each with ten others running; deep_log_match and deep_chunks take hours.
+toggle reaches wr_s 7 ps before the clock edge (at max, 86 ps after). deep_chunks at max, seed 1 (3 h 4 min under
+load): all its 19 checks pass, 3 of its 5,912 lines differ: the log's DT as above, and one `ra` line's timestamp one
+less (tb_bench prints dut.ts at the instant its chip select falls; the counter's bits change about 0.5 ns after the
+PLL's edge); seed 2 was not completed. Simulation times (wall clock, Icarus, 10 cores shared): 227 s
+(wave_can_sof_sh0) to 562 s (can_500k_std, alone) without load, up to ~30 min each with ten others running;
+deep_log_match and deep_chunks take hours.
 
 Negative control (SDF_SCALE, max corner): wave_can_sof_sh0 passes at 1.10, 1.15, 1.17, 1.18 and 1.19 and fails at
 1.20 (and 1.25; can_500k_stuff_error passes at 1.20, fails at 1.25). The first bench-visible failure is
