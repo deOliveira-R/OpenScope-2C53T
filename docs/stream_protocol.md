@@ -249,9 +249,9 @@ firmware's own (`firmware/src/dsp/bus_rec.h`):
 Losses are always records in place: a host never needs a counter to know where data is missing. A batch the
 CDC refused or abandoned is sent again (its records stay in the ring until a batch carrying them went out
 whole); a host that sees `first` jump has lost a frame on its own side (a bad CRC). `scripts/bus_capture.py`
-writes the records as a candump log (the clean CAN frames) and a CSV of everything. For SavvyCAN, convert the CSV
-with `scripts/bus_to_savvycan.py CAPTURE.csv` and open the result (File > Load Log File, or drop it on the window):
-SavvyCAN also reads the candump log, but leaves out data frames without data bytes.
+writes the records as a candump log (the clean CAN frames) and a CSV of everything. SavvyCAN opens the candump log as it
+is (File > Load Log File, or drop it on the window; seen with its release V243_2: remote frames and frames without
+data included); `scripts/bus_to_savvycan.py CAPTURE.csv` makes its native CSV, which has no remote-frame flag.
 
 Bytes: a CAN record with 8 data bytes is 21 (7 + 7 words); a 500 kbit/s bus at full load (~4000 frames/s) needs
 about 84 KB/s. Measured on unit #2 (2026-11-30, back-to-back frames, ~4190/s): 15 s, every frame delivered, with
