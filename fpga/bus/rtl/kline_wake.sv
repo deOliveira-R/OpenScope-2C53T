@@ -36,7 +36,9 @@ module kline_wake (
   logic h_fi_min = 1'b0, h_fi_over = 1'b0, h_fb_over = 1'b0;                                  // high time
   logic fl_ok = 1'b0;                                                                         // of the low just ended
   // The address byte's sampler (its own block below): started by a_go, ends with a_end. Its decisions are registered
-  // one clock ahead (asc_z, abi8, abt_m1): they act only at wake ticks, 2^KL_TICK_SH clocks apart.
+  // one clock ahead (asc_z, abi8, abt_m1): they act only at wake ticks, 2^KL_TICK_SH clocks apart. Its registers are
+  // written in that block alone: a register written from two blocks simulates as meant, but synthesis makes two
+  // flip-flops on one net and drops what hangs on it (build.sh refuses Yosys's warning of it).
   logic adr = 1'b0;                                    // reading a 5-baud address byte
   logic a_go = 1'b0, a_end = 1'b0, a_fe = 1'b0;        // start (abt holds the start bit's time); the stop bit, low?
   logic [W-1:0] abt = '0, abt_m1 = '0, asc = '0;       // its bit time; that - 1; wake ticks to the next sample
@@ -66,7 +68,7 @@ module kline_wake (
     if (hc == W'(bus_pkg::KL_FB_MAX + 1))   h_fb_over <= 1'b1;
     if (sen) rx_d <= rx;                               // followed while off too: no edge from a stale level
     if (!en) begin                                     // a low that began before the decoder came on is not measured:
-      meas_h <= 1'b0; lc <= '1; hc <= '0; adr <= 1'b0; // lc stays saturated (no window flag sets) until a falling edge
+      meas_h <= 1'b0; lc <= '1; hc <= '0;              // lc stays saturated (no window flag sets) until a falling edge
       {l_wmin, l_fi_min, l_fi_over, l_fb_min, l_fb_over} <= '0;
     end else begin
       if (wt) begin                                    // an edge in the same clock (below) wins over the tick

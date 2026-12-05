@@ -101,11 +101,15 @@ the list, a widened shared module: each was measured), so the shared modules car
 rec_wr's `ram_idx` port (measured: the bus build stays bit-identical with it), and the bus build is B3's, below.
 
 Tools as `../core/README.md` (nextpnr `deOliveira-R/nextpnr` `gw1n2-alusel` `52c8e5fb` with `--vopt ff_sel`, Apicula
-`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B3 (a CAN record's last byte the error flag may hold): seed 26 (build.sh's default), the largest
-margin over seeds 1..32: clk 136.48 MHz against 125 (9.2 %), SCLK 80.29 against 62.5; 1933 LUT4, 518 ALU, 1524 DFF,
-3 of 4 block RAMs. `build/top.fs` has sha256 `0f19cd771b55c4c3d23f4eb5ea6f0f5f8b5eff10f6bd51f03dda81d41d77ebb5`; a
-rebuild is bit-identical. 23 of 32 seeds pass, then 13 (133.58) and 22 (131.75); B2's seed 29 misses (116.80); the
-failing seeds reach 116.8-124.8 MHz. (B2, a CAN record's whole data bytes and the waveform's trigger position: seed 29
+`deOliveira-R/apicula` `gw1n2-dff6` `2bd7915`, Yosys 0.71). Build B3 (a CAN record's last byte the error flag may hold), with the 5-baud
+address sampler in it (2026-12-05): seed 31 (build.sh's default), the largest margin over seeds 1..32: clk 133.44 MHz
+against 125 (6.7 %), SCLK 74.15 against 62.5; 2012 LUT4 (87 %), 544 ALU, 1568 DFF, 3 of 4 block RAMs. `build/top.fs`
+has sha256 `a1e8a1b0913df496a661e76ff56698e2b301236e4aa1ae391557d5741671fcb8`; a rebuild is bit-identical. Only 5 of
+32 seeds place and 3 pass (31, then 8 at 130.72 and 17 at 130.14; 9 and 32 miss at 124.77 and 119.60): the device is
+full. (B3 as first released, seed 26, sha256 `0f19cd771b55c4c3d23f4eb5ea6f0f5f8b5eff10f6bd51f03dda81d41d77ebb5`,
+1933 LUT4, 23 of 32 seeds, 136.48 / 80.29: `kline_wake`'s `adr` was written from two always blocks, which simulates
+as meant but makes two flip-flops on one net; Yosys warned and dropped the address sampler, so on the chip a 5-baud
+init gave no address record, found with a 12 V K-line source on the unit. build.sh now refuses that warning. B2, a CAN record's whole data bytes and the waveform's trigger position: seed 29
 at 141.42 / 81.05, 1923 LUT4, 514 ALU, 1518 DFF, 24 of 32 seeds, sha256
 `f3b8bb588262726363a0d4af9759ae6c51256ff796614f17bd44e3c9257ab7e1`. B1, the CAN match: seed 16 at 138.79 / 83.22, 1878 LUT4, 498 ALU, 1490 DFF, 28 of 32 seeds, sha256
 `7b464101dea2cc39b45a46282153495f785d920173ff6e57ba4a1b30124f681f`.) The
@@ -217,7 +221,7 @@ end, addressed reads and its identity. The contract is `rtl/can_pkg.sv` (generat
 
 ## On the unit
 
-The released builds are compiled into the firmware (firmware/src/drivers/fpga_builtin_cores.h: bus_b3_s26 and
+The released builds are compiled into the firmware (firmware/src/drivers/fpga_builtin_cores.h: bus_b3_s31 and
 can_c2_s4, regenerated from build/top.fs and build/can.fs with scripts/fs2header.py, as that header says): Bus works
 with nothing uploaded. A core put in the store wins over the built-in one of its family (development); one that does
 not load or does not identify falls through to the built-in one. `bus stat` and `fpga cores` name the core that is in;
@@ -268,7 +272,11 @@ take before: it now takes a bus core once per load, `fpga_boot`'s `core_loads`).
 - The match fires at the frame's end: with `REG_WAVE_PRE` at 1008 samples a whole extended 8-byte frame at 500 kbit/s
   fits at a sample every 512 ns (4 a bit; bench wave_can_match_pre_sh6); a finer waveform still shows only the frame's
   end. A deeper waveform (a CAN family core) is the way to both.
-- Timing margin: 24 of 32 seeds pass for B2 (83 % of the LUTs); the shipped seed 29 has 13 %.
+- Room and timing margin: at 87 % of the LUTs 5 of 32 seeds place and 3 pass; the shipped seed 31 has 6.7 %. Nothing
+  more fits without taking something out. `FIFO_BLOCKS=2` has not been built since.
+- The bench runs the sources (and, for the CAN core, its routed netlist): the bus core's synthesised netlist is not
+  simulated, so a difference between simulation and synthesis in it (as `kline_wake`'s two drivers were) shows only
+  in Yosys's warnings (build.sh fails on that one) or on the unit.
 - The CAN core: 19 of 32 seeds at 84 % of the LUTs and 80 % of the DFFs; one register more in a busy place costs
   seeds (DFF placement). No room is left for more in it without taking something out.
 - The CAN core's bench does not cover yet: `LOG_A_IS_CAN` single-ended, `REG_GLITCH` above 0 on the single-ended

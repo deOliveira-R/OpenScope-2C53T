@@ -8,11 +8,12 @@
 # 7, 24 and 28 do not place (84 % LUT4, 79 % DFF), the other misses reach 112.31-123.17 MHz. (C1: 19 of 32, seed 9 at
 # 139.45 / 70.60.)
 # Tools are taken from PATH unless YOSYS, NEXTPNR, GOWIN_PACK or IVERILOG say otherwise. FREQ = the target in MHz.
-# SEED = nextpnr's placement seed. Measured (this flow over seeds 1..32, FIFO_BLOCKS=1, 2026-11-30): build B3 (a CAN
-# record's last byte the error flag may hold: 1933 LUT4 of 2304) passes on 23 of 32; the default 26 has the largest
-# margin (136.48 / 80.29 MHz: 9.2 %), the next 13 (133.58: 6.9 %); B2's seed 29 misses (116.80). B2 (1923 LUT4): 24 of
-# 32, seed 29 at 141.42. The design is crowded at 83 % LUT, so the margin moves from seed to seed more than with the
-# logic added. FIFO_BLOCKS=2 (the 2048-word FIFO): pick its own seed (README). A build that misses 125 / 62.5 MHz fails.
+# SEED = nextpnr's placement seed. Measured (this flow over seeds 1..32, FIFO_BLOCKS=1, 2026-12-05): build B3 with the
+# 5-baud address sampler in it (2012 LUT4 of 2304, 87 %) places on 5 seeds and passes on 3: the default 31 (133.44 /
+# 74.15 MHz: 6.7 %), 8 (130.72 / 80.01) and 17 (130.14 / 78.17); 9 (124.77) and 32 (119.60) miss, the other 27 do not
+# place. (Until then kline_wake's adr had two drivers and synthesis dropped the sampler: 1933 LUT4, 23 of 32 seeds,
+# seed 26 at 136.48 / 80.29; B2, 1923 LUT4: 24 of 32, seed 29 at 141.42.) No room is left: one more addition needs
+# something taken out. FIFO_BLOCKS=2 (the 2048-word FIFO) has not been built since. A build that misses 125 / 62.5 MHz fails.
 # Synthesis: synth_gowin -nowidelut with its LUT mapping (abc9 -maxlut 4 -W 500); nextpnr with ff_sel.
 # Tools: as ../core/README.md (nextpnr gw1n2-alusel 52c8e5fb, Apicula gw1n2-dff6 2bd7915, Yosys 0.71).
 cd "$(dirname "$0")" || exit 1
@@ -20,7 +21,7 @@ mkdir -p build
 # the family: the bus core (rtl/files.f) or the CAN core (rtl/files_can.f: its own top and command decoder), each with
 # its files, its outputs, its seed and its parameters (FIFO_BLOCKS: the bus core's; the CAN core has one FIFO block)
 case "${FAMILY:-bus}" in
-  bus) N=top; J=build/top.json; P=build/pnr; L=build/; F=rtl/files.f; DSEED=26; PAR="chparam -set FIFO_BLOCKS ${FIFO_BLOCKS:-1} top;" ;;
+  bus) N=top; J=build/top.json; P=build/pnr; L=build/; F=rtl/files.f; DSEED=31; PAR="chparam -set FIFO_BLOCKS ${FIFO_BLOCKS:-1} top;" ;;
   can) N=can; J=build/can.json; P=build/can_pnr; L=build/can_; F=rtl/files_can.f; DSEED=4; PAR= ;;
   *) echo "FAMILY is bus or can"; exit 1 ;;
 esac
@@ -44,6 +45,8 @@ SYN="synth_gowin -nowidelut -top top"
 MAP_LUTS="sort; read_verilog -icells -lib -specify +/abc9_model.v; abc9 -maxlut 4 -W 500; clean"
 ${YOSYS:-yosys} -p "read_verilog -lib rtl/pllo_bb.v; read_verilog -sv $(tr "\n" " " < $F); $PAR $SYN -run begin:map_luts; $MAP_LUTS; $SYN -run map_cells: -json $J" > ${L}yosys.log 2>&1 \
   || { echo "FAIL yosys"; tail -5 ${L}yosys.log; exit 1; }
+# a register written from two always blocks: Yosys only warns and builds something else than the simulation runs
+if grep -q "multiple conflicting drivers" ${L}yosys.log; then echo "FAIL a signal with more than one driver:"; grep -A2 "multiple conflicting drivers" ${L}yosys.log; exit 1; fi
 place_route --write $P.json > $P.log 2>&1 || { echo "FAIL nextpnr"; grep -iE 'error' $P.log | head -5; exit 1; }
 # a constraint that names a net which no longer exists is silently dropped: refuse that
 if grep -q "matched no objects" $P.log; then echo "FAIL clocks.sdc names a net that does not exist:"; grep "matched no objects" $P.log; exit 1; fi
