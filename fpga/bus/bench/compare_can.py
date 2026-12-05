@@ -222,6 +222,43 @@ def log_check(meta, cap_reads, s3s, clk, a, b, n0, races, t_trig, tag='', cfg=No
                                     ', ended by a saturation entry' if sat_end else ''))
     return out
 
+def sat_read_check(meta, cap_reads, s3s, a, b, n0):
+    """deep_log_sat_borrow: every op E3 read while the log runs has the newest entry's time (ST3 LOG_T) to the clock: the
+    entries are the restart's (the log's entry 0, checked by 'log start'), the line's changes (log_truth) and a
+    saturation entry every LOG_DT_MAX clocks of quiet. Says which saturation entries after the last change were read
+    and at which one all low LOG_DT_W bits changed (the borrow); fails if none did (the alignment missed)"""
+    low = K['LOG_DT_MAX']                               # the low LOG_DT_W bits (LOG_DT_MAX = 2^LOG_DT_W - 1)
+    clear = K['LOG_DT_MAX'] // 4                        # a read must be this far from an entry (gen_can: mid-way, SAT_READ_AT)
+    held = [s for s in s3s if st3(s)['log'] == K['LS_HELD']]
+    lt = log_times(cap_reads, st3(held[-1])) if held else None
+    if lt is None: return {'log sat reads': (False, 'no held log to take entry 0 from')}
+    chg, _ = log_truth(meta, a, b, n0)
+    runs = [(s['ts'], st3(s)) for s in s3s if st3(s)['log'] == K['LS_RUN']]
+    if not runs: return {'log sat reads': (False, 'no op E3 read while the log runs')}
+    ent, sat, prev = [lt[1][0]], set(), lt[1][0]       # the entries in time order, from entry 0 (as log_check's want)
+    for tc in [t for t in chg if t > prev]:
+        while tc - prev > K['LOG_DT_MAX']: prev += K['LOG_DT_MAX']; ent.append(prev); sat.add(prev)
+        ent.append(tc); prev = tc
+    while max(ts for ts, _ in runs) - prev >= K['LOG_DT_MAX']: prev += K['LOG_DT_MAX']; ent.append(prev); sat.add(prev)
+    last_chg = max([t for t in ent if t not in sat])
+    bad, reads, borrow = [], [], None
+    for ts, s in runs:
+        e = max(t for t in ent if t <= ts)
+        near = min(abs(t - ts) for t in ent)
+        k = (e - last_chg) // K['LOG_DT_MAX'] if e in sat and e > last_chg else 0
+        reads.append(k)
+        if near < clear: bad.append('read at %d is %d clocks from an entry' % (ts, near))
+        elif s['t'] != e: bad.append('read at %d: %#x, the newest entry %#x (bits %#x differ)' % (ts, s['t'], e, s['t'] ^ e))
+        p = ent[ent.index(e) - 1]
+        if k and borrow is None and (e ^ p) & low == low: borrow = (k, p, e)
+    ok = not bad and borrow is not None
+    det = '%d reads while the log runs, each the newest entry (to the clock); saturation entries %s after the last change ' \
+          '(at %d, low %d bits %d)' % (len(runs), [k for k in reads if k], last_chg, K['LOG_DT_W'], last_chg & low)
+    det += ('; all low %d bits change at saturation entry %d (%#x -> %#x)' % (K['LOG_DT_W'], borrow[0], borrow[1], borrow[2])
+            if borrow else '; NO read follows a saturation entry that changes all low %d bits (the alignment missed)' % K['LOG_DT_W'])
+    if bad: det = '; '.join(bad[:4]) + ' -- ' + det
+    return {'log sat reads': (ok, det)}
+
 # ---------------------------------------------------------------- the edge windows
 def frame_end_ps(meta, i):
     """where the decoder ends a frame: the start of its error's bit, or of its last EOF bit"""
@@ -335,6 +372,8 @@ def deep(meta, recs, path, stim):
             out.update(log_check(meta, reads, s3s, clk, a, b, n0, races, t_trig, tag, cfg=cfg,
                                  cfg_before=log_cfg_at(dp, d, t_start) if ci > 0 else None,
                                  restart_chg=ci > 0 and dp.get('restart_on_change', False)))
+        if dp.get('sat_reads') and ci == 0:
+            out.update(sat_read_check(meta, reads, s3s, a, b, n0))
         if dp.get('win') and any(r['op'] == K['OP_WIN_RD'] for r in reads):
             out.update({k + tag: v for k, v in win_check(meta, reads, s3s, clk, a, b, n0, i_m).items()})
         out.update({k + tag: v for k, v in wave_check(meta, reads, clk, t_trig).items()})

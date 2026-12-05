@@ -168,6 +168,10 @@ MUTATIONS += [
                  # (as first written) the log runs on with EN_WAVE off: saturation entries, and a trigger holds it
     ('log_t_stale', 'rtl/lvl_log.sv', "wp <= wp + 1'b1; t_last <= ts;", "wp <= wp + 1'b1;", 'deep_log_match', None),
                  # E3's time not the newest entry's
+    ('log_sat_t_kept', 'rtl/lvl_log.sv', "wp <= wp + 1'b1; t_last <= ts;",
+     "wp <= wp + 1'b1; if (chg || st != can_pkg::LS_RUN) t_last <= ts;", 'deep_log_sat_borrow', 'deep_log_idle'),
+                 # a saturation entry while the log runs leaves t_last at the entry before it (one after the trigger,
+                 # deep_log_idle's, still takes it): E3 read while running has a stale time
     # the edge windows (edge_win.sv)
     ('win_seam_plus1', 'rtl/edge_win.sv', 'seam <= pos;', "seam <= pos + 1'b1;", 'deep_win_first', None),
     ('win_first_ignored', 'rtl/edge_win.sv', 'sel <= out_r ? first0 : (sel || eq);', "sel <= 1'b1;", 'deep_win_first_n', 'deep_win_first'),

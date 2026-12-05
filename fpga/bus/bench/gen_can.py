@@ -57,6 +57,14 @@ FORCE_ARM_BITS, FORCE_HOLD_BITS = 30, 50   # deep_win_restart_force: op 18, then
 RESTART_BEFORE_HOLD_CLKS = (8, 16, 24)   # deep_win_restart_end: the restarts this long before the hold, all inside
                                  # DEEP_PARK_CLKS (the windows still parked when the hold comes)
 OP_STATUS3, OP_ADDR, OP_ARM = 7, 8, 9    # stimulus kinds (tb_bench)
+# deep_log_sat_borrow: a saturation entry adds LOG_DT_MAX (2^LOG_DT_W - 1) to t_last, so t_last's low LOG_DT_W bits count
+# down by one at each, and change all together at the one that takes the borrow (low bits 0 -> all ones): the
+# SAT_TARGET_LOW + 1-th after a last change entry whose time has its low bits at SAT_TARGET_LOW
+SAT_TARGET_LOW = 4               # a few counts above 0: the runs move a clock or two (a register write, the lock reset)
+SAT_READS = 2 * SAT_TARGET_LOW   # op E3 after each of this many saturation entries: the borrow is read for low bits 0 .. 7
+SAT_READ_AT = 0.5                # each read this far (in LOG_DT_MAX) after its saturation entry: mid-way to the next
+TS_EDGE_TO_N0 = 2                # tb_bench +start_ts_*: the timestamp read at the aligned edge (before that edge counts)
+                                 # to compare_can's n0 (the edge after the start, start_phase_ps after the aligned edge)
 R = random.Random()              # gen.py's own (cases() takes it), seeded by each case's name: the same reads whichever cases run
 
 # ---------------------------------------------------------------- analog lines
@@ -217,6 +225,26 @@ def log_idle(g):
     ops, t = readout(t_hold + READ_GAP_PS)
     c['deep'].update(match=3, idle=True)
     return with_ops(stretch(c, t), ops)
+
+def log_sat_borrow(g):
+    """the level log runs (no trigger) through the saturation entries after one frame, op E3 read mid-way after each of
+    SAT_READS of them; the signal starts at a value of the timestamp's low LOG_DT_W bits (tb_bench +start_ts_*) that
+    puts the last change entry's time at SAT_TARGET_LOW, so one of the read saturation entries changes all of t_last's
+    low LOG_DT_W bits at once (the entry's enable to t_last is nextpnr's critical path); compare_can checks every read
+    to the clock and says at which one the borrow came. Then op 14 holds the capture and the log is read whole"""
+    c = g.can_case('deep_log_sat_borrow', 500000, [g.fr(0x250, 2)], chan='B', match=g.match_filter(id=0x251, idm=g.MW_ID_STD))
+    deep_regs(c, log_cfg=1 << K['LOG_ON_B'])
+    (la, lb), end = g.stim_lines(c['stim'])
+    t_e = lb[-1][0]                                     # line B's last change (the ACK slot's end)
+    i_e = int((t_e + START_PHASE_PS) // CLK_PS)         # the sample that first has it (compare_can sampled(), from n0)
+    tc_rel = TS_EDGE_TO_N0 + i_e + K['LOG_LAG_CLKS']    # its entry's time from the aligned timestamp's value
+    c['start_ts'] = dict(bits=K['LOG_DT_W'], low=(SAT_TARGET_LOW - tc_rel) % (1 << K['LOG_DT_W']))
+    dtm_ps = K['LOG_DT_MAX'] * CLK_PS
+    ops = [(t_e + (k + SAT_READ_AT) * dtm_ps, OP_STATUS3, 0, 0, 0) for k in range(1, SAT_READS + 1)]
+    t_hold = ops[-1][0] + READ_GAP_PS
+    o, t = readout(t_hold + READ_GAP_PS, whole=True)
+    c['deep'].update(match=None, holds=[None], sat_reads=SAT_READS)
+    return with_ops(stretch(c, t), ops + [(t_hold, g.OP_FORCE, 0, 0, 0)] + o)
 
 def log_line_off(g):
     """converter A toggles (a line nobody uses, hovering at its threshold) but REG_LOG_CFG has it off: it reads 0 and
@@ -479,6 +507,7 @@ def cases(g):
     return {
         'deep_log_match': lambda: log_match(g),
         'deep_log_idle': lambda: log_idle(g),
+        'deep_log_sat_borrow': lambda: log_sat_borrow(g),
         'deep_log_line_off': lambda: log_line_off(g),
         'deep_win_first': lambda: win_case(g, 'deep_win_first', std, mstd, dict(post=K['RST_WIN_POST']), 4),
         'deep_win_first_n': lambda: win_case(g, 'deep_win_first_n', std, mstd, dict(post=20, first=30), 4),

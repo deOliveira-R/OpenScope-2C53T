@@ -176,6 +176,9 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
   realtime t_pos = 0, t_per = 0;
   always @(posedge dut.clk) begin if (t_pos > 0) t_per = $realtime - t_pos; t_pos = $realtime; end
   integer start_phase_ps = -1;
+  integer start_ts_bits = 0, start_ts_low = 0;          // +start_ts_bits=N +start_ts_low=V: the signal starts at the first
+                                                        // core clock edge at which the timestamp's low N bits read V (read
+                                                        // at the edge, before it counts), then start_phase_ps after it
   string stim, outf;
   integer fd, k, y, z, rc, running = 0, done = 0;
   longint x;                                           // a wait in ps: more than 32 bits from 2.1 ms on
@@ -188,6 +191,8 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
     void'($value$plusargs("drain_max=%d", drain_max));
     void'($value$plusargs("ts_on_a=%d", ts_on_a));
     void'($value$plusargs("start_phase_ps=%d", start_phase_ps));
+    void'($value$plusargs("start_ts_bits=%d", start_ts_bits));
+    void'($value$plusargs("start_ts_low=%d", start_ts_low));
     fd = $fopen(stim, "r"); fo = $fopen(outf, "w");
     #(LOCK_WAIT_NS);
     ident;
@@ -203,7 +208,11 @@ module tb_bench #(parameter int FIFO_BLOCKS = 1);       // iverilog -P tb_bench.
         2: begin
              // +start_phase_ps=N: the signal starts N ps after a core clock edge (a case that checks its edges to the
              // clock keeps them off the clock edges this way)
-             if (start_phase_ps >= 0) begin @(posedge dut.clk); #(start_phase_ps / 1000.0); end
+             if (start_ts_bits > 0) begin
+               @(posedge dut.clk);
+               while ((dut.ts & ((32'd1 << start_ts_bits) - 1)) != start_ts_low) @(posedge dut.clk);
+               if (start_phase_ps >= 0) #(start_phase_ps / 1000.0);
+             end else if (start_phase_ps >= 0) begin @(posedge dut.clk); #(start_phase_ps / 1000.0); end
              $fdisplay(fo, "ts0 %0d", dut.ts); running = 1;
              $fdisplay(fo, "tclk %0d %0d %0d %0d", {dut.ts_hi + dut.ts_cy, dut.ts_lo}, longint'($realtime * 1000.0), longint'(t_pos * 1000.0), longint'(t_per * 1000.0));
            end

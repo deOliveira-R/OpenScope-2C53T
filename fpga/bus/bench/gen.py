@@ -918,6 +918,7 @@ def tb_args(c):
     if 'wave' in c and not c['wave'].get('both'): a += f" +ts_on_a={c['wave']['sh']}"
     if 'ts_on_a' in c: a += f" +ts_on_a={c['ts_on_a']}"   # (the CAN core's window cases, gen_can.py)
     if 'start_phase_ps' in c: a += f" +start_phase_ps={c['start_phase_ps']}"
+    if 'start_ts' in c: a += f" +start_ts_bits={c['start_ts']['bits']} +start_ts_low={c['start_ts']['low']}"   # (gen_can)
     rd = c.get('reads')
     if rd: a += f" +drain_us={rd['us']} +drain_jit_ns={rd['jit_ns']} +drain_max={rd['max']}"
     return a
