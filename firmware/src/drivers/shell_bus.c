@@ -106,7 +106,7 @@ static unsigned wave_level(const bus_wave_t *w, int32_t k)
 
 /* the CAN core's deep capture of the newest waveform (can_deep.h): its status, the level log's changes and the edge
  * windows' edges, times in core clocks from the log's oldest entry; raw: every window's samples */
-#define BUS_DEEP_SHOW_LOG  24u   /* log entries printed (the oldest) */
+#define BUS_DEEP_SHOW_LOG  24u   /* log entries printed (the oldest); raw: all of them */
 static void print_deep(bool raw)
 {
     const bus_wave_t *w = fpga_bus_wave_hold(FPGA_BUS_WAVE_READER_SHELL, NULL);
@@ -129,7 +129,7 @@ static void print_deep(bool raw)
     if (tf >= 0) usb_debug_printf("trigger frame ts %lu (t0 %+ld)\r\n", (unsigned long)w->rec[tf].ts,
                                   (long)(int32_t)(w->rec[tf].ts - t0));
     uint32_t t = t0;
-    for (unsigned i = 0; i < sp.n && i < BUS_DEEP_SHOW_LOG; i++) {
+    for (unsigned i = 0; i < sp.n && (raw || i < BUS_DEEP_SHOW_LOG); i++) {
         if (i > 0u) t += w->log[i] & CAN_DEEP_DT_MASK;
         usb_debug_printf("log %u t %lu a %u b %u\r\n", i, (unsigned long)(t - t0),
                          (w->log[i] >> FPGA_CAN_LOG_LINE_A) & 1u, (w->log[i] >> FPGA_CAN_LOG_LINE_B) & 1u);
