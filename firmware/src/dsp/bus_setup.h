@@ -215,5 +215,8 @@ bus_front_t bus_setup_front(uint8_t line, uint32_t probe_x, const float *nominal
 void bus_setup_taken(bus_setup_t *s, uint8_t ch);
 /* The probes (bits) whose thresholds and levels were not taken on the front end Bus holds. */
 uint8_t bus_setup_stale(const bus_setup_t *s);
+/* ... of those, the ones on a line: a measurement is owed. A measurement that found no traffic leaves its probe
+ * here (a bus that was silent when Bus was entered: the ignition off), so it is tried again until one succeeds. */
+uint8_t bus_setup_owed(const bus_setup_t *s);
 
 #endif

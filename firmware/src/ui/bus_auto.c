@@ -10,6 +10,14 @@
 #include "watchdog.h"     /* health_checkin_self: each measurement waits on the acquisition task */
 #include "fpga.h"         /* scope_frontend_hold: Bus's ranges */
 #include "scope_cal.h"    /* stock's nominal mV per code, the probe factor */
+#include "FreeRTOS.h"
+#include "task.h"         /* xTaskGetTickCount: the retry's interval */
+
+/* A probe owed a measurement (bus_setup_owed: the last one found no traffic) is tried again this often. A try stops
+ * the decoder for the capture (FPGA_BUS_LEVEL_FILL_MS + _HOLD_MS), on thresholds that were not taken on this front
+ * end anyway; 2 s: at once for a person who has just switched the ignition on, and one short capture in 2 s for the
+ * input task. */
+#define BUS_AUTO_RETRY_MS 2000u
 
 /* The pair as bus.loN / bus.hiN, in the order that never has lo >= hi on the way (each set re-applies the decoder). */
 static bool set_thresholds(unsigned ch, uint8_t lo, uint8_t hi)
@@ -138,14 +146,21 @@ bool bus_auto(bool all, char *msg, size_t n)
 void bus_auto_service(void)
 {
     if (!fpga_bus_attached()) return;
+    static TickType_t t_try;                      /* the last measurement here */
+    bool retry = false;                           /* only a measurement owed: said only when it succeeds */
     if (bus_setup.unmeasured == 0u) {             /* nor a probe factor changed under Bus (its range follows) */
         uint8_t range[BUS_PROBES]; int8_t pos[BUS_PROBES]; uint32_t px[BUS_PROBES];
-        if (front_wanted(range, pos, px) == 0u) return;
+        if (front_wanted(range, pos, px) == 0u) {
+            if (bus_setup_owed(&bus_setup) == 0u ||
+                xTaskGetTickCount() - t_try < pdMS_TO_TICKS(BUS_AUTO_RETRY_MS)) return;
+            retry = true;
+        }
     }
     (void)input_bus_core_switch();            /* a probe on another family's bus: its core first */
     char msg[96];
-    (void)bus_auto(false, msg, sizeof msg);
-    if (!msg[0]) return;
+    const bool ok = bus_auto(false, msg, sizeof msg);
+    t_try = xTaskGetTickCount();
+    if (!msg[0] || (retry && !ok)) return;
     char pop[104];
     snprintf(pop, sizeof pop, "Bus:%s", msg);
     scope_show_popup(pop);

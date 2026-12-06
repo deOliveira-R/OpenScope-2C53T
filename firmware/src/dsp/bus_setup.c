@@ -244,6 +244,13 @@ void bus_setup_taken(bus_setup_t *s, uint8_t ch)
     if (ch < BUS_PROBES && s->front[ch].range != BUS_FE_RANGE_NONE) s->meas_front[ch] = s->front[ch];
 }
 
+uint8_t bus_setup_owed(const bus_setup_t *s)
+{
+    uint8_t on = 0u;
+    for (uint8_t ch = 0; ch < BUS_PROBES; ch++) if (s->line[ch] != BUS_LINE_OFF) on |= (uint8_t)(1u << ch);
+    return bus_setup_stale(s) & on;
+}
+
 uint8_t bus_setup_stale(const bus_setup_t *s)
 {
     uint8_t stale = 0u;

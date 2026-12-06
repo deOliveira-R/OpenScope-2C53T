@@ -185,8 +185,13 @@ int main(void)
     const bus_front_t held = { 6u, -63 }, other = { 4u, -31 };
     s.front[0] = s.front[1] = held;
     CHECK(bus_setup_stale(&s) == 3u);                       /* first entry: both to measure */
+    CHECK(bus_setup_owed(&s) == 3u);
     bus_setup_taken(&s, 0);                                 /* CH1 measured; CH2's measurement failed (no traffic) */
     CHECK(bus_setup_stale(&s) == 2u);
+    CHECK(bus_setup_owed(&s) == 2u);                        /* ... so it is owed one: tried again */
+    s.line[1] = BUS_LINE_OFF;
+    CHECK(bus_setup_owed(&s) == 0u && bus_setup_stale(&s) == 2u);   /* a probe on no line is owed nothing */
+    s.line[1] = BUS_LINE_CANH;
     bus_setup_taken(&s, 1);                                 /* ... then the user set CH2's pair by hand: kept */
     CHECK(bus_setup_stale(&s) == 0u);
     s.front[0] = other;                                     /* CH1 to x10: its range moved */

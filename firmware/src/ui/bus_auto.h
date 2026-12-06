@@ -28,8 +28,9 @@ void bus_front_release(void);
 bool bus_auto(bool all, char *msg, size_t n);
 
 /* The input task's pass: probes marked unmeasured (bus_setup), or whose front end the lines and probe factors now
- * want elsewhere (a x1/x10 change), measured while the bus core is in, the result in a popup. Nothing to do: returns
- * at once (two bus_setup_front calls). */
+ * want elsewhere (a x1/x10 change), measured while the bus core is in, the result in a popup; a probe whose last
+ * measurement found no traffic (bus_setup_owed) is tried again every BUS_AUTO_RETRY_MS, and said when it succeeds.
+ * Nothing to do: returns at once (two bus_setup_front calls). */
 void bus_auto_service(void);
 
 #endif
