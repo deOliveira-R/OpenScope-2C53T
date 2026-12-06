@@ -460,6 +460,10 @@ static void test_context(void)
 
 static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t exec_thread;
+/* The executor names itself before its first pass: pthread_create may store exec_thread only after the new thread is
+ * already running, and a drain in that gap counted as a foreign set (seen once, under the gate's load). */
+static pthread_t exec_self;
+static volatile bool exec_up;
 static volatile bool exec_stop;
 
 static bool th_send(const model_req_t *r)  { pthread_mutex_lock(&mx); bool b = tp_send(r); pthread_mutex_unlock(&mx); return b; }
@@ -471,7 +475,7 @@ static void th_sleep(uint32_t ms)
     usleep(ms * 1000u);
     while (g_block_vdiv && !g_in_vdiv) usleep(1000);
 }
-static bool th_on_exec(void)               { return pthread_equal(pthread_self(), exec_thread); }
+static bool th_on_exec(void)               { return exec_up && pthread_equal(pthread_self(), exec_self); }
 static void th_nop(void)                   {}
 static void th_changed(uint16_t g) { (void)g; }
 
@@ -484,6 +488,8 @@ static const model_exec_port_t k_thread_port = {
 static void *exec_main(void *arg)
 {
     (void)arg;
+    exec_self = pthread_self();
+    exec_up = true;
     while (!exec_stop) { (void)model_exec_drain(); usleep(1000); }
     return NULL;
 }
@@ -495,7 +501,9 @@ static void test_threaded_in_progress(void)
     model_exec_test_reset(1);
     model_exec_init(&k_thread_port);
     exec_stop = false;
+    exec_up = false;
     CHECK(pthread_create(&exec_thread, NULL, exec_main, NULL) == 0);
+    while (!exec_up) usleep(1000);       /* requests only once the executor is known */
 
     model_result_t r;
     CHECK(req1(PROP_ID_GEN_AMP, 15, 600, &r) == PS_OK && r.seq == 1);   /* the executor runs */
