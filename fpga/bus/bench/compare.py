@@ -208,6 +208,10 @@ def match(truth, got, keys, tkey_truth, tkey_got, tol_ps, unit_ps):
 # front end, the decoder's input registers, the hard sync and the timestamp latch), then up to one sample tick
 # (2^shift clocks) and the edge's phase against the clock (1). C's start sample is the first dominant sample.
 CAN_RTL_SOF_LATE_CLKS = 9
+# ... and at a tick shift above 0 one clock more: can_125k_sh2 (shift 2) gives 3 to 6 clocks over the 9 across two
+# phases of the tick against the signal and glitch filters of 0 to 3 (2026-12-06; the bound was reached, 5, at the
+# one phase the case had before GLITCH)
+CAN_RTL_TICK_SLACK_CLKS = 2
 CAN_C_START_TOL_SAMPLES = 2
 CAN_PAY_HEAD_W = K['LEN_CAN_BASE'] - K['REC_HDR_W']   # a CAN record's payload words before its data: ID high, ID low, word 2
 
@@ -236,7 +240,7 @@ def can(meta, recs, cfr):
                         stuff=bit(r['flags'], 'F_CAN_STUFF'), crc=bit(r['flags'], 'F_CAN_CRC'),
                         form=bit(r['flags'], 'F_CAN_FORM'), nak=bit(r['flags'], 'F_CAN_ACK'), match=bit(r['flags'], 'F_CAN_MATCH')))
     clk_ps = NS_PER_CLK * 1000
-    late = CAN_RTL_SOF_LATE_CLKS * clk_ps
+    late = (CAN_RTL_SOF_LATE_CLKS + meta.get('glitch', 0)) * clk_ps   # the glitch filter adds its length (bus_front.sv)
     # the expected record time; every record carries its whole-byte count (bus_pkg CAN_W2_NWHOLE), and its first
     # bytes are the ones the line carried whole, broken frames included; the field it ended in, the DLC as received and
     # the record's length from it, and whether its last whole byte may hold error-flag bits (CAN_W2_LAST_UNSURE): all
@@ -245,7 +249,8 @@ def can(meta, recs, cfr):
     tr = [dict(t, t_late_ps=t['t_ps'] + late, nwhole=len(t['data_rx']), has_nwhole=1) for t in truth]
     out['rtl CAN'] = match_sets(tr, got, ['stuff', 'crc', 'form', 'nak', 'match', 'nwhole', 'data_rx', 'has_nwhole', 'field', 'dlc_rx',
                                           'nwords', 'unsure'], 't_late_ps', 't_ps',
-                                ((1 << meta['sh']) + 1 + meta.get('t_tol_clks', 0)) * clk_ps, clk_ps, 'clk')
+                                ((1 << meta['sh']) + (CAN_RTL_TICK_SLACK_CLKS if meta['sh'] else 1) + meta.get('t_tol_clks', 0)) * clk_ps,
+                                clk_ps, 'clk')
     if cfr is None: return out
     ts_ps = 1e12 / meta['sample_hz']
     cg = [dict(ext=int(bool(f['flags'] & 0x20)), rtr=int(bool(f['flags'] & 0x40)), id=f['id'], data=f['data'],
@@ -322,7 +327,7 @@ def spi(meta, recs, cfr):
                             part=bit(r['flags'], 'F_SPI_PART'), t_ps=r['t_ps'], ovr=r['ovr']))
         elif r.get('typ') == K['REC_SPI_END']:
             got.append(dict(kind='end', data=0, nbits=0, first=0, part=0, t_ps=r['t_ps'], ovr=r['ovr']))
-    late = SPI_RTL_LATE_CLKS * clk_ps
+    late = (SPI_RTL_LATE_CLKS + meta.get('glitch', 0)) * clk_ps
     tr = [dict(t, t_late_ps=t['t_ps'] + late, cmp=[]) for t in meta['truth']]
     out['rtl SPI'] = match_sets(tr, got, ['kind', 'data', 'nbits', 'first', 'part'], 't_late_ps', 't_ps',
                                 ((1 << meta['sh']) + 1) * clk_ps, clk_ps, 'clk')
@@ -495,6 +500,7 @@ def wave(meta, recs, path, ts0):
             kind = trig[0]
             d = stamps[trig_index] - ref
             lo_ = WAVE_TRIG_LAG_CLKS[kind]          # + the wait for the next tick: 0 .. 2^sh - 1 clocks
+            if kind in WAVE_TRIG_FROM_LINE: lo_ += meta.get('glitch', 0)   # ... and the glitch filter's length
             out[leg + ' trigger'] = (lo_ <= d < lo_ + (1 << sh), 'sample %d is %d clocks after the %s reference (bound %d..%d)' %
                                      (trig_index, d, kind, lo_, lo_ + (1 << sh) - 1))
         if g.get('wts') is not None and not w.get('both'):   # E0's time of the newest sample (bus_pkg ST_I_WTS)
@@ -561,6 +567,7 @@ WAVE_EDGE_GUARD_CLKS = 4                 # converter B compared away from the li
 WAVE_HIT_REG_CLKS = 1
 WAVE_TRIG_LAG_CLKS = {k: v + WAVE_HIT_REG_CLKS for k, v in
                       {'rec': 2, 'err': -6, 'can_sof': 160, 'can_err': 179, 'can_match': 179 + K['CAN_M_LAT']}.items()}
+WAVE_TRIG_FROM_LINE = ('can_err', 'can_match')   # references on the line, not a record's time: the front end's lag is in them
 WAVE_WTS_LAG_CLKS = 2                    # E0's time (bus_pkg ST_I_WTS) is the clock the newest sample was stored: its code
                                          # was driven two clocks before (IDDRC, as above), with that clock's timestamp on A
 # shift > 0: the waveform tick comes two clocks after timestamp bit sh-1 falls (ts_tick: the bit is registered, then

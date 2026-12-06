@@ -10,6 +10,8 @@ checks both against the truth: what was decoded, the flags, and the time. Number
     python3 run.py OUTDIR [--slow] [CASE...]   # all but the slow cases; --slow adds them
                                                 # JOBS=8
                                                 # SIM=verilator: the same bench in Verilator (brew install verilator)
+                                                # GLITCH=1: every case with the front end's glitch filter at 1, the
+                                                # firmware's setting (BUS_GLITCH_CLKS); a case that sets it keeps its own
 
 Verilator runs the whole bench, --slow included, in about 6 minutes (the 5-baud init's C leg most of it); Icarus
 takes ~25 minutes without the 5-baud init, which needs Verilator (gen.VERILATOR_ONLY: 2.5 s of bus time, hours in

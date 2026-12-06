@@ -386,6 +386,7 @@ def log_restart_chg(g):
     assert t_arm + ARM_PS < c['truth'][i_m]['t_ps'], ('deep_log_restart_chg', 'the waveform not armed by the match')
     c['stim'] = merge_codes(clean_codes(a, g), clean_codes(lb, g), end)
     deep_regs(c)
+    c['regs'].insert(0, reg('REG_GLITCH', 0))           # the case's own: its line A changes every clock (not GLITCH's)
     c['drain_us'] = 0                                   # tb_bench: no FIFO reads (op 18 is not kept waiting by one)
     ops = [(t_arm, OP_ARM, 0, 0, 0), (t + READ_SLACK_PS, OP_STATUS3, 0, 0, 0)]
     o, t = readout(c['truth'][-1]['t_ev_ps'] + READ_GAP_PS); ops += o

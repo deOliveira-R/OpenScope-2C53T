@@ -1407,6 +1407,10 @@ CASES.update(CAN_OWN)
 # the cases the CAN core runs (run.py FAMILY=can): the bus core's CAN, CAN match and CAN waveform cases, and its own
 CAN_CASES = [n for n in CASES if n.startswith('can_') or n.startswith('wave_can_')] + list(CAN_OWN)
 
+# GLITCH=n: every case that does not set the front end's glitch filter itself runs with it at n on both inputs
+# (the firmware's setting is BUS_GLITCH_CLKS, firmware/src/dsp/bus_cfg.h); without it the cores' reset, none
+GLITCH_ALL = int(os.environ.get('GLITCH', '0'))
+
 def make_family(name):
     """the family a case needs: 'can' for the CAN core's own cases, else None (either)"""
     return 'can' if name in CAN_OWN else None
@@ -1423,10 +1427,17 @@ def write_case(outdir, c):
         first = c['stim'][0]                             # the inputs' idle levels, before the core is set up
         if first[0] == 3 and first[1] == 0: f.write('3 0 %d %d\n' % (first[2], first[3]))
         f.write('4 %d 0 0\n' % IDLE_BEFORE_SETUP_PS)
-        for r in c['regs']: f.write('%d %d %d %d\n' % r)
+        regs = list(c['regs'])
+        if GLITCH_ALL and not any(r[1] == K['REG_GLITCH'] for r in regs if r[0] == 1):
+            regs.insert(0, reg('REG_GLITCH', GLITCH_ALL | (GLITCH_ALL << 4)))
+            if 'deep' in c: c['deep']['glitch'] = [GLITCH_ALL, GLITCH_ALL]   # compare_can.py's model of the front end
+        for r in regs: f.write('%d %d %d %d\n' % r)
         f.write('2 0 0 0\n')
         for s in c['stim']: f.write('%d %d %d %d\n' % s)
     meta = {k: v for k, v in c.items() if k != 'stim'}
+    if regs != list(c['regs']): meta['glitch'] = GLITCH_ALL   # as i2c_case's: the filter's length, for compare.py's times
+    elif c['proto'] == 'can' and 'glitch' not in c:            # a CAN case that sets the filter itself: what it set
+        meta['glitch'] = next((r[2] & 0xF for r in c['regs'] if r[0] == 1 and r[1] == K['REG_GLITCH']), 0)
     if 'cs' in c:                                        # the C SPI decoder's chip select (start_ps end_ps per frame)
         with open(os.path.join(outdir, c['name'] + '.cs'), 'w') as f:
             for s, e in c['cs']: f.write('%d %d\n' % (s, e))

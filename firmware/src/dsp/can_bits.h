@@ -28,12 +28,14 @@
 #define CAN_BITS_CRC_W      15u
 #define CAN_BITS_EOF_W      7u
 #define CAN_BITS_Q          256                /* positions: 1/256 sample */
-/* The SOF timestamp is this many core clocks after the line's edge into dominant: 9 of the decoder, + 3 of the glitch
- * filter (REG_GLITCH's reset), - the 2 the waveform stores a sample late (the bus core's bench); measured on the unit
- * at a waveform shift of 0: 10 on CAN-L, 14 on CAN-H (its slower edge crosses thresholds near dominant later). */
+/* The SOF timestamp is this many core clocks after the line's edge into dominant, with no glitch filter: 9 of the
+ * decoder, + 3 of the front end (bus_front.sv: its level three clocks after the code), - the 2 the waveform stores a
+ * sample late (the bus core's bench); measured on the unit at a waveform shift of 0 with REG_GLITCH 0: 10 on CAN-L, 14
+ * on CAN-H (its slower edge crosses thresholds near dominant later). */
 #define CAN_SOF_TS_LAG_CLKS 10
-/* (measured with the glitch filter at 0). The path in use adds its own: one wire BUS_GLITCH_CLKS; the differential
- * line (bus_wave_t diff) the difference's register and its glitch filter, CAN_SOF_TS_DIFF_EXTRA_CLKS (can_bits.c) */
+/* The glitch filter of the path in use adds its length (bus_front.sv; the bus core's bench with GLITCH=1: the record
+ * times one clock later): one wire BUS_GLITCH_CLKS; the differential line (bus_wave_t diff) the difference's register
+ * and its glitch filter, CAN_SOF_TS_DIFF_EXTRA_CLKS (can_bits.c) */
 
 typedef struct {
     uint8_t v;          /* 0 dominant, 1 recessive */

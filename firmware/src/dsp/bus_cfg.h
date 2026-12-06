@@ -57,11 +57,12 @@ typedef struct { uint8_t reg, val; } bus_regw_t;
 
 #define BUS_CFG_REGS_MAX    17u
 /* One converter sample alone is never a level: a new level must hold this many more clocks (REG_GLITCH), on every
- * bus. Unit #2, 6 Dec 2026: one sample of CH1 read 107 between 91s in a dominant CAN-L bit, CH2 flat (a converter
- * error, about one in five seconds large enough to cross a threshold 16 codes away); with no filter it was a level,
- * and when it fell on the decoder's sample point a wrong bit: 1 frame in 5 to 10 million on CAN-L alone. The
- * shortest pulse a decoder still takes is then two clocks (16 ns); the fastest line the core decodes, SPI at 10 MHz,
- * holds a level for six. */
+ * bus. Seen on unit #2, 6 Dec 2026, one capture: one sample of CH1 read 107 between 91s in a dominant CAN-L bit, the
+ * samples either side and CH2 unmoved (16 codes in 8 ns and back: faster than the analogue path, so taken to be the
+ * converter or pick-up after it, not the line). The threshold was 107, no filter was set, so it was a level for one
+ * clock, and that clock was the decoder's sample point: a wrong bit. Such frames came 1 in 5.6 and 1 in 10.2 million
+ * on CAN-L alone. The shortest pulse a decoder still takes is two clocks (16 ns); the fastest line the bench decodes,
+ * SPI at 10 MHz, holds a level for six. The cores' bench runs every case with it (fpga/bus/bench, GLITCH=1). */
 #define BUS_GLITCH_CLKS      1u
 
 /* The waveform's samples before the trigger, and its sample period: the shortest that puts BUS_WAVE_*_BITS before
