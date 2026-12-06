@@ -43,7 +43,6 @@ typedef enum {
 #define BUS_BITS_MAX          8u
 #define BUS_SPI_MODES         4u        /* bit 1 = CPOL, bit 0 = CPHA */
 #define BUS_SPI_GAP_NS     5000u        /* SPI: SCK still this long ends a frame (the bus core bench's default) */
-#define BUS_I2C_GLITCH_CLKS   0u        /* I2C: no glitch filter beyond the front end's (the bench's default) */
 
 /* What the CAN match trigger asks of a frame's errors (bus.merr). */
 typedef enum {

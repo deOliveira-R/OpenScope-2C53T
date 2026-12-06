@@ -99,7 +99,7 @@ bool can_bits_on_wave(const bus_wave_t *w, const uint8_t *lv, const bus_rec_t *r
     if (rate == 0u || !can_frame_from_rec(r, f)) return false;
     can_bits_build(f, b);
     const int64_t per = (int64_t)1 << w->sh;
-    const int64_t lag = CAN_SOF_TS_LAG_CLKS + (w->diff ? CAN_SOF_TS_DIFF_EXTRA_CLKS : 0);
+    const int64_t lag = CAN_SOF_TS_LAG_CLKS + (w->diff ? CAN_SOF_TS_DIFF_EXTRA_CLKS : (int)BUS_GLITCH_CLKS);   /* each path's own filter */
     const int64_t from_first = r->ts_ext - lag - bus_wave_time(w, 0);
     const int32_t sof = (int32_t)(from_first * CAN_BITS_Q / per);
     can_bits_place(lv, BUS_WAVE_N, sof, can_bits_bit_q(w, rate), b, p);

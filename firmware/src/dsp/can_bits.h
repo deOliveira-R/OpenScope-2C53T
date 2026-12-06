@@ -32,8 +32,8 @@
  * filter (REG_GLITCH's reset), - the 2 the waveform stores a sample late (the bus core's bench); measured on the unit
  * at a waveform shift of 0: 10 on CAN-L, 14 on CAN-H (its slower edge crosses thresholds near dominant later). */
 #define CAN_SOF_TS_LAG_CLKS 10
-/* ... and on the differential line (bus_wave_t diff) later by the difference's register and its glitch filter:
- * CAN_SOF_TS_DIFF_EXTRA_CLKS (can_bits.c) */
+/* (measured with the glitch filter at 0). The path in use adds its own: one wire BUS_GLITCH_CLKS; the differential
+ * line (bus_wave_t diff) the difference's register and its glitch filter, CAN_SOF_TS_DIFF_EXTRA_CLKS (can_bits.c) */
 
 typedef struct {
     uint8_t v;          /* 0 dominant, 1 recessive */

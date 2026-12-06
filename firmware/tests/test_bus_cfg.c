@@ -32,9 +32,12 @@ static void against_bench(void)
                   w[n - 1].reg != FPGA_BUS_REG_EN || w[n - 1].val != f->regs[f->n - 1].val;    /* the bench's enable last */
         for (unsigned i = 0; !bad && i < f->n; i++)                     /* every register the bench writes, its value */
             bad = last_val(w, n, f->regs[i].reg) != f->regs[i].val;
-        for (unsigned i = 1; !bad && i + 1 < n; i++)                    /* nothing else, but the inversion register */
-            bad = w[i].reg != FPGA_BUS_REG_FE_INV && last_val(f->regs, f->n, w[i].reg) < 0;
+        /* nothing else, but the two registers the bench leaves at their reset (0) where a case does not need them:
+         * the inversion and the glitch filter (the rows' configurations ask for the bench's: none) */
+        for (unsigned i = 1; !bad && i + 1 < n; i++)
+            bad = w[i].reg != FPGA_BUS_REG_FE_INV && w[i].reg != FPGA_BUS_REG_GLITCH && last_val(f->regs, f->n, w[i].reg) < 0;
         if (!bad && last_val(f->regs, f->n, FPGA_BUS_REG_FE_INV) < 0) bad = last_val(w, n, FPGA_BUS_REG_FE_INV) != 0;
+        if (!bad && last_val(f->regs, f->n, FPGA_BUS_REG_GLITCH) < 0) bad = last_val(w, n, FPGA_BUS_REG_GLITCH) != 0;
         if (bad) {
             printf("FAIL row %u (proto %d): %s\n  ours:", k, f->cfg.proto, why);
             for (unsigned i = 0; i < n; i++) printf(" %02X=%02X", w[i].reg, w[i].val);

@@ -65,7 +65,7 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
     c->spi_mode = s->spi_mode;
     c->spi_lsb = s->spi_lsb;
     c->spi_gap_ns = BUS_SPI_GAP_NS;
-    c->i2c_glitch = BUS_I2C_GLITCH_CLKS;
+    c->glitch = BUS_GLITCH_CLKS;
     c->rate = c->rate_b = s->rate;
     for (unsigned i = 0; i < BUS_PROBES; i++)
         if (s->line[i] != BUS_LINE_OFF && s->th_lo[i] >= s->th_hi[i]) { *why = "thresholds: lo >= hi"; return false; }

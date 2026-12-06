@@ -24,6 +24,7 @@ int main(void)
     /* CAN: CAN-L decoded as it is, CAN-H inverted; CAN-L wins when both are on. */
     on(BUS_LINE_CANL, BUS_LINE_OFF);
     CHECK(ok() && c.proto == BUS_PROTO_CAN && c.ch == 0 && !c.inv && c.rate == BUS_RATE_DEFAULT);
+    CHECK(c.glitch == BUS_GLITCH_CLKS && BUS_GLITCH_CLKS >= 1u);    /* one converter sample alone is never a level */
     on(BUS_LINE_OFF, BUS_LINE_CANH);
     CHECK(ok() && c.proto == BUS_PROTO_CAN && c.ch == 1 && c.inv);
     on(BUS_LINE_CANH, BUS_LINE_CANL);
@@ -123,7 +124,7 @@ int main(void)
     on(BUS_LINE_SCK, BUS_LINE_SCK);
     CHECK(refused("SPI: a clock + a data"));
     on(BUS_LINE_SCL, BUS_LINE_SDA);
-    CHECK(ok() && c.proto == BUS_PROTO_I2C && c.ch == 0 && c.i2c_glitch == BUS_I2C_GLITCH_CLKS);
+    CHECK(ok() && c.proto == BUS_PROTO_I2C && c.ch == 0 && c.glitch == BUS_GLITCH_CLKS);
     on(BUS_LINE_SDA, BUS_LINE_OFF);
     CHECK(refused("I2C: SCL + SDA"));
 
@@ -142,7 +143,7 @@ int main(void)
     bus_regw_t a[BUS_CFG_REGS_MAX], b[BUS_CFG_REGS_MAX];
     const char *w = "";
     bus_cfg_t manual = { .proto = BUS_PROTO_CAN, .ch = 1, .rate = BUS_RATE_DEFAULT, .inv = true, .data_bits = 8,
-                         .spi_gap_ns = BUS_SPI_GAP_NS, .wave = true,
+                         .spi_gap_ns = BUS_SPI_GAP_NS, .wave = true, .glitch = BUS_GLITCH_CLKS,
                          .wave_pre = BUS_WAVE_CAN_PRE,
                          .wave_sh = bus_cfg_wave_sh(BUS_PROTO_CAN, BUS_RATE_DEFAULT, BUS_WAVE_CAN_PRE) };
     CHECK(ok());

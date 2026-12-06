@@ -34,7 +34,7 @@ typedef struct {
     uint8_t      spi_mode;    /* SPI: bit 1 = CPOL, bit 0 = CPHA */
     bool         spi_lsb;     /* SPI: least significant bit first */
     uint32_t     spi_gap_ns;  /* SPI: SCK still this long ends a frame */
-    uint8_t      i2c_glitch;  /* I2C: front-end glitch filter on both inputs, clocks */
+    uint8_t      glitch;      /* the front end's glitch filter on both inputs, clocks (BUS_GLITCH_CLKS) */
     bool         inv;         /* the bus's converter inverted after the threshold (CAN on CANH) */
     bool         wave;        /* keep a waveform of both converters (EN_WAVE), one sample per 2^wave_sh clocks, wave_pre
                                  of them before the trigger (REG_WAVE_PRE; a core without FPGA_BUS_CAP_WAVE_PRE_NWHOLE
@@ -55,7 +55,14 @@ typedef struct { uint8_t reg, val; } bus_regw_t;
 #define BUS_CAN_SEG2_TQ      8u
 #define BUS_CAN_SJW_TQ       4u
 
-#define BUS_CFG_REGS_MAX    16u
+#define BUS_CFG_REGS_MAX    17u
+/* One converter sample alone is never a level: a new level must hold this many more clocks (REG_GLITCH), on every
+ * bus. Unit #2, 6 Dec 2026: one sample of CH1 read 107 between 91s in a dominant CAN-L bit, CH2 flat (a converter
+ * error, about one in five seconds large enough to cross a threshold 16 codes away); with no filter it was a level,
+ * and when it fell on the decoder's sample point a wrong bit: 1 frame in 5 to 10 million on CAN-L alone. The
+ * shortest pulse a decoder still takes is then two clocks (16 ns); the fastest line the core decodes, SPI at 10 MHz,
+ * holds a level for six. */
+#define BUS_GLITCH_CLKS      1u
 
 /* The waveform's samples before the trigger, and its sample period: the shortest that puts BUS_WAVE_*_BITS before
  * the trigger. A CAN match fires at the frame's end (the end of EOF: can_rx.sv), so the samples before it hold the

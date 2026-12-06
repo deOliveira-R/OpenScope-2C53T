@@ -89,6 +89,7 @@ unsigned bus_cfg_regs(const bus_cfg_t *c, bus_regw_t *out, const char **why)
     if (c->ch > 1u || c->sen_sh > 15u) { *why = "converter or sample tick out of range"; return 0; }
     W(FPGA_BUS_REG_EN, 0);                                       /* the switching contract: everything off first */
     W(FPGA_BUS_REG_SEN_SH, c->sen_sh);
+    W(FPGA_BUS_REG_GLITCH, (c->glitch & 0xFu) | ((c->glitch & 0xFu) << 4));
     switch (c->proto) {
     case BUS_PROTO_UART:
     case BUS_PROTO_UART2:
@@ -124,7 +125,6 @@ unsigned bus_cfg_regs(const bus_cfg_t *c, bus_regw_t *out, const char **why)
     }
     case BUS_PROTO_I2C:
         W(FPGA_BUS_REG_I2C_CFG, c->ch);
-        W(FPGA_BUS_REG_GLITCH, (c->i2c_glitch & 0xFu) | ((c->i2c_glitch & 0xFu) << 4));
         en = 1u << FPGA_BUS_EN_I2C;
         break;
     case BUS_PROTO_CAN: {
