@@ -113,22 +113,26 @@ static void ms_text(uint32_t cycles, char *out, size_t n)
 #define KL_PAY_HIGH_SH   8u       /* REC_KL_WAKE's payload word: {high time or address, low time} (bus_pkg) */
 #define KL_PAY_BYTE_MASK 0xFFu
 
+/* wake ticks (2^KL_TICK_SH core clocks, 1.049 ms) in whole milliseconds, rounded: the tick is the resolution */
+static unsigned long kl_ms(uint32_t ticks)
+{
+    return (unsigned long)(((ticks << FPGA_BUS_KL_TICK_SH) / CYCLES_PER_US + US_PER_MS / 2u) / US_PER_MS);
+}
+
 /* A K-line wake-up record in words: the fast init's two times, the 5-baud init's address and bit time, or a plain
  * wake-up low (20 ms or more that is neither) with the high time before it. */
 static void kl_wake_text(const bus_rec_t *r, char *out, size_t n)
 {
     const uint16_t p = r->npay ? r->pay[0] : 0u;
     const uint32_t hi = (p >> KL_PAY_HIGH_SH) & KL_PAY_BYTE_MASK, lo = p & KL_PAY_BYTE_MASK;
-    char a[12], b[12];
-    ms_text(lo << FPGA_BUS_KL_TICK_SH, a, sizeof a);
+    const unsigned long a = kl_ms(lo), b = kl_ms(hi);
     if ((r->flags >> FPGA_BUS_F_KL_5BAUD) & 1u) {
-        snprintf(out, n, "5-baud init: address %02lX, bits %s ms%s", (unsigned long)hi, a,
+        snprintf(out, n, "5-baud init: address %02lX, bits %lu ms%s", (unsigned long)hi, a,
                  ((r->flags >> FPGA_BUS_F_KL_ADDR_FE) & 1u) ? ", stop bit low" : "");
         return;
     }
-    ms_text(hi << FPGA_BUS_KL_TICK_SH, b, sizeof b);
-    if ((r->flags >> FPGA_BUS_F_KL_FAST) & 1u) snprintf(out, n, "fast init: low %s ms, high %s ms", a, b);
-    else                                       snprintf(out, n, "wake-up: low %s ms (high %s ms before it)", a, b);
+    if ((r->flags >> FPGA_BUS_F_KL_FAST) & 1u) snprintf(out, n, "fast init: low %lu ms, high %lu ms", a, b);
+    else                                       snprintf(out, n, "wake-up: low %lu ms (high %lu ms before it)", a, b);
 }
 
 /* The newest record in words (not CAN: the CAN page shows the catalog): a UART byte, a K-line wake-up, else the raw
@@ -998,7 +1002,8 @@ static void page_head(const bus_setup_t *s, const char *decoder, const fpga_bus_
     if (match) { can_key_text(s->mid, key, sizeof key); prop_format(P(BUS_MERR), s->merr, m, sizeof m); }
     snprintf(v, sizeof v, "%s   trig %s%s%s", decoder, match ? key : can ? "any frame" :
              (s->line[0] == BUS_LINE_LIN || s->line[1] == BUS_LINE_LIN) ? "break" :
-             (s->line[0] == BUS_LINE_SCK || s->line[1] == BUS_LINE_SCK) ? "any word" : "any byte",
+             (s->line[0] == BUS_LINE_SCK || s->line[1] == BUS_LINE_SCK) ? "any word" :
+             (s->line[0] == BUS_LINE_KLINE || s->line[1] == BUS_LINE_KLINE) ? "wake-up or byte" : "any byte",
              match ? " " : "", match ? m : "");
     const uint16_t sw = (uint16_t)(font_string_width(state, &font_small) + TR_STATE_GAP + TR_STATE_PAD);
     lcd_fill_rect(0, row_y(0), BUS_LABEL_X, BUS_ROW_H, th->background);

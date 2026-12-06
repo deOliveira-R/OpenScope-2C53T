@@ -24,6 +24,12 @@ typedef struct {
 void bus_wave_units(const bus_wave_t *w, bus_units_t *out);
 /* When a unit starts on the line (core clocks, the records' time base). */
 int64_t bus_unit_start(const bus_wave_t *w, const bus_unit_t *u);
+/* A K-line's waveform that a break triggered is passed over, not shown: the break is the low of a wake-up, whose
+ * record (the fast init's times, the 5-baud address) comes after the waveform's samples end, while the trigger would
+ * rest. The capture is armed again at once and the wake-up's record triggers the one that is shown, with the bytes
+ * that follow it. (A break shorter than a wake-up is passed over too: the next byte triggers.) */
+#define BUS_WAVE_TRIG_SLACK 1      /* samples: the trigger is the first sample stored after its event */
+bool bus_wave_passed_over(const bus_wave_t *w);
 /* The trigger's unit: the last that starts at or before the trigger's sample (else the first); -1: none. */
 int bus_wave_trigger_unit(const bus_wave_t *w, const bus_units_t *u);
 

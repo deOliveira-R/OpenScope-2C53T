@@ -101,7 +101,28 @@ static void units(void)
     bus_wave_units(&w, &u);
     CHECK(u.n == 4u && u.u[0].last == 0u && u.u[1].first == 1u && u.u[1].last == 1u && u.u[2].first == 2u &&
           u.u[2].last == 2u && u.u[3].first == 3u && u.u[3].last == 4u);
+    /* passed over: a K-line's waveform whose trigger (the sample at pre) is a break; not one triggered by a byte or
+     * by the wake-up's record, not a forced one, not another bus */
+    CHECK(!bus_wave_passed_over(&w));                           /* rec 0, a byte, is at the trigger */
+    w.rec[0].flags = 1u << FPGA_BUS_F_UART_BRK;
+    CHECK(bus_wave_passed_over(&w));
+    w.forced = true;
+    CHECK(!bus_wave_passed_over(&w));
+    w.forced = false;
+    {                                                           /* the slack's edge: within it passed over, past it shown */
+        const int64_t per = 1 << w.sh, t0 = w.rec[0].ts_ext;
+        w.rec[0].ts_ext = t_pre + BUS_WAVE_TRIG_SLACK * per;        CHECK(bus_wave_passed_over(&w));
+        w.rec[0].ts_ext = t_pre - BUS_WAVE_TRIG_SLACK * per;        CHECK(bus_wave_passed_over(&w));
+        w.rec[0].ts_ext = t_pre + (BUS_WAVE_TRIG_SLACK + 1) * per;  CHECK(!bus_wave_passed_over(&w));
+        w.rec[0].ts_ext = t_pre - (BUS_WAVE_TRIG_SLACK + 1) * per;  CHECK(!bus_wave_passed_over(&w));
+        w.rec[0].ts_ext = t0;
+    }
+    w.rec[0].type = FPGA_BUS_REC_KL_WAKE; w.rec[0].flags = 1u << FPGA_BUS_F_KL_FAST;
+    CHECK(!bus_wave_passed_over(&w));                           /* the wake-up record itself: shown */
+    w.rec[0].type = FPGA_BUS_REC_UART_A; w.rec[0].flags = 1u << FPGA_BUS_F_UART_BRK;
     w.proto = BUS_PROTO_UART;
+    CHECK(!bus_wave_passed_over(&w));                           /* a plain UART's break is shown */
+    w.rec[0].flags = 0;
     bus_wave_units(&w, &u);
     CHECK(u.n == 3u && u.u[2].first == 3u && u.u[2].last == 4u);
 

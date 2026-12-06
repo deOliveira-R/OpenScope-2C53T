@@ -12,6 +12,7 @@
 #include <stdio.h>                /* snprintf: the core's source */
 #include "scope_frontend.h"     /* fpga_scope_posture_gen: the capture core back is the scope's posture back */
 #include "../dsp/bus_setup.h"   /* bus_capture_t */
+#include "../dsp/bus_units.h"   /* bus_wave_passed_over */
 #include "fpga_can_regs.h"      /* the CAN core: the differential front end, the deep capture */
 
 /* ---- the ring (in the shared pool while attached): the acquisition task writes, one reader (the shell task: the
@@ -417,6 +418,10 @@ static void wave_take(int8_t wi)
     SPI3_CS_DEASSERT();
     if (!valid) return;                        /* restarted meanwhile (a resync's apply): nothing held */
     w->forced = (s1 & FPGA_BUS_SEAM_FORCED) != 0u;
+    if (bus_wave_passed_over(w)) {             /* a K-line's wake-up low: armed again for the wake-up's record */
+        wave_arm(wave_wanted());
+        return;
+    }
     wave_publish(wi);
 }
 

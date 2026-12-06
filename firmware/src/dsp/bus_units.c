@@ -91,6 +91,18 @@ int64_t bus_unit_start(const bus_wave_t *w, const bus_unit_t *u)
     }
 }
 
+bool bus_wave_passed_over(const bus_wave_t *w)
+{
+    if (w->proto != BUS_PROTO_KLINE || w->forced) return false;
+    for (uint8_t i = 0; i < w->nrec; i++) {
+        const bus_rec_t *r = &w->rec[i];
+        const int32_t d = bus_wave_index(w, r->ts_ext) - (int32_t)w->pre;
+        if (d < -BUS_WAVE_TRIG_SLACK || d > BUS_WAVE_TRIG_SLACK) continue;      /* not the trigger's record */
+        if (is_uart(r) && FLAG(r, FPGA_BUS_F_UART_BRK)) return true;
+    }
+    return false;
+}
+
 int bus_wave_trigger_unit(const bus_wave_t *w, const bus_units_t *u)
 {
     int trig = -1;
