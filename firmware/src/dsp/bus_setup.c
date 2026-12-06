@@ -92,8 +92,17 @@ bool bus_setup_cfg(const bus_setup_t *s, bus_cfg_t *c, const char **why)
         const unsigned both = (1u << BUS_PROBES) - 1u;
         if (l >= 0 && h >= 0 && (s->levels_known & both) == both && s->same_scale) {
             const unsigned a = 0u, b = 1u;           /* converter A = probe 0, B = probe 1 */
-            const can_diff_levels_t lv = { s->level_idle[a], s->level_other[a], s->level_idle[b], s->level_other[b],
-                                           h == (int)b };
+            /* Which of a wire's two levels is recessive comes from the wire, not from which is the commoner
+             * (level_idle): CAN-L is pulled down when dominant and CAN-H up, whatever the traffic. (On a full bus
+             * the commoner level is the dominant one on one wire and the recessive one on the other, about one
+             * measurement in five on the bench bus: the pairs then crossed, and the swing came out at the limit.) */
+            const bool h_on_b = h == (int)b;
+            const uint8_t lo_a = s->level_idle[a] < s->level_other[a] ? s->level_idle[a] : s->level_other[a];
+            const uint8_t hi_a = s->level_idle[a] < s->level_other[a] ? s->level_other[a] : s->level_idle[a];
+            const uint8_t lo_b = s->level_idle[b] < s->level_other[b] ? s->level_idle[b] : s->level_other[b];
+            const uint8_t hi_b = s->level_idle[b] < s->level_other[b] ? s->level_other[b] : s->level_idle[b];
+            const can_diff_levels_t lv = { h_on_b ? hi_a : lo_a, h_on_b ? lo_a : hi_a,     /* A: CAN-L, or CAN-H */
+                                           h_on_b ? lo_b : hi_b, h_on_b ? hi_b : lo_b, h_on_b };
             c->diff = can_deep_diff_thresholds(&lv, &c->dth_lo, &c->dth_hi);
             c->diff_h_b = lv.h_on_b;
         }

@@ -28,6 +28,27 @@ int main(void)
     CHECK(ok() && c.proto == BUS_PROTO_CAN && c.ch == 1 && c.inv);
     on(BUS_LINE_CANH, BUS_LINE_CANL);
     CHECK(ok() && c.proto == BUS_PROTO_CAN && c.ch == 1 && !c.inv);
+    /* Both wires measured on one scale: the differential front end, its thresholds the same whichever of a wire's
+     * two levels the measurement called the commoner (unit #2's bench bus: CAN-L 122 recessive / 89 dominant,
+     * CAN-H 123 / 139; CAN-L's commoner level changed in 6 of 30 measurements, CAN-H's in none) */
+    {
+        uint8_t lo0 = 0, hi0 = 0;
+        for (unsigned swap = 0; swap < 4u; swap++) {
+            on(BUS_LINE_CANL, BUS_LINE_CANH);
+            s.levels_known = 3u; s.same_scale = true;
+            s.level_idle[0] = (swap & 1u) ? 89 : 122;  s.level_other[0] = (swap & 1u) ? 122 : 89;
+            s.level_idle[1] = (swap & 2u) ? 139 : 123; s.level_other[1] = (swap & 2u) ? 123 : 139;
+            CHECK(ok() && c.diff && c.diff_h_b && c.dth_lo < c.dth_hi);
+            if (swap == 0u) { lo0 = c.dth_lo; hi0 = c.dth_hi; }
+            CHECK(c.dth_lo == lo0 && c.dth_hi == hi0);
+        }
+        on(BUS_LINE_CANH, BUS_LINE_CANL);                       /* the probes the other way round: the same band */
+        s.levels_known = 3u; s.same_scale = true;
+        s.level_idle[0] = 139; s.level_other[0] = 123; s.level_idle[1] = 122; s.level_other[1] = 89;
+        CHECK(ok() && c.diff && !c.diff_h_b);
+        s.same_scale = false;
+        CHECK(ok() && !c.diff);
+    }
     /* a "can" probe: decoded by the wire found on it; not found yet: no decoder, and why */
     on(BUS_LINE_CAN, BUS_LINE_CAN);
     CHECK(refused("which CAN wire? (AUTO finds it)"));
