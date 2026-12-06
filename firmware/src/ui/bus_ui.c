@@ -1344,12 +1344,16 @@ void bus_ui_draw(bool full)
     bus_cfg_t c;
     const char *why = "";
     const bool cfg = bus_setup_cfg(&s, &c, &why);
+    /* what the decoder reads: a probe, or for CAN with both wires measured the difference of them (bus_setup_cfg) */
+    char on[8];
+    if (cfg && c.proto == BUS_PROTO_CAN && c.diff) snprintf(on, sizeof on, "H-L");
+    else                                           snprintf(on, sizeof on, "CH%u", cfg ? c.ch + 1u : 0u);
     if (!fpga_bus_active())  snprintf(d, sizeof d, "bus core not loaded");
     else if (!s.run)         snprintf(d, sizeof d, "stopped (bus.run off)");
     else if (!cfg)           snprintf(d, sizeof d, "off: %s", why);
     else {
         prop_format(c.ch ? P(BUS_CH2) : P(BUS_CH1), s.line[c.ch], a, sizeof a);
-        snprintf(d, sizeof d, "%s %lu bit/s on CH%u (%s)%s", family_name(c.proto), (unsigned long)s.rate, c.ch + 1u, a,
+        snprintf(d, sizeof d, "%s %lu bit/s on %s (%s)%s", family_name(c.proto), (unsigned long)s.rate, on, a,
                  st.running ? "" : " not running");
     }
     const bool can = bus_setup_is_can(&s);        /* the CAN views (and their softkeys), set up or not */
@@ -1358,10 +1362,10 @@ void bus_ui_draw(bool full)
         /* the trace's status line is shared with the trigger and the run state: the decoder in short */
         const bool clocked = c.proto == BUS_PROTO_SPI || c.proto == BUS_PROTO_I2C;   /* bus.rate: the clock's */
         if (fpga_bus_active() && s.run && cfg)
-            snprintf(d, sizeof d, s.rate % BIT_PER_KBIT ? (clocked ? "%s clock %lu Hz CH%u%s" : "%s %lu bit/s CH%u%s")
-                                                        : (clocked ? "%s clock %lu kHz CH%u%s" : "%s %lu kbit/s CH%u%s"),
+            snprintf(d, sizeof d, s.rate % BIT_PER_KBIT ? (clocked ? "%s clock %lu Hz %s%s" : "%s %lu bit/s %s%s")
+                                                        : (clocked ? "%s clock %lu kHz %s%s" : "%s %lu kbit/s %s%s"),
                      family_name(c.proto), (unsigned long)(s.rate % BIT_PER_KBIT ? s.rate : s.rate / BIT_PER_KBIT),
-                     c.ch + 1u, st.running ? "" : " not running");
+                     on, st.running ? "" : " not running");
         if (view == BUS_VIEW_EDGES) edges_page(&s, d, th);
         else                        trace_page(&s, d, th);
     }
