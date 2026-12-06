@@ -463,6 +463,19 @@ void cmd_bus(const char *args)
                              (bus_setup.offscale >> (ch - 1u)) & 1u ? ", OFF-SCALE" : "");
         }
         usb_debug_printf("bus: same scale %s; core %s\r\n", bus_setup.same_scale ? "yes" : "no", fpga_bus_core_source());
+        {   /* what the set-up asks of the decoder: each probe's two measured levels (the commoner first), and for
+             * CAN the difference of the wires or one wire alone */
+            bus_cfg_t cf;
+            const char *wy = "";
+            const bool cok = bus_setup_cfg(&bus_setup, &cf, &wy);
+            usb_debug_printf("bus: levels known %u%u (CH1 %u/%u, CH2 %u/%u); ", bus_setup.levels_known & 1u,
+                             (bus_setup.levels_known >> 1) & 1u, bus_setup.level_idle[0], bus_setup.level_other[0],
+                             bus_setup.level_idle[1], bus_setup.level_other[1]);
+            if (!cok) usb_debug_printf("no decoder: %s\r\n", wy);
+            else if (cf.proto != BUS_PROTO_CAN) usb_send_str("not CAN\r\n");
+            else if (cf.diff) usb_debug_printf("CAN on the difference of the wires, thresholds %u..%u\r\n", cf.dth_lo, cf.dth_hi);
+            else usb_debug_printf("CAN on CH%u alone\r\n", cf.ch + 1u);
+        }
         return;
     }
     if (!strcmp(c, "probe")) {                  /* which way round a CAN probe decodes (the AUTO key's wire test) */
