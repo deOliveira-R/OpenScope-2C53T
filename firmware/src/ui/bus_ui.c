@@ -110,7 +110,29 @@ static void ms_text(uint32_t cycles, char *out, size_t n)
     else                             snprintf(out, n, "%lu", (unsigned long)(us / US_PER_MS));
 }
 
-/* The newest record in words (not CAN: the CAN page shows the catalog): a UART byte, else the raw words. */
+#define KL_PAY_HIGH_SH   8u       /* REC_KL_WAKE's payload word: {high time or address, low time} (bus_pkg) */
+#define KL_PAY_BYTE_MASK 0xFFu
+
+/* A K-line wake-up record in words: the fast init's two times, the 5-baud init's address and bit time, or a plain
+ * wake-up low (20 ms or more that is neither) with the high time before it. */
+static void kl_wake_text(const bus_rec_t *r, char *out, size_t n)
+{
+    const uint16_t p = r->npay ? r->pay[0] : 0u;
+    const uint32_t hi = (p >> KL_PAY_HIGH_SH) & KL_PAY_BYTE_MASK, lo = p & KL_PAY_BYTE_MASK;
+    char a[12], b[12];
+    ms_text(lo << FPGA_BUS_KL_TICK_SH, a, sizeof a);
+    if ((r->flags >> FPGA_BUS_F_KL_5BAUD) & 1u) {
+        snprintf(out, n, "5-baud init: address %02lX, bits %s ms%s", (unsigned long)hi, a,
+                 ((r->flags >> FPGA_BUS_F_KL_ADDR_FE) & 1u) ? ", stop bit low" : "");
+        return;
+    }
+    ms_text(hi << FPGA_BUS_KL_TICK_SH, b, sizeof b);
+    if ((r->flags >> FPGA_BUS_F_KL_FAST) & 1u) snprintf(out, n, "fast init: low %s ms, high %s ms", a, b);
+    else                                       snprintf(out, n, "wake-up: low %s ms (high %s ms before it)", a, b);
+}
+
+/* The newest record in words (not CAN: the CAN page shows the catalog): a UART byte, a K-line wake-up, else the raw
+ * words. */
 static void record_text(const bus_rec_t *r, char *out, size_t n)
 {
     int k;
@@ -127,6 +149,7 @@ static void record_text(const bus_rec_t *r, char *out, size_t n)
         snprintf(out, n, "UART %c %02X flags %02X", r->type == FPGA_BUS_REC_UART_A ? 'A' : 'B', r->pay[0] & 0xFFu, r->flags);
         return;
     }
+    if (r->type == FPGA_BUS_REC_KL_WAKE) { kl_wake_text(r, out, n); return; }
     k = snprintf(out, n, "type %u flags %02X", r->type, r->flags);
     for (unsigned i = 0; i < r->npay && k > 0 && (size_t)k < n; i++) k += snprintf(out + k, n - (size_t)k, " %04X", r->pay[i]);
 }
@@ -728,8 +751,10 @@ static uint32_t bit_text(const bus_wave_t *w, int32_t q, char *t, size_t n)
     return ps ? (uint32_t)(PS_PER_S / ps) : 0u;
 }
 
+/* bare_break: the unit is a break alone (a UART's, a K-line's wake-up low): it has no bits to measure, which is not
+ * a rate set wrong */
 static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t *s, const bus_phys_t *ph,
-                       const theme_t *th)
+                       bool bare_break, const theme_t *th)
 {
     char v[96], a[12], b[12];
     int k = snprintf(v, sizeof v, w->proto == BUS_PROTO_CAN ? "rec/dom " : "high/low ");
@@ -760,8 +785,9 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
         snprintf(v + k, sizeof v - (size_t)k, "V");                                /* the pairs' unit */
     }
     const bool fits = ph->ok[ph->line];
-    if (!fits) snprintf(v, sizeof v, "line does not fit the frame: bus.rate? AUTO?");
-    bool warn = !fits;
+    if (!fits) snprintf(v, sizeof v, bare_break ? "a break: no byte here to measure levels or bit time on"
+                                                : "line does not fit the frame: bus.rate? AUTO?");
+    bool warn = !fits && !bare_break;
     const bool x0 = bus_setup_wire_conflict(s, 0), x1 = bus_setup_wire_conflict(s, 1);
     if (x0 && x1) {                                       /* both set the other way round */
         snprintf(v, sizeof v, "probes swapped? swap them, or set both to can");
@@ -786,6 +812,9 @@ static void phys_lines(const bus_wave_t *w, const uint8_t *lv, const bus_setup_t
         k += snprintf(v, sizeof v, "%s %s us (%s%ld.%ld%%)   ", w->proto == BUS_PROTO_SPI ? "clock" : "bit", t,
                       ppm < 0 ? "-" : "+", (long)(a / PPM_PER_PCT),
                       (long)((a / PPM_PER_PERMILLE) % 10));
+    } else if (bare_break) {                   /* nothing to compare a rate with */
+        row_text(TR_PHYS_ROW + 1u, "", th->text_primary, th->background);
+        return;
     } else {                                   /* the line's own, from its shortest pulses: what a wrong rate shows */
         const int32_t q = bus_wave_bit_estimate(lv);
         const uint32_t rate = q > 0 ? bit_text(w, q * CAN_BITS_Q / BUS_WAVE_BIT_Q, t, sizeof t) : 0u;
@@ -916,6 +945,9 @@ static uint16_t unit_colour(const bus_wave_t *w, const bus_unit_t *un, bool fres
         }
         return th->text_primary;
     }
+    if (w->rec[un->first].type == FPGA_BUS_REC_KL_WAKE)   /* a 5-baud address whose stop bit was low */
+        return ((w->rec[un->first].flags >> FPGA_BUS_F_KL_5BAUD) & 1u) &&
+               ((w->rec[un->first].flags >> FPGA_BUS_F_KL_ADDR_FE) & 1u) ? th->warning : th->text_primary;
     if (w->proto != BUS_PROTO_CAN) {                   /* a framing or parity error, a break is not one */
         for (uint8_t i = un->first; i <= un->last; i++) {
             if (w->rec[i].type != w->rec[un->first].type) continue;   /* the other UART's (bus_units.h) */
@@ -1002,6 +1034,10 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
     bus_screen_sel_limits(tu > 0 ? (unsigned)tu : 0u, tu >= 0 ? work->units.n - 1u - (unsigned)tu : 0u);
     const bus_unit_t *un = ci >= 0 && w->rec[work->units.u[ci].first].type != FPGA_BUS_REC_LOST ? &work->units.u[ci]
                                                                                                     : NULL;   /* a loss: no fields */
+    const bool wake = un && w->rec[un->first].type == FPGA_BUS_REC_KL_WAKE;
+    bool bare_break = un && !wake && (w->rec[un->first].type == FPGA_BUS_REC_UART_A || w->rec[un->first].type == FPGA_BUS_REC_UART_B);
+    for (uint8_t i = un ? un->first : 0u; bare_break && i <= un->last; i++)       /* every record of it a break */
+        if (w->rec[i].type == w->rec[un->first].type && !((w->rec[i].flags >> FPGA_BUS_F_UART_BRK) & 1u)) bare_break = false;
     bus_band_t *const bd = &work->band;
     bus_phys_t ph;
     i2c_phys_t ip;
@@ -1033,7 +1069,7 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         }
     } else {                                              /* a UART message, a LIN frame: its converter's line */
         bus_wave_levels(w, un ? uart_rec_converter(w, &w->rec[un->first]) : w->dec_ch, work->lv);
-        if (un) {
+        if (un && !wake) {                                /* a wake-up record has no bits of its own to place */
             if (w->proto == BUS_PROTO_LIN) lin_band(w, work->lv, un->first, un->last, bd);
             else                           uart_band(w, work->lv, un->first, un->last, bd);
             uart_phys_measure(w, work->lv, un->first, un->last, &ph);
@@ -1052,7 +1088,7 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
     if (placed) band_paint(bd, k0, span, th);
     else band_fill(0, (int32_t)TR_W, th->background);
     if (placed) {
-        phys_lines(w, work->lv, s, &ph, th);
+        phys_lines(w, work->lv, s, &ph, bare_break, th);
         if (w->proto == BUS_PROTO_I2C) i2c_rise_line(w, &ip, th);
     } else {
         char v[64];
@@ -1062,6 +1098,7 @@ static void trace_page(const bus_setup_t *s, const char *decoder, const theme_t 
         else if (un && (k_un < 0 || k_un >= (int32_t)BUS_WAVE_N))
             line(TR_PHYS_ROW, k_un < 0 ? "this one is before the waveform's samples" : "this one is after the waveform's samples",
                  th->text_secondary, th);
+        else if (wake) line(TR_PHYS_ROW, "a wake-up: its times are in its row (no bits to place)", th->text_secondary, th);
         else line(TR_PHYS_ROW, w->forced ? "forced: the line as it is (nothing triggered)" :
                                w->proto == BUS_PROTO_CAN ? "no CAN frame in this waveform" :
                                w->proto == BUS_PROTO_LIN ? "no LIN frame in this waveform" :

@@ -87,6 +87,24 @@ static void units(void)
     CHECK(u.n == 4u && u.u[0].first == 0u && u.u[0].last == 2u && u.u[1].first == 1u && u.u[1].last == 3u &&
           u.u[2].first == 4u && u.u[2].last == 4u && u.u[3].first == 5u);
 
+    /* a K-line: a wake-up record is a unit of its own and ends the message before it (the bytes after it, close
+     * together, are one message); on a plain UART the same record is no unit */
+    memset(w.rec, 0, sizeof w.rec);
+    w.proto = BUS_PROTO_KLINE; w.rate = 10400u;
+    const int64_t kl_byte = 10 * 12019;                          /* 8N1 at 10400: 12019 clocks a bit */
+    const struct { uint8_t type, flags; int64_t t; } kl[5] = {
+        { FPGA_BUS_REC_UART_A, 0, 0 }, { FPGA_BUS_REC_UART_A, 1u << FPGA_BUS_F_UART_BRK, 40 * kl_byte },
+        { FPGA_BUS_REC_KL_WAKE, 1u << FPGA_BUS_F_KL_FAST, 60 * kl_byte },
+        { FPGA_BUS_REC_UART_A, 0, 61 * kl_byte }, { FPGA_BUS_REC_UART_A, 0, 62 * kl_byte + kl_byte / 2 } };
+    for (unsigned i = 0; i < 5u; i++) { w.rec[i].type = kl[i].type; w.rec[i].flags = kl[i].flags; w.rec[i].npay = 1; w.rec[i].ts_ext = t_pre + kl[i].t; }
+    w.nrec = 5;
+    bus_wave_units(&w, &u);
+    CHECK(u.n == 4u && u.u[0].last == 0u && u.u[1].first == 1u && u.u[1].last == 1u && u.u[2].first == 2u &&
+          u.u[2].last == 2u && u.u[3].first == 3u && u.u[3].last == 4u);
+    w.proto = BUS_PROTO_UART;
+    bus_wave_units(&w, &u);
+    CHECK(u.n == 3u && u.u[2].first == 3u && u.u[2].last == 4u);
+
     /* SPI frames: up to the end or a partial word, a first word beginning one; an end with no word open is none */
     const struct { uint8_t type, flags; } spi[7] = {
         { FPGA_BUS_REC_SPI_WORD, 1u << FPGA_BUS_F_SPI_FIRST }, { FPGA_BUS_REC_SPI_WORD, 0 }, { FPGA_BUS_REC_SPI_END, 0 },

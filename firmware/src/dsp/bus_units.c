@@ -27,6 +27,10 @@ void bus_wave_units(const bus_wave_t *w, bus_units_t *out)
             if (r->type == FPGA_BUS_REC_CAN) out->u[out->n++] = (bus_unit_t){ i, i };
             break;
         case BUS_PROTO_UART: case BUS_PROTO_UART2: case BUS_PROTO_KLINE: case BUS_PROTO_LIN: {
+            if (w->proto == BUS_PROTO_KLINE && r->type == FPGA_BUS_REC_KL_WAKE) {   /* a wake-up: a row of its own */
+                out->u[out->n++] = (bus_unit_t){ i, i };
+                break;
+            }
             if (!is_uart(r)) break;
             /* the message of this UART's last unit goes on (two UARTs' bytes interleave: each its own, a loss ends
              * both): no break, its start within a frame of idle after the last byte's end (the record's time is its
@@ -35,7 +39,7 @@ void bus_wave_units(const bus_wave_t *w, bus_units_t *out)
             bus_unit_t *u = 0;
             for (int k = (int)out->n - 1; k >= 0 && !u; k--) {
                 const uint8_t t = w->rec[out->u[k].first].type;
-                if (t == FPGA_BUS_REC_LOST) break;
+                if (t == FPGA_BUS_REC_LOST || t == FPGA_BUS_REC_KL_WAKE) break;   /* a loss, a wake-up: ends a message */
                 if (t == r->type) u = &out->u[k];
             }
             const bus_rec_t *p = u ? &w->rec[u->last] : 0;
